@@ -1,9 +1,27 @@
 \begin{abstract}
-In-memory computing (IMC) reduces data movement, but analog-to-digital conversion constrains its efficiency. Low-bit analog-to-digital converters (ADCs) are attractive if model quality and high IMC coverage can be retained.
+In-memory computing (IMC) reduces data movement, but low-bit
+analog-to-digital converters (ADCs) can degrade models when nearly all eligible
+matrix computation is mapped. An ADC does not generally quantize a completed
+layer output: depending on the dataflow, it converts a tiled multi-bit partial
+sum or each binary population count before digital reconstruction. Moving these
+conversions changes the deployed function and assigns QAT gradients to the wrong
+values.
 
-ADCs quantize architecture-dependent partial sums or population counts rather than ordinary layer outputs. Faithful training must preserve conversion placement, codebooks, tiling, and digital reconstruction while separating mapping-static errors from read-dynamic noise. Rare clipping and adverse hardware states can dominate language-model perplexity despite small mean conversion error.
+We formulate IMC-QAT over an explicit ADC execution graph. The graph fixes
+conversion nodes, codebooks, reconstruction, mapping-static state,
+read-dynamic state, and the finite controls exposed by the hardware. We select
+supported configurations using downstream-weighted reconstruction error with
+saturation safeguards, then optimize hardware-added loss relative to a matched
+clean-quantized path. Deployment retains one uniform ADC precision and all
+eligible operators, without clean-layer bypass or nonlinear inverse
+compensation.
 
-We propose execution-graph-aware tail-robust quantization-aware training. It inserts quantization at physical ADC nodes, selects hardware-supported ranges or row partitions by downstream sensitivity, and trains over reproducible hardware states. A matched clean-quantized path isolates hardware-excess loss, whose conditional value at risk targets samples and tokens degraded by hardware. Deployment uses uniform ADC precision and all eligible matrix operators, without clean-layer bypass or nonlinear inverse compensation. CUDA operators support generic tiled partial sums and bit-parallel/bit-serial counts.
-
-Tests verify conversion semantics, random-state replay, and CUDA parity. On full WikiText-2, an ideal exact-count bit-parallel/bit-serial instance with W8A8 operands and counterfactual low-bit ADCs maps all 155 eligible TinyLlama layers and 100\% of profiled eligible MACs. Across three seeds, hardware perplexity is $8.268\pm0.007$; its mean ratio to the matched adapted full-precision model is 1.0013, with a worst-seed ratio of 1.0017. At representative shapes, generic and exact-count CUDA operators are 5.54$\times$ and 381.62$\times$ faster than their references with zero numerical difference. These are simulator and software-operator results, not low-bit silicon measurements.
+Reference tests verify graph placement, noise lifetimes, and CUDA parity. V0
+runs route 100\% of eligible profiled MACs for ResNet-50, DeiT-Small, and
+Swin-Tiny and expose that one uncalibrated range produces strongly different
+saturation across CNN and ViT graphs. A separate ideal Jia-style BPBS case
+satisfies an exact-count condition and reaches a matched TinyLlama control on
+full WikiText-2, but does not validate generic nonideal AIMC or low-bit silicon.
+The locked full-data CNN/ViT matrix is therefore required before making a broad
+task-quality claim.
 \end{abstract}

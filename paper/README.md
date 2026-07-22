@@ -10,6 +10,21 @@ token-tail and scale-transfer study. The manuscript can be structurally
 organized before it is empirically submission-ready, but those states must
 never be conflated.
 
+## Current Evidence State
+
+The manuscript is organized around execution-graph-conditioned QAT and builds
+as a seven-page PDF including references. ResNet-50, DeiT-Small, and Swin-Tiny
+V0 runs currently establish only complete routing and conversion-node
+telemetry; the two-sample ResNet range calibration is likewise diagnostic.
+Neither result is a task-quality claim.
+
+The remaining submission gate is the complete ImageNet train/evaluation matrix
+in `experiment_matrix.md`: three software seeds, at least five direct hardware
+reevaluations per checkpoint, direct FP/CQ controls, and the declared CNN+ViT
+accuracy gate. `scripts/reevaluate_imagenet_qat_checkpoint.py` and
+`scripts/summarize_formal_vision_qat.py` enforce those conditions and keep
+generic tiled AIMC separate from the BPBS case study.
+
 ## Official Template
 
 - Conference page: `https://aaai.org/conference/aaai/aaai-27/`

@@ -175,11 +175,11 @@ Jia BPBS 不默认假设逐层模拟 gain。其论文明确支持 row gating/输
 对候选硬件配置 `h`，记录重构误差 `e_l(h)=hat_y_l(h)-y_l_clean` 和 clean teacher/task loss 对层输出的梯度 `g_l`。用
 
 \[
-S_l(h)=\mathbb{E}\left[(\langle g_l,e_l(h)\rangle)^2\right]
+S_l(h)=\mathbb{E}\left[\|g_l\odot e_l(h)\|_2^2\right]
 +\lambda_{\rm sat}\,\rho_l(h)+\lambda_{\rm cost}C_l(h)
 \]
 
-选择 `h_l`，其中 `rho_l` 是 ADC code 饱和比例，`C_l` 是转换次数、数字累加次数或配置 metadata 的代理成本。第一项来自一阶损失变化近似，比未加权 local MSE 更接近最终任务风险。候选集合、校准样本数和配置共享粒度必须作为硬件成本消融报告。
+选择 `h_l`，其中 `rho_l` 是 ADC code 饱和比例，`C_l` 是转换次数、数字累加次数或配置 metadata 的代理成本。第一项是从一阶损失平方中删除跨坐标项得到的 diagonal-Fisher 代理；它避免坐标间相消，但不是完整任务损失变化的等式。候选集合、校准样本数和配置共享粒度必须作为硬件成本消融报告。
 
 ## 6. 尾部鲁棒 QAT
 

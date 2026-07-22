@@ -53,4 +53,16 @@ For an NVM mapping, programming variation is an optional, separately named mappi
 \label{eq:programming-noise}
 \end{equation}
 It is not folded into ADC read noise and is not applied to an SRAM case study without a corresponding device model.
-The evaluation records saturation, positive and negative clipping, code utilization, conversion-level SQNR and NMSE, and high quantiles of the pre-conversion value at the nodes defined by $G_l$.
+The evaluation records saturation, positive and negative clipping, code
+utilization, conversion-level SQNR and NMSE, and high quantiles of the
+pre-conversion value at the nodes defined by $G_l$. We distinguish module,
+parameter, and profiled eligible-MAC coverage. In particular,
+\begin{equation}
+\mathrm{Cov}_{\mathrm{MAC}}=
+\frac{\sum_{l\in\mathcal{M}}\mathrm{MAC}_l}
+{\sum_{l\in\mathcal{E}}\mathrm{MAC}_l},
+\end{equation}
+where $\mathcal{E}$ is the declared set of mappable operators and
+$\mathcal{M}\subseteq\mathcal{E}$ actually executes Eq.~\eqref{eq:graph}.
+Claims of full coverage require this ratio and an explicit exception list, not
+only a count of wrapped modules.

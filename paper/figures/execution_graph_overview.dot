@@ -1,0 +1,79 @@
+digraph ExecutionGraphQAT {
+  graph [
+    rankdir=TB,
+    newrank=true,
+    bgcolor="white",
+    margin=0.02,
+    pad=0.02,
+    nodesep=0.22,
+    ranksep=0.30,
+    splines=ortho,
+    fontname="Helvetica",
+    fontsize=10
+  ];
+  node [
+    shape=box,
+    style="filled",
+    color="#333333",
+    fillcolor="white",
+    fontname="Helvetica",
+    fontsize=9,
+    margin="0.08,0.05",
+    penwidth=0.8
+  ];
+  edge [
+    color="#444444",
+    arrowsize=0.6,
+    penwidth=0.8
+  ];
+
+  instances [
+    shape=plain,
+    margin=0,
+    label=<
+      <TABLE BORDER="0" CELLBORDER="1" CELLSPACING="4" CELLPADDING="5" COLOR="#333333">
+        <TR><TD PORT="generic" BGCOLOR="#DCEEFF"><B>Generic tiled AIMC</B><BR/>multi-bit tile partial sum p(l,t)<BR/>signed ADC -&gt; digital tile sum</TD></TR>
+        <TR><TD PORT="bpbs" BGCOLOR="#FFE5C2"><B>Jia-style BPBS case</B><BR/>binary count c(t,i,j) per bit pair<BR/>unsigned ADC -&gt; signed shift-add</TD></TR>
+      </TABLE>
+    >
+  ];
+  contract [
+    label="ADC execution graph G(l)\nnode placement + codebook + reconstruction\nstatic state | dynamic state | supported H(l)",
+    fillcolor="#E8E8E8",
+    penwidth=1.2
+  ];
+  select [
+    label="Graph-constrained configuration\ndownstream error + local NMSE\n+ saturation + hardware cost",
+    fillcolor="#FFF4CC"
+  ];
+
+  clean [
+    label="Clean-Q path\nsame W/A, weights, coverage\nADC/device errors off",
+    fillcolor="#D8F3DC"
+  ];
+  hardware [
+    label="Hardware path\nuniform low-bit ADC\nfrozen static + sampled reads",
+    fillcolor="#FFD6D6"
+  ];
+  objective [
+    label="Hardware-excess objective\nd = loss(hw) - stopgrad(loss(cq))\ntask / distillation + mean or CVaR(d)",
+    fillcolor="#E9D8FD"
+  ];
+  deploy [
+    label="Deployment\nhardware path only\nno clean bypass, mixed ADC, or inverse",
+    fillcolor="#CDECCF",
+    penwidth=1.2
+  ];
+
+  { rank=same; instances; contract; select; }
+  { rank=same; clean; hardware; objective; }
+
+  instances:generic:e -> contract:w;
+  instances:bpbs:e -> contract:w;
+  contract -> select;
+  contract -> clean;
+  select -> hardware;
+  clean -> objective;
+  hardware -> objective;
+  objective -> deploy;
+}

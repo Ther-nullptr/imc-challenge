@@ -6,6 +6,14 @@ For $z\in[-1,1]$, define $r(z)=z^3-z$. Its stationary points satisfy $r'(z)=3z^2
 \paragraph{ADC rounding and clipping.}
 Let $\Pi_{[R_-,R_+]}(p)$ be projection onto the representable interval. Round-to-nearest contributes at most $\Delta/2$ after projection. Projection contributes exactly $(p-R_+)_{+}+(-R_- -p)_{+}$. The triangle inequality proves Eq.~\eqref{eq:adc-bound}. The same argument applies to unsigned count conversion after replacing the interval.
 
+\paragraph{Conversion-placement non-equivalence.}
+Equation~\eqref{eq:placement-errors} follows by subtracting the same ideal sum
+from the graph and surrogate outputs. Equality for every collection
+$\{p_t\}$ would require the quantizer to be additive. Uniform rounding with a
+finite codebook is not additive: for unit step, no clipping, and
+$p_1=p_2=0.49$, one has $Q(p_1)+Q(p_2)=0$ but
+$Q(p_1+p_2)=1$. One counterexample disproves universal equivalence.
+
 \paragraph{BPBS read-noise variance.}
 Write a $b$-bit two's-complement code with coefficients $\gamma_i=2^i$ for $i<b-1$ and $\gamma_{b-1}=-2^{b-1}$. Then
 \begin{equation}
@@ -25,3 +33,23 @@ error and read noise invalidate exact equality and are modeled separately.
 
 \paragraph{Token loss perturbation.}
 For cross-entropy $\ell(z,y)$, the logit gradient is $\mathrm{softmax}(z)-e_y$ and has one-norm at most two. Applying the mean-value theorem along the segment from $z$ to $z+\delta z$ and Holder's inequality gives $|\ell(z+\delta z,y)-\ell(z,y)|\leq2\|\delta z\|_\infty$.
+
+\paragraph{Diagonal downstream-sensitivity proxy.}
+For one mapped layer, first-order expansion gives
+$\Delta\ell\approx g^\top e=\sum_jg_je_j$. Squaring produces diagonal terms
+$\sum_jg_j^2e_j^2$ and cross terms $2\sum_{j<k}g_je_jg_ke_k$. The score in
+Eq.~\eqref{eq:range-score} retains only the diagonal terms, equivalently
+$\|g\odot e\|_2^2$. This is a diagonal-Fisher approximation, not an identity;
+it avoids cancellation between coordinates at the cost of discarding their
+correlations.
+
+\paragraph{Matched perplexity identity.}
+For the same valid token set, write
+$d_i=\mathrm{NLL}_{i,\mathrm{hw}}-\mathrm{NLL}_{i,\mathrm{cq}}$.
+Taking the ratio of the two perplexity definitions cancels their exponentiated
+normalizers and gives
+$\mathrm{PPL}_{\mathrm{hw}}/\mathrm{PPL}_{\mathrm{cq}}
+=\exp(N^{-1}\sum_i d_i)$. The empirical upper-tail CVaR is an average of the
+largest losses with fractional boundary weighting when needed; it is no smaller
+than the full sample mean. Monotonicity of the exponential proves
+Eq.~\eqref{eq:ppl-excess}.

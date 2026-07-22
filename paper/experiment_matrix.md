@@ -21,12 +21,12 @@ run pilot-only, regardless of its accuracy.
 
 | Role | Model | Family | Local model path | Required final status |
 |---|---|---|---|---|
-| Dense ablation | DeiT-Tiny | ViT | `/home/wyj24/models/deit-tiny-patch16-224` | Full-data eval; complete QAT for locked ADC6 method |
+| Dense ablation | DeiT-Tiny | ViT | `/home/wyj24/models/deit-tiny-patch16-224` | Complete train/eval for the locked low-bit-ADC method |
 | Headline CNN | ResNet-50 | CNN | `/home/wyj24/models/resnet-50` | Complete train/eval, 3 software seeds |
 | Headline ViT | DeiT-Small | ViT | `/home/wyj24/models/deit-small-patch16-224` | Complete train/eval, 3 software seeds |
 | Architecture transfer | Swin-Tiny | hierarchical ViT | `/home/wyj24/models/swin-tiny-patch4-window7-224` | Full-data locked-method transfer |
-| Token-tail development | TinyLlama-1.1B | decoder LLM | `/home/wyj24/models/TinyLlama_v1.1` | Full-data eval; 3 seeds only for a passing generic candidate |
-| Scale transfer | Mistral-7B-v0.1 | decoder LLM | `/home/wyj24/models/mistral-7b-v0.1` | Full-data locked-protocol transfer if resources permit |
+| Token-tail development | TinyLlama-1.1B | decoder LLM | `/home/wyj24/models/TinyLlama_v1.1` | Complete train/eval under the locked generic graph |
+| Scale transfer | Mistral-7B-v0.1 | decoder LLM | `/home/wyj24/models/mistral-7b-v0.1` | Complete eval and full-data QAT transfer after TinyLlama lock |
 
 ResNet-50 must be localized and its clean pretrained top-1 verified before any
 IMC result is accepted. Instruction-tuned Qwen and the current Gemma checkpoint
@@ -196,6 +196,7 @@ expanded by the matrix launcher:
 ```bash
 PYTHONPATH=src python scripts/run_imagenet_qat.py \
   --model-path <MODEL> \
+  --method-id G-QAT \
   --train-root /data/ImageNet/train \
   --train-label-file /data/ImageNet/train.txt \
   --val-root /data/ImageNet/ILSVRC2012_img_val \
@@ -204,9 +205,28 @@ PYTHONPATH=src python scripts/run_imagenet_qat.py \
   --backend aimc \
   --aimc-datapath generic_tile \
   --generic-implementation vectorized \
+  --generic-max-partial-elements <LOCKED_PARTIAL_BUDGET> \
   --input-bits 8 --weight-bits 8 --adc-bits 6 \
-  --adc-mode fixed --tile-rows 128 \
+  --linear-input-granularity static \
+  --input-range-calibration-batches <LOCKED_RANGE_BATCHES> \
+  --input-range-std-alpha <LOCKED_INPUT_ALPHA> \
+  --input-range-calibration-quantile <LOCKED_INPUT_QUANTILE> \
+  --adc-mode fixed --adc-range-model mapped \
+  --adc-clip <LOCKED_ADC_MULTIPLIER> --tile-rows 128 \
+  --calibrate-adc-gain-shifts \
+  --adc-gain-shift-candidates=-3,-2,-1,0,1,2 \
+  --range-calibration-batches <LOCKED_CONFIG_BATCHES> \
+  --range-reconstruction-weight 1.0 \
+  --range-saturation-weight 1.0 \
+  --weight-programming-noise-std <LOCKED_PROGRAMMING_STD> \
+  --adc-gain-mismatch-std <LOCKED_GAIN_STD> \
+  --adc-offset-mismatch-std-lsb <LOCKED_OFFSET_STD> \
+  --adc-inl-std-lsb <LOCKED_INL_STD> \
+  --adc-read-noise-std-lsb <LOCKED_READ_STD> \
   --formal-full-data \
+  --epochs <LOCKED_EPOCHS> --batch-size <LOCKED_BATCH> --lr <LOCKED_LR> \
+  --distill-weight <LOCKED_KD_WEIGHT> \
+  --cvar-weight <LOCKED_EXCESS_WEIGHT> --cvar-tau <LOCKED_TAU> \
   --hardware-states-per-batch 2 \
   --static-hardware-seeds 11,17,23,29,31 \
   --record-adc-metrics \
@@ -215,10 +235,27 @@ PYTHONPATH=src python scripts/run_imagenet_qat.py \
   --results-dir results/runs_formal_vision
 ```
 
+Each finalized checkpoint is then evaluated without gradient surrogates under
+the predeclared hardware seeds:
+
+```bash
+PYTHONPATH=src python scripts/reevaluate_imagenet_qat_checkpoint.py \
+  <SOURCE_RUN> \
+  --hardware-seeds 11,17,23,29,31 \
+  --record-adc-metrics \
+  --results-dir results/runs_formal_vision_reeval
+
+PYTHONPATH=src python scripts/summarize_formal_vision_qat.py \
+  --runs-dir results/runs_formal_vision_reeval \
+  --output-dir results/formal
+```
+
 Before execution, the locked experiment manifest must contain non-oracle range
 parameters, epochs, batch size, learning rate, teacher/risk weights and the
 exact software commit. Formal results are invalid if any of those are chosen
-from the 50,000-image validation metrics.
+from the 50,000-image validation metrics, if either training or reevaluation
+uses a dirty worktree, or if software seeds use different source/evaluation
+commits.
 
 ## 12. Expected Artifacts
 
@@ -229,6 +266,7 @@ Each run must produce:
 - `coverage_summary.json` and `coverage_layers.csv`;
 - per-layer ADC telemetry and aggregate telemetry;
 - hardware-seed metrics including mean/std/worst;
+- direct Base-FP, Adapted-FP and Clean-Q controls from checkpoint reevaluation;
 - checkpoint for QAT runs;
 - artifact hashes;
 - the Git commit hash and dirty-worktree state.

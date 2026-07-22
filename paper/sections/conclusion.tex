@@ -1,3 +1,18 @@
 \section{Limitations and Conclusion}
 
-Execution-graph-aware modeling prevents low-bit ADC QAT from optimizing a conversion that the target accelerator never performs. The proposed downstream configuration score and hardware-excess CVaR objective address average and tail error without mixed ADC precision, inverse compensation, or clean-layer bypass, while separate generic and BPBS instances preserve hardware semantics. Current evidence establishes reference correctness, deterministic random-state contracts, conversion telemetry, full-coverage model wiring, CUDA scalability, and one near-baseline full-data result: three-seed TinyLlama on the ideal exact-count Jia-style BPBS case. That result is counterfactual at low ADC precision and does not validate generic mapped partial sums, nonideal low-bit silicon, or multiple models. Gemma misses the matched gate and Qwen fails base preservation, so broader quality remains conditional on locked multi-model and multi-seed experiments. Missing silicon transfer curves and unsupported mappings remain explicit limitations rather than being absorbed into synthetic noise parameters.
+IMC-QAT must be conditioned on the execution graph that determines what each
+ADC converts and how its codes are reconstructed. This formulation prevents a
+completed-layer surrogate from silently replacing tiled partial-sum or BPBS
+count conversions. It also provides one contract for deployable configuration,
+matched hardware-excess risk, telemetry, and coverage under uniform low-bit ADC
+precision.
+
+Current evidence establishes reference semantics, static/dynamic state
+lifetimes, complete CNN/ViT routing, CUDA parity, and one narrow ideal BPBS
+exact-count result. It does not yet establish generic full-data method
+effectiveness. That claim requires the locked ResNet-50/DeiT-Small ImageNet
+matrix, its direct range/risk ablations, and Swin transfer. Remaining limitations
+include simulator-to-silicon mismatch, hardware-specific control sets,
+unmodeled circuit effects, and the accuracy--conversion-cost boundary at very
+low ADC precision. A hardware-general graph contract does not make any one
+instantiated noise model universal.
