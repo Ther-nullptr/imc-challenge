@@ -443,3 +443,59 @@ def test_build_runtime_row_rejects_nonpositive_elapsed_time():
             num_items=8,
             elapsed_seconds=0.0,
         )
+
+
+def test_make_optimizer_supports_raoq_style_sgd():
+    parameter = torch.nn.Parameter(torch.tensor(1.0))
+
+    optimizer = run_imagenet_qat.make_optimizer(
+        [parameter],
+        name="sgd",
+        lr=0.002,
+        momentum=0.9,
+        weight_decay=1e-4,
+    )
+
+    assert isinstance(optimizer, torch.optim.SGD)
+    assert optimizer.param_groups[0]["lr"] == pytest.approx(0.002)
+    assert optimizer.param_groups[0]["momentum"] == pytest.approx(0.9)
+    assert optimizer.param_groups[0]["weight_decay"] == pytest.approx(1e-4)
+
+
+def test_cosine_scheduler_reaches_zero_at_locked_step_budget():
+    parameter = torch.nn.Parameter(torch.tensor(1.0))
+    optimizer = torch.optim.SGD([parameter], lr=0.2)
+    scheduler = run_imagenet_qat.make_lr_scheduler(
+        optimizer, name="cosine", total_steps=4
+    )
+
+    observed = []
+    for _ in range(4):
+        optimizer.step()
+        scheduler.step()
+        observed.append(optimizer.param_groups[0]["lr"])
+
+    assert observed[0] < 0.2
+    assert observed[-1] == pytest.approx(0.0)
+
+
+def test_optimizer_parser_records_training_policy():
+    parser = run_imagenet_qat.build_argparser()
+
+    args = parser.parse_args(
+        [
+            "--optimizer",
+            "sgd",
+            "--momentum",
+            "0.8",
+            "--weight-decay",
+            "0.0001",
+            "--lr-scheduler",
+            "cosine",
+        ]
+    )
+
+    assert args.optimizer == "sgd"
+    assert args.momentum == pytest.approx(0.8)
+    assert args.weight_decay == pytest.approx(0.0001)
+    assert args.lr_scheduler == "cosine"

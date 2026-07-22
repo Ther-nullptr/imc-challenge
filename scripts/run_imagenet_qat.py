@@ -151,6 +151,12 @@ def build_argparser() -> argparse.ArgumentParser:
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--num-workers", type=int, default=2)
     parser.add_argument("--lr", type=float, default=5e-5)
+    parser.add_argument("--optimizer", choices=["adamw", "sgd"], default="adamw")
+    parser.add_argument("--momentum", type=float, default=0.9)
+    parser.add_argument("--weight-decay", type=float, default=0.01)
+    parser.add_argument(
+        "--lr-scheduler", choices=["constant", "cosine"], default="constant"
+    )
     parser.add_argument("--classifier-only", action="store_true")
     parser.add_argument("--progressive-alpha", action="store_true")
     parser.add_argument("--ce-weight", type=float, default=1.0)
@@ -215,6 +221,51 @@ def trainable_parameters(model: torch.nn.Module, classifier_only: bool):
         if "classifier" in name or "head" in name:
             param.requires_grad = True
     return [param for param in model.parameters() if param.requires_grad]
+
+
+def make_optimizer(
+    parameters,
+    *,
+    name: str,
+    lr: float,
+    momentum: float,
+    weight_decay: float,
+) -> torch.optim.Optimizer:
+    if lr <= 0.0:
+        raise ValueError("lr must be positive")
+    if weight_decay < 0.0:
+        raise ValueError("weight-decay must be nonnegative")
+    if name == "adamw":
+        return torch.optim.AdamW(parameters, lr=lr, weight_decay=weight_decay)
+    if name == "sgd":
+        if not 0.0 <= momentum < 1.0:
+            raise ValueError("momentum must be in [0, 1)")
+        return torch.optim.SGD(
+            parameters,
+            lr=lr,
+            momentum=momentum,
+            weight_decay=weight_decay,
+        )
+    raise ValueError(f"unsupported optimizer: {name}")
+
+
+def make_lr_scheduler(
+    optimizer: torch.optim.Optimizer,
+    *,
+    name: str,
+    total_steps: int,
+) -> torch.optim.lr_scheduler.LRScheduler:
+    if total_steps <= 0:
+        raise ValueError("total_steps must be positive")
+    if name == "constant":
+        return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=lambda _: 1.0)
+    if name == "cosine":
+        return torch.optim.lr_scheduler.CosineAnnealingLR(
+            optimizer,
+            T_max=total_steps,
+            eta_min=0.0,
+        )
+    raise ValueError(f"unsupported lr scheduler: {name}")
 
 
 def compute_qat_loss(
@@ -885,8 +936,17 @@ def main() -> None:
             collate_fn=lambda batch: batch,
             pin_memory=device.type == "cuda",
         )
-        optimizer = torch.optim.AdamW(
-            trainable_parameters(model, args.classifier_only), lr=args.lr
+        optimizer = make_optimizer(
+            trainable_parameters(model, args.classifier_only),
+            name=args.optimizer,
+            lr=args.lr,
+            momentum=args.momentum,
+            weight_decay=args.weight_decay,
+        )
+        scheduler = make_lr_scheduler(
+            optimizer,
+            name=args.lr_scheduler,
+            total_steps=args.epochs * len(train_loader),
         )
         bitaug_bits = parse_int_list(args.adc_bitaug_bits)
         clipaug_factors = parse_float_list(args.adc_clipaug_factors)
@@ -1013,6 +1073,7 @@ def main() -> None:
                     set_qat_config(model, primary_qat_config)
                 loss.backward()
                 optimizer.step()
+                scheduler.step()
                 total_loss += float(loss.item()) * labels.numel()
                 total += labels.numel()
             runtime_rows.append(
@@ -1047,6 +1108,7 @@ def main() -> None:
                 {
                     "epoch": epoch,
                     "alpha": alpha,
+                    "learning_rate": optimizer.param_groups[0]["lr"],
                     "train_loss": total_loss / max(total, 1),
                     **coverage,
                     **metrics,

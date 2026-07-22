@@ -226,6 +226,8 @@ PYTHONPATH=src python scripts/run_imagenet_qat.py \
   --adc-read-noise-std-lsb <LOCKED_READ_STD> \
   --formal-full-data \
   --epochs <LOCKED_EPOCHS> --batch-size <LOCKED_BATCH> --lr <LOCKED_LR> \
+  --optimizer <LOCKED_OPTIMIZER> --momentum <LOCKED_MOMENTUM> \
+  --weight-decay <LOCKED_WEIGHT_DECAY> --lr-scheduler <LOCKED_SCHEDULER> \
   --distill-weight <LOCKED_KD_WEIGHT> \
   --fp-preservation-weight <LOCKED_FP_WEIGHT> \
   --cvar-weight <LOCKED_EXCESS_WEIGHT> --cvar-tau <LOCKED_TAU> \
@@ -254,7 +256,8 @@ PYTHONPATH=src python scripts/summarize_formal_vision_qat.py \
 
 Before execution, the locked experiment manifest must contain non-oracle range
 parameters, the deterministic bounded-quantile observer size, epochs, batch
-size, learning rate, teacher/risk weights and the exact software commit. Formal results are invalid if any of those are chosen
+size, optimizer, momentum, weight decay, learning-rate schedule, learning rate,
+teacher/risk weights and the exact software commit. Formal results are invalid if any of those are chosen
 from the 50,000-image validation metrics, if either training or reevaluation
 uses a dirty worktree, or if software seeds use different source/evaluation
 commits.
