@@ -420,6 +420,56 @@ def test_parser_exposes_bounded_input_range_observer_size():
     assert args.input_range_observer_max_samples == 12345
 
 
+def test_parser_exposes_checkpoint_static_input_range_source():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        ["--static-input-range-source", "checkpoint"]
+    )
+
+    assert args.static_input_range_source == "checkpoint"
+
+
+def test_checkpoint_static_input_ranges_require_initial_model_state():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        ["--static-input-range-source", "checkpoint"]
+    )
+    config = run_imagenet_qat.QATConfig(
+        backend="fake", linear_input_granularity="static"
+    )
+    model = torch.nn.Sequential(torch.nn.Linear(4, 3))
+    run_imagenet_qat.wrap_qat_model(model, config)
+
+    with pytest.raises(ValueError, match="initial-model-state"):
+        run_imagenet_qat.checkpoint_input_range_rows(model, args, config)
+
+
+def test_checkpoint_static_input_ranges_preserve_loaded_wrapper_state(tmp_path):
+    checkpoint = tmp_path / "clean_qat.pt"
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
+            "--initial-model-state",
+            str(checkpoint),
+            "--static-input-range-source",
+            "checkpoint",
+        ]
+    )
+    config = run_imagenet_qat.QATConfig(
+        backend="fake", linear_input_granularity="static"
+    )
+    model = torch.nn.Sequential(torch.nn.Linear(4, 3))
+    run_imagenet_qat.wrap_qat_model(model, config)
+    wrapper = next(
+        module
+        for module in model.modules()
+        if isinstance(module, run_imagenet_qat.QATWrapper)
+    )
+    wrapper._input_range.fill_(3.25)
+
+    rows = run_imagenet_qat.checkpoint_input_range_rows(model, args, config)
+
+    assert rows == [{"layer_name": "0", "input_range": 3.25}]
+    assert wrapper.get_input_range() == 3.25
+
+
 def test_parser_exposes_full_precision_preservation_weight():
     parser = run_imagenet_qat.build_argparser()
 

@@ -94,6 +94,12 @@ def build_argparser() -> argparse.ArgumentParser:
     parser.add_argument("--input-range-std-alpha", type=float, default=18.0)
     parser.add_argument("--input-range-calibration-quantile", type=float, default=1.0)
     parser.add_argument("--input-range-observer-max-samples", type=int, default=262_144)
+    parser.add_argument(
+        "--static-input-range-source",
+        choices=["calibrate", "checkpoint"],
+        default="calibrate",
+        help="Calibrate static activation ranges or preserve ranges loaded from the initial checkpoint.",
+    )
     parser.add_argument("--adc-bits", type=int, default=None)
     parser.add_argument("--adc-mode", choices=["dynamic", "fixed"], default="dynamic")
     parser.add_argument("--adc-clip", type=float, default=None)
@@ -482,6 +488,35 @@ def load_initial_model_state(
         "initial_model_state": str(path),
         "initial_model_state_sha256": sha256_file(path),
     }
+
+
+def checkpoint_input_range_rows(
+    model: torch.nn.Module,
+    args: argparse.Namespace,
+    config: QATConfig,
+) -> list[dict[str, str | float]] | None:
+    if config.linear_input_granularity != "static":
+        if args.static_input_range_source == "checkpoint":
+            raise ValueError(
+                "checkpoint static input ranges require linear-input-granularity=static"
+            )
+        return None
+    if args.static_input_range_source == "calibrate":
+        return None
+    if args.initial_model_state is None:
+        raise ValueError("checkpoint static input ranges require --initial-model-state")
+    try:
+        rows = input_range_summaries(model)
+        for wrapper in model.modules():
+            if isinstance(wrapper, QATWrapper) and wrapper._uses_raoq_a_shift():
+                wrapper.get_raoq_a_shift_range()
+    except RuntimeError as exc:
+        raise ValueError(
+            "initial-model-state does not contain valid static input ranges"
+        ) from exc
+    if not rows:
+        raise ValueError("initial-model-state contains no static input ranges")
+    return rows
 
 
 def build_runtime_row(
@@ -922,7 +957,21 @@ def main() -> None:
     )
     runtime_rows: list[dict[str, str | int | float]] = []
 
+    checkpoint_range_rows = checkpoint_input_range_rows(
+        model,
+        args,
+        primary_qat_config,
+    )
     if primary_qat_config.linear_input_granularity == "static":
+        trace.write_json(
+            "input_range_source.json",
+            {"source": args.static_input_range_source} | initial_state_provenance,
+        )
+
+    if (
+        primary_qat_config.linear_input_granularity == "static"
+        and checkpoint_range_rows is None
+    ):
         if args.input_range_calibration_batches <= 0:
             raise ValueError("input-range-calibration-batches must be positive")
         if args.input_range_std_alpha <= 0.0:
@@ -990,6 +1039,8 @@ def main() -> None:
         trace.write_csv("input_range_calibration.csv", input_range_summaries(model))
         set_qat_config(model, primary_qat_config)
         reset_hardware_random_states(model)
+    elif checkpoint_range_rows is not None:
+        trace.write_csv("input_range_calibration.csv", checkpoint_range_rows)
 
     if args.calibrate_adc_gain_shifts:
         if args.range_calibration_batches <= 0:
