@@ -1,3 +1,5 @@
+import json
+
 import pytest
 import torch
 import torch.nn.functional as F
@@ -6,6 +8,7 @@ from imc_challenge.qat import QATConfig, QATWrapper, wrap_qat_model
 from imc_challenge.range_calibration import (
     calibrate_model_gain_shifts,
     choose_gain_shift,
+    coordinate_global_replay,
     greedy_global_replay,
 )
 
@@ -286,6 +289,79 @@ def test_global_replay_rejects_negative_minimum_improvement():
         )
 
 
+def test_coordinate_global_replay_checks_every_hardware_candidate():
+    state = {}
+
+    result = coordinate_global_replay(
+        {"x": 0},
+        {"x": (-1, 0, 1)},
+        apply_shift=lambda name, shift: state.__setitem__(name, shift),
+        evaluate_loss=lambda: float((state["x"] + 1) ** 2),
+        max_sweeps=1,
+    )
+
+    assert result.selected_shifts == {"x": -1}
+    assert state == result.selected_shifts
+    assert result.initial_loss == 1.0
+    assert result.final_loss == 0.0
+    assert result.evaluations == 3
+    assert result.sweeps == 1
+    assert result.converged is False
+    assert dict(result.history[0]["candidate_losses"]) == {
+        -1: 0.0,
+        0: 1.0,
+        1: 4.0,
+    }
+
+
+def test_coordinate_global_replay_revisits_interacting_layers():
+    state = {}
+    losses = {
+        (0, 0): 3.0,
+        (1, 0): 4.0,
+        (0, 1): 2.0,
+        (1, 1): 0.0,
+    }
+
+    result = coordinate_global_replay(
+        {"x": 0, "y": 0},
+        {"x": (0, 1), "y": (0, 1)},
+        apply_shift=lambda name, shift: state.__setitem__(name, shift),
+        evaluate_loss=lambda: losses[(state["x"], state["y"])],
+        max_sweeps=3,
+    )
+
+    assert result.selected_shifts == {"x": 1, "y": 1}
+    assert result.final_loss == 0.0
+    assert result.sweeps == 3
+    assert result.converged is True
+    accepted = [row for row in result.history if row["accepted"]]
+    assert [(row["sweep"], row["layer_name"]) for row in accepted] == [
+        (0, "y"),
+        (1, "x"),
+    ]
+    assert all(row["loss_after"] <= row["loss_before"] for row in result.history)
+
+
+def test_coordinate_global_replay_validates_sweep_budget_and_candidates():
+    with pytest.raises(ValueError, match="max_sweeps"):
+        coordinate_global_replay(
+            {"x": 0},
+            {"x": (0, 1)},
+            apply_shift=lambda *_: None,
+            evaluate_loss=lambda: 0.0,
+            max_sweeps=0,
+        )
+
+    with pytest.raises(ValueError, match="baseline"):
+        coordinate_global_replay(
+            {"x": 0},
+            {"x": (1, 2)},
+            apply_shift=lambda *_: None,
+            evaluate_loss=lambda: 0.0,
+        )
+
+
 def test_model_calibration_streams_scores_and_applies_per_layer_shifts():
     class ToyModel(torch.nn.Module):
         def __init__(self):
@@ -485,6 +561,60 @@ def test_model_global_replay_uses_separate_global_loss_closure():
     evaluations = int(rows[0]["global_replay_evaluations"])
     assert calls["local"] == len(batches)
     assert calls["global"] == evaluations * len(batches)
+
+
+def test_model_coordinate_global_replay_records_candidate_complete_audit():
+    class ToyModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = torch.nn.Linear(3, 2, bias=False)
+
+        def forward(self, x):
+            return self.fc(x)
+
+    hardware = QATConfig(
+        backend="aimc",
+        aimc_datapath="generic_tile",
+        generic_implementation="vectorized",
+        input_bits=8,
+        weight_bits=8,
+        adc_bits=3,
+        adc_mode="fixed",
+        adc_clip=0.5,
+        tile_rows=2,
+        fast_ops=False,
+    )
+    clean = QATConfig(
+        backend="fake",
+        input_bits=8,
+        weight_bits=8,
+        fast_ops=False,
+    )
+    model = wrap_qat_model(ToyModel(), hardware)
+    batches = [(torch.randn(4, 3), torch.tensor([0, 1, 0, 1]))]
+
+    rows = calibrate_model_gain_shifts(
+        model,
+        batches,
+        loss_closure=lambda active_model, batch: F.cross_entropy(
+            active_model(batch[0]), batch[1]
+        ),
+        clean_config=clean,
+        hardware_config=hardware,
+        gain_shifts=(-1, 0, 1),
+        selection_mode="global_replay",
+        global_search="coordinate",
+        global_max_sweeps=1,
+    )
+
+    selected = next(row for row in rows if row["selected"])
+    history = json.loads(str(selected["global_history_json"]))
+    assert selected["global_search"] == "coordinate"
+    assert int(selected["global_sweeps"]) == 1
+    assert int(selected["global_replay_evaluations"]) == 3
+    assert len(history) == 1
+    assert len(history[0]["candidate_losses"]) == 3
+    assert int(selected["global_selected_gain_shift"]) == int(selected["gain_shift"])
 
 
 def test_model_calibration_rejects_dynamic_or_jia_adc_ranges():

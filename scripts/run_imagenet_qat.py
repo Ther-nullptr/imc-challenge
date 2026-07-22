@@ -245,6 +245,13 @@ def build_argparser() -> argparse.ArgumentParser:
     parser.add_argument("--range-saturation-budget", type=float, default=None)
     parser.add_argument("--range-global-min-improvement", type=float, default=0.0)
     parser.add_argument(
+        "--range-global-search",
+        choices=["single_proposal", "coordinate"],
+        default="single_proposal",
+        help="Full-graph search over one local proposal or every hardware candidate.",
+    )
+    parser.add_argument("--range-global-max-sweeps", type=int, default=1)
+    parser.add_argument(
         "--range-global-objective",
         choices=["cross_entropy", "matched_kl"],
         default="cross_entropy",
@@ -485,6 +492,8 @@ def validate_range_selection(args: argparse.Namespace) -> None:
             raise ValueError(
                 "global replay range minimum improvement must be nonnegative"
             )
+        if args.range_global_max_sweeps <= 0:
+            raise ValueError("global replay max sweeps must be positive")
         return
     if args.range_selection_mode != "feasible_projected":
         raise ValueError(
@@ -1360,6 +1369,8 @@ def main() -> None:
             local_nmse_budget=args.range_local_nmse_budget,
             saturation_budget=args.range_saturation_budget,
             global_min_improvement=args.range_global_min_improvement,
+            global_search=args.range_global_search,
+            global_max_sweeps=args.range_global_max_sweeps,
         )
         runtime_rows.append(
             finish_runtime_phase(

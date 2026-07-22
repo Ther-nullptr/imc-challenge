@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
+import json
 import math
 import time
 from typing import Any
@@ -27,10 +28,12 @@ class RangeScore:
 @dataclass(frozen=True)
 class GlobalReplayResult:
     selected_shifts: dict[str, int]
-    history: tuple[dict[str, str | int | float | bool], ...]
+    history: tuple[dict[str, Any], ...]
     initial_loss: float
     final_loss: float
     evaluations: int
+    sweeps: int = 1
+    converged: bool = False
 
 
 def greedy_global_replay(
@@ -103,6 +106,118 @@ def greedy_global_replay(
         initial_loss=initial_loss,
         final_loss=current_loss,
         evaluations=evaluations,
+    )
+
+
+def coordinate_global_replay(
+    baseline_shifts: Mapping[str, int],
+    candidate_shifts: Mapping[str, Iterable[int]],
+    *,
+    apply_shift: Callable[[str, int], None],
+    evaluate_loss: Callable[[], float],
+    min_improvement: float = 0.0,
+    max_sweeps: int = 1,
+) -> GlobalReplayResult:
+    """Run candidate-complete coordinate descent on a deterministic full graph."""
+    if not baseline_shifts:
+        raise ValueError("coordinate global replay requires at least one layer")
+    if set(baseline_shifts) != set(candidate_shifts):
+        raise ValueError("baseline and candidate layer keys must match")
+    if min_improvement < 0.0:
+        raise ValueError("global replay minimum improvement must be nonnegative")
+    if not isinstance(max_sweeps, int) or max_sweeps <= 0:
+        raise ValueError("max_sweeps must be a positive integer")
+
+    candidates_by_layer: dict[str, tuple[int, ...]] = {}
+    for name, values in candidate_shifts.items():
+        candidates = tuple(values)
+        if not candidates or any(not isinstance(value, int) for value in candidates):
+            raise ValueError("candidate shifts must be nonempty integer sequences")
+        if len(set(candidates)) != len(candidates):
+            raise ValueError("candidate shifts must be unique within each layer")
+        if int(baseline_shifts[name]) not in candidates:
+            raise ValueError("each layer's baseline shift must be a candidate")
+        candidates_by_layer[name] = candidates
+
+    selected = {name: int(shift) for name, shift in baseline_shifts.items()}
+    for name, shift in selected.items():
+        apply_shift(name, shift)
+
+    current_loss = float(evaluate_loss())
+    if not math.isfinite(current_loss):
+        raise ValueError("global replay loss must be finite")
+    initial_loss = current_loss
+    evaluations = 1
+    history: list[dict[str, Any]] = []
+    converged = False
+    sweeps = 0
+
+    for sweep in range(max_sweeps):
+        sweeps += 1
+        accepted_in_sweep = 0
+        for name, candidates in candidates_by_layer.items():
+            previous = selected[name]
+            loss_before = current_loss
+            best_shift = previous
+            best_loss = current_loss
+            candidate_losses: list[tuple[int, float]] = []
+
+            for candidate in candidates:
+                if candidate == previous:
+                    trial_loss = current_loss
+                else:
+                    apply_shift(name, candidate)
+                    try:
+                        trial_loss = float(evaluate_loss())
+                        evaluations += 1
+                        if not math.isfinite(trial_loss):
+                            raise ValueError("global replay loss must be finite")
+                    finally:
+                        apply_shift(name, previous)
+                candidate_losses.append((candidate, trial_loss))
+                if trial_loss < best_loss:
+                    best_shift = candidate
+                    best_loss = trial_loss
+
+            accepted = (
+                best_shift != previous and best_loss < current_loss - min_improvement
+            )
+            if accepted:
+                apply_shift(name, best_shift)
+                selected[name] = best_shift
+                current_loss = best_loss
+                accepted_in_sweep += 1
+
+            history.append(
+                {
+                    "sweep": sweep,
+                    "layer_name": name,
+                    "baseline_shift": int(baseline_shifts[name]),
+                    "previous_shift": previous,
+                    "proposal_shift": best_shift,
+                    "selected_shift": selected[name],
+                    "trial_evaluated": len(candidates) > 1,
+                    "candidate_count": len(candidates),
+                    "candidate_losses": tuple(candidate_losses),
+                    "accepted": accepted,
+                    "loss_before": loss_before,
+                    "trial_loss": best_loss,
+                    "loss_after": current_loss,
+                }
+            )
+
+        if accepted_in_sweep == 0:
+            converged = True
+            break
+
+    return GlobalReplayResult(
+        selected_shifts=selected,
+        history=tuple(history),
+        initial_loss=initial_loss,
+        final_loss=current_loss,
+        evaluations=evaluations,
+        sweeps=sweeps,
+        converged=converged,
     )
 
 
@@ -352,6 +467,8 @@ def calibrate_model_gain_shifts(
     local_nmse_budget: float | None = None,
     saturation_budget: float | None = None,
     global_min_improvement: float = 0.0,
+    global_search: str = "single_proposal",
+    global_max_sweeps: int = 1,
 ) -> list[dict[str, int | float | str | bool]]:
     """Calibrate per-layer power-of-two ADC gain with streaming local replay.
 
@@ -387,6 +504,11 @@ def calibrate_model_gain_shifts(
         )
     ):
         raise ValueError("global replay requires a deterministic hardware config")
+    if selection_mode == "global_replay":
+        if global_search not in {"single_proposal", "coordinate"}:
+            raise ValueError(f"unsupported global replay search: {global_search}")
+        if global_max_sweeps <= 0:
+            raise ValueError("global replay max sweeps must be positive")
 
     candidate_shifts = tuple(gain_shifts)
     if not candidate_shifts or any(
@@ -546,7 +668,9 @@ def calibrate_model_gain_shifts(
                 wrapper.set_adc_gain_shift(selected.gain_shift)
 
         global_result: GlobalReplayResult | None = None
-        global_history: dict[str, dict[str, str | int | float | bool]] = {}
+        global_history: dict[str, dict[str, Any]] = {}
+        global_any_acceptance: dict[str, bool] = {}
+        global_layer_history: dict[str, list[dict[str, Any]]] = {}
         global_replay_seconds = 0.0
         if selection_mode == "global_replay":
             wrappers_by_name = {wrapper.layer_name: wrapper for wrapper in wrappers}
@@ -573,17 +697,43 @@ def calibrate_model_gain_shifts(
                 return sum(losses) / len(losses)
 
             replay_started = time.perf_counter()
-            global_result = greedy_global_replay(
-                baseline_shifts,
-                proposal_shifts,
-                apply_shift=apply_global_shift,
-                evaluate_loss=evaluate_global_loss,
-                min_improvement=global_min_improvement,
-            )
+            if global_search == "single_proposal":
+                global_result = greedy_global_replay(
+                    baseline_shifts,
+                    proposal_shifts,
+                    apply_shift=apply_global_shift,
+                    evaluate_loss=evaluate_global_loss,
+                    min_improvement=global_min_improvement,
+                )
+            else:
+                global_result = coordinate_global_replay(
+                    baseline_shifts,
+                    {layer_name: candidate_shifts for layer_name in baseline_shifts},
+                    apply_shift=apply_global_shift,
+                    evaluate_loss=evaluate_global_loss,
+                    min_improvement=global_min_improvement,
+                    max_sweeps=global_max_sweeps,
+                )
             global_replay_seconds = time.perf_counter() - replay_started
             selected_shifts = global_result.selected_shifts
             global_history = {
                 str(row["layer_name"]): row for row in global_result.history
+            }
+            global_any_acceptance = {
+                layer_name: any(
+                    bool(row["accepted"])
+                    for row in global_result.history
+                    if row["layer_name"] == layer_name
+                )
+                for layer_name in baseline_shifts
+            }
+            global_layer_history = {
+                layer_name: [
+                    row
+                    for row in global_result.history
+                    if row["layer_name"] == layer_name
+                ]
+                for layer_name in baseline_shifts
             }
 
         rows: list[dict[str, int | float | str | bool]] = []
@@ -631,6 +781,16 @@ def calibrate_model_gain_shifts(
                             "global_final_loss": global_result.final_loss,
                             "global_replay_evaluations": global_result.evaluations,
                             "global_replay_seconds": global_replay_seconds,
+                            "global_search": global_search,
+                            "global_sweeps": global_result.sweeps,
+                            "global_converged": global_result.converged,
+                            "global_any_update_accepted": global_any_acceptance[
+                                wrapper.layer_name
+                            ],
+                            "global_history_json": json.dumps(
+                                global_layer_history[wrapper.layer_name],
+                                separators=(",", ":"),
+                            ),
                         }
                     )
                 rows.append(row)

@@ -488,6 +488,40 @@ def test_global_replay_range_rejects_negative_minimum_improvement():
         run_imagenet_qat.validate_range_selection(args)
 
 
+def test_parser_exposes_coordinate_global_replay_controls():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
+            "--range-selection-mode",
+            "global_replay",
+            "--range-global-search",
+            "coordinate",
+            "--range-global-max-sweeps",
+            "3",
+        ]
+    )
+
+    run_imagenet_qat.validate_range_selection(args)
+
+    assert args.range_global_search == "coordinate"
+    assert args.range_global_max_sweeps == 3
+
+
+def test_coordinate_global_replay_requires_positive_sweep_budget():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
+            "--range-selection-mode",
+            "global_replay",
+            "--range-global-search",
+            "coordinate",
+            "--range-global-max-sweeps",
+            "0",
+        ]
+    )
+
+    with pytest.raises(ValueError, match="max sweeps"):
+        run_imagenet_qat.validate_range_selection(args)
+
+
 def test_parser_exposes_bounded_input_range_observer_size():
     parser = run_imagenet_qat.build_argparser()
 
