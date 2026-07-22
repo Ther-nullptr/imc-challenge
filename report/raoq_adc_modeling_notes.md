@@ -67,13 +67,20 @@ Implemented:
 
 - `adc_mode=dynamic`: legacy tensor-adaptive fake quantization.
 - `adc_mode=fixed`: fixed ADC quantization requiring `adc_clip` or `adc_step`.
+- `--raoq-a-shift`: unsigned-to-signed A-shift with training-calibrated static
+  affine bounds, exact digital offset correction for Linear and Conv2d, and an
+  A-shift-aware mapped DAC range. Layer regexes restrict it to nonlinear-fed
+  operators for a coverage-matched RAOQ baseline.
 - `--adc-bitaug-bits` and `--adc-bitaug-weight`: sampled auxiliary ADC-bit loss during QAT.
 - `--w-reshape-weight`: kurtosis regularization entry point for W-reshape-like training.
 
 Not yet fully implemented:
 
-- A-shift with exact offline offset compensation. This needs explicit IMC code representation and offset correction per mapped MVM/tile.
-- ADC-LoRA. This is most relevant for LLM-scale runs and should be added as a separate adapter path rather than mixed into the base QAT wrapper.
+- The complete coverage-matched RAOQ-G recipe still needs locked W-reshape and
+  BitAug coefficients, training length, and equal-forward-budget evaluation.
+- ADC-LoRA's MSE-based initialization remains absent. The repository's QAT-LoRA
+  path is graph-aware, but it must not be labeled RAOQ ADC-LoRA without that
+  initialization and a matched reproduction.
 
 ## Practical Recommendation
 
@@ -82,7 +89,10 @@ For final ADC experiments, report both:
 1. Dynamic ADC as a diagnostic upper bound.
 2. Fixed ADC with declared `adc_clip` or `adc_step` as hardware-faithful evidence.
 
-For aggressive runs, use a small validation subset to calibrate fixed ADC range first, then run full ImageNet on selected values. In the current quick sweep for DeiT-Tiny, `alpha=0.2`, `W/A=6/6`, `ADC=6`, protected front 11 blocks:
+For pilot screening, use a small training-only split to calibrate the fixed ADC
+range, then run complete ImageNet after locking the method. The historical
+DeiT-Tiny sweep below protected eleven front blocks and is therefore a range
+diagnostic only, not admissible evidence for the near-full-coverage claim:
 
 ```text
 fixed clip 0.25: top-1 0.15

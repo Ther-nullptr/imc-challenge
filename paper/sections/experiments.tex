@@ -98,15 +98,13 @@ split; the locked method then transfers to Swin-Tiny. Dynamic range, mixed ADC
 precision, clean-layer protection, and inverse compensation are diagnostic
 oracles and cannot enter the main ranking.
 
-Mechanism ablations compare a completed-layer ADC surrogate with physical graph
-placement; local MSE with projected and hybrid configuration scores; mean loss,
-raw-loss CVaR, and hardware-excess CVaR under equal forward budgets; the
-$\lambda_{\mathrm{CQ}}$ and $\lambda_{\mathrm{FP}}$ controls from
-Eq.~\eqref{eq:gap-decomposition}; static and dynamic errors; row-tile sizes; and
-ADC4/6/8. A component supports a contribution only if it improves its direct
-baseline with intervals and changes the predicted mechanism metric. In
-particular, lower hardware top-1 without reduced adaptation, W/A, and graph gaps
-cannot validate the proposed explanation or a full-precision-baseline claim.
+Mechanism ablations isolate graph placement, local-MSE/projected/hybrid
+configuration, mean/raw-loss/excess CVaR under equal forward budgets, the two
+path controls, error lifetime, tile rows, and ADC4/6/8. A component must improve
+both task quality and its predicted mechanism. In a 2,048-image DeiT-Small
+rejection test, RAOQ A-shift raises mean ADC SQNR over twelve GELU-fed MLP
+projections from 24.38 to 26.67 dB, yet lowers hardware top-1 from 17.29\% to
+14.16\%. This rejects SQNR alone as a winner criterion, not RAOQ on full data.
 
 Direct full-data FP evaluation establishes the matched anchors: ResNet-50
 reaches 80.15\% top-1 and 94.50\% top-5, while DeiT-Small reaches 77.14\%

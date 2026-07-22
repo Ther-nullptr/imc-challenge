@@ -136,8 +136,21 @@ CUDA 向量化、随机流复现、reference parity、ADC-node telemetry 和 MAC
 | AdamW, `lambda_FP=1` | 79.93 | 76.37 | 72.41 | 71.14 | FP drift 改善，但 Clean-Q gap 仍大 |
 | AdamW, `lambda_FP=10` | 79.93 | 79.25 | 75.93 | 70.36 | 过强 FP 约束抑制硬件适配 |
 | batch-scaled SGD+cosine | 79.98 | 70.90 | 68.75 | 69.38 | RAOQ 的优化器数值不能脱离 batch/graph 直接复制 |
+| AdamW, `lambda_CQ=1, lambda_FP=1` | 79.93 | 77.54 | 75.20 | 70.17 | Clean-Q 受保护，但 graph gap 扩大到 5.03 |
+| AdamW, `lambda_CQ=0.25, lambda_FP=1` | 79.93 | 76.81 | 73.78 | 71.78 | 当前较平衡点；三条适配路径均优于 `lambda_FP=1`，但仍距 baseline 8.15 点 |
 
-这些结果直接支持新增 `lambda_CQ` 路径和三段 gap 报告，但不证明它会有效。下一轮 V1 必须检验 `lambda_CQ` 是否在不牺牲 Adapted-FP 的情况下提高 Clean-Q，并观察 HW gap 是否随之下降。
+DeiT-Small 在相同 `lambda_CQ=0.25, lambda_FP=1` pilot 上得到 Base-FP 77.73、Adapted-FP 76.66、Clean-Q 74.02、HW 71.68，对应三段 top-1 gap 为 1.07、2.64、2.34。该权重在 CNN/ViT 上均避免单一路径崩坏，但没有达到 full-precision baseline。
+
+RAOQ A-shift 的单组件 DeiT-Small PTQ 反例尤其重要。配对基线与 A-shift 都使用 W8A8、统一 ADC6、128-row tile、相同静态输入校准、gain-shift 搜索和 2,048 张验证图像。A-shift 将 12 个 GELU 后 `mlp.fc2` 的平均 ADC SQNR 从 24.38 提高到 26.67 dB，aggregate SQNR 从 25.35 提高到 25.97 dB，aggregate saturation 从 0.01829% 降至 0.01339%；但 HW top-1 从 17.29% 降到 14.16%，Clean-Q→HW gap 从 8.35 扩大到 11.13 point。这是“局部 SQNR 改善不保证任务改善”的直接反例，支持 downstream-weighted execution-graph score 的研究问题，但它本身不证明 EGC-QAT 有效。
+
+对应 artifacts：
+
+- 无 A-shift：`results/runs_v1_vision_reeval/20260722-225744-imagenet-qat-reeval-1c255399`；
+- static A-shift：`results/runs_v1_vision_reeval/20260722-225809-imagenet-qat-reeval-c8fcd4f6`；
+- ResNet `lambda_CQ=0.25`：`results/runs_v1_vision_reeval/20260722-212645-imagenet-qat-reeval-7d4ee5dd`；
+- DeiT-Small `lambda_CQ=0.25`：`results/runs_v1_vision_reeval/20260722-224052-imagenet-qat-reeval-07b7b227`。
+
+这些结果支持 `lambda_CQ` 路径、三段 gap 报告和 task-aware 配置的必要性，但仍不构成方法有效性证明。
 
 ## 8. Reviewer 风险与回答
 
@@ -154,9 +167,9 @@ CUDA 向量化、随机流复现、reference parity、ADC-node telemetry 和 MAC
 
 ## 9. 近期执行顺序
 
-1. 实现并测试 `lambda_CQ`，使代码与 Eq. (objective) 一致。
-2. 完成 coverage-matched RAOQ-G baseline，而不是只把 W-reshape 的入口称为 RAOQ。
-3. 在 V1 用 ResNet-50 与 DeiT-Tiny筛选 `lambda_CQ/lambda_FP/beta`，只看趋势和三段 gap。
+1. `lambda_CQ` 与四状态 gap 已实现；下一步锁定是否采用 0.25 或自适应权重。
+2. static A-shift 已覆盖 Linear/Conv2d；继续完成等预算 W-reshape、BitAug 和组合 RAOQ-G，不能只报告单组件。
+3. ResNet-50/DeiT-Small 已完成一轮 V1 权重筛选；继续用独立 seed 检查趋势，只看三段 gap。
 4. 在 V2 用 50k train/full val 锁定配置，禁止从 formal seeds 调参。
 5. 在 V3 完成 ResNet-50、DeiT-Small、Swin-Tiny 的完整训练/完整验证和多 seeds。
 6. 视觉主结论锁定后，再把相同 generic graph 和 objective 转移到 TinyLlama/Mistral；LLM 负责验证 token-tail 机制，不替代视觉证据。
