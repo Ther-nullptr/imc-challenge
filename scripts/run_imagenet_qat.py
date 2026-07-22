@@ -232,11 +232,12 @@ def build_argparser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--range-selection-mode",
-        choices=["weighted", "feasible_projected"],
+        choices=["weighted", "feasible_projected", "global_replay"],
         default="weighted",
     )
     parser.add_argument("--range-local-nmse-budget", type=float, default=None)
     parser.add_argument("--range-saturation-budget", type=float, default=None)
+    parser.add_argument("--range-global-min-improvement", type=float, default=0.0)
     parser.add_argument("--range-observer-max-samples", type=int, default=4096)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--seed", type=int, default=0)
@@ -419,6 +420,12 @@ def validate_data_protocol(args: argparse.Namespace) -> str:
 
 def validate_range_selection(args: argparse.Namespace) -> None:
     if args.range_selection_mode == "weighted":
+        return
+    if args.range_selection_mode == "global_replay":
+        if args.range_global_min_improvement < 0.0:
+            raise ValueError(
+                "global replay range minimum improvement must be nonnegative"
+            )
         return
     if args.range_selection_mode != "feasible_projected":
         raise ValueError(
@@ -1138,6 +1145,7 @@ def main() -> None:
             selection_mode=args.range_selection_mode,
             local_nmse_budget=args.range_local_nmse_budget,
             saturation_budget=args.range_saturation_budget,
+            global_min_improvement=args.range_global_min_improvement,
         )
         runtime_rows.append(
             finish_runtime_phase(

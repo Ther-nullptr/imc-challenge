@@ -458,6 +458,36 @@ def test_weighted_range_selection_does_not_require_feasibility_budgets():
     run_imagenet_qat.validate_range_selection(args)
 
 
+def test_parser_exposes_global_replay_range_controls():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
+            "--range-selection-mode",
+            "global_replay",
+            "--range-global-min-improvement",
+            "0.001",
+        ]
+    )
+
+    run_imagenet_qat.validate_range_selection(args)
+
+    assert args.range_selection_mode == "global_replay"
+    assert args.range_global_min_improvement == 0.001
+
+
+def test_global_replay_range_rejects_negative_minimum_improvement():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
+            "--range-selection-mode",
+            "global_replay",
+            "--range-global-min-improvement",
+            "-0.001",
+        ]
+    )
+
+    with pytest.raises(ValueError, match="nonnegative"):
+        run_imagenet_qat.validate_range_selection(args)
+
+
 def test_parser_exposes_bounded_input_range_observer_size():
     parser = run_imagenet_qat.build_argparser()
 

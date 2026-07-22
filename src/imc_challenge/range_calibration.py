@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
+import math
+import time
 from typing import Any
 
 import torch
@@ -20,6 +22,88 @@ class RangeScore:
     objective: float
     feasible: bool = True
     constraint_violation: float = 0.0
+
+
+@dataclass(frozen=True)
+class GlobalReplayResult:
+    selected_shifts: dict[str, int]
+    history: tuple[dict[str, str | int | float | bool], ...]
+    initial_loss: float
+    final_loss: float
+    evaluations: int
+
+
+def greedy_global_replay(
+    baseline_shifts: Mapping[str, int],
+    proposal_shifts: Mapping[str, int],
+    *,
+    apply_shift: Callable[[str, int], None],
+    evaluate_loss: Callable[[], float],
+    min_improvement: float = 0.0,
+) -> GlobalReplayResult:
+    if not baseline_shifts:
+        raise ValueError("global replay requires at least one layer")
+    if set(baseline_shifts) != set(proposal_shifts):
+        raise ValueError("baseline and proposal layer keys must match")
+    if min_improvement < 0.0:
+        raise ValueError("global replay minimum improvement must be nonnegative")
+
+    selected = {name: int(shift) for name, shift in baseline_shifts.items()}
+    for name, shift in selected.items():
+        apply_shift(name, shift)
+
+    current_loss = float(evaluate_loss())
+    if not math.isfinite(current_loss):
+        raise ValueError("global replay loss must be finite")
+    initial_loss = current_loss
+    evaluations = 1
+    history = []
+
+    for name, proposal in proposal_shifts.items():
+        proposal = int(proposal)
+        previous = selected[name]
+        loss_before = current_loss
+        trial_evaluated = proposal != previous
+        accepted = False
+        trial_loss = current_loss
+        if trial_evaluated:
+            apply_shift(name, proposal)
+            try:
+                trial_loss = float(evaluate_loss())
+                evaluations += 1
+                if not math.isfinite(trial_loss):
+                    raise ValueError("global replay loss must be finite")
+            except Exception:
+                apply_shift(name, previous)
+                raise
+            accepted = trial_loss < current_loss - min_improvement
+            if accepted:
+                selected[name] = proposal
+                current_loss = trial_loss
+            else:
+                apply_shift(name, previous)
+        history.append(
+            {
+                "layer_name": name,
+                "baseline_shift": int(baseline_shifts[name]),
+                "previous_shift": previous,
+                "proposal_shift": proposal,
+                "selected_shift": selected[name],
+                "trial_evaluated": trial_evaluated,
+                "accepted": accepted,
+                "loss_before": loss_before,
+                "trial_loss": trial_loss,
+                "loss_after": current_loss,
+            }
+        )
+
+    return GlobalReplayResult(
+        selected_shifts=selected,
+        history=tuple(history),
+        initial_loss=initial_loss,
+        final_loss=current_loss,
+        evaluations=evaluations,
+    )
 
 
 def _range_score_key(
@@ -266,6 +350,7 @@ def calibrate_model_gain_shifts(
     selection_mode: str = "weighted",
     local_nmse_budget: float | None = None,
     saturation_budget: float | None = None,
+    global_min_improvement: float = 0.0,
 ) -> list[dict[str, int | float | str | bool]]:
     """Calibrate per-layer power-of-two ADC gain with streaming local replay.
 
@@ -288,6 +373,19 @@ def calibrate_model_gain_shifts(
         raise ValueError("clean calibration config must be ADC-free fake quantization")
     if observer_max_samples <= 0:
         raise ValueError("observer_max_samples must be positive")
+    if selection_mode == "global_replay" and any(
+        (
+            hardware_config.noise_std,
+            hardware_config.weight_programming_noise_std,
+            hardware_config.bit_flip_prob,
+            hardware_config.stuck_at_prob,
+            hardware_config.adc_gain_mismatch_std,
+            hardware_config.adc_offset_mismatch_std_lsb,
+            hardware_config.adc_inl_std_lsb,
+            hardware_config.adc_read_noise_std_lsb,
+        )
+    ):
+        raise ValueError("global replay requires a deterministic hardware config")
 
     candidate_shifts = tuple(gain_shifts)
     if not candidate_shifts or any(
@@ -299,6 +397,9 @@ def calibrate_model_gain_shifts(
     candidate_costs = hardware_cost or {shift: 0.0 for shift in candidate_shifts}
     if set(candidate_costs) != set(candidate_shifts):
         raise ValueError("hardware-cost and gain-shift keys must match")
+    calibration_batches = list(batches)
+    if not calibration_batches:
+        raise ValueError("range calibration requires at least one batch")
 
     wrappers = [module for module in model.modules() if isinstance(module, QATWrapper)]
     if not wrappers:
@@ -330,7 +431,7 @@ def calibrate_model_gain_shifts(
     completed = False
     try:
         model.eval()
-        for batch in batches:
+        for batch in calibration_batches:
             for wrapper in wrappers:
                 wrapper.config = clean_config
             for values in captures.values():
@@ -393,49 +494,144 @@ def calibrate_model_gain_shifts(
                         wrapper._adc_observer = previous_observer
                         wrapper.config = clean_config
 
-        rows: list[dict[str, int | float | str | bool]] = []
+        scores_by_wrapper: dict[QATWrapper, list[RangeScore]] = {}
+        selected_shifts: dict[str, int] = {}
+        baseline_shifts: dict[str, int] = {}
+        proposal_shifts: dict[str, int] = {}
         for wrapper in wrappers:
-            scores = [
+            raw_scores = [
                 statistics[wrapper][shift].score(
                     shift,
                     hardware_cost=float(candidate_costs[shift]),
                 )
                 for shift in candidate_shifts
             ]
+            applied_selection_mode = (
+                "weighted" if selection_mode == "global_replay" else selection_mode
+            )
             scores = _apply_range_objective(
-                scores,
+                raw_scores,
                 projected_weight=projected_weight,
                 saturation_weight=saturation_weight,
                 reconstruction_weight=reconstruction_weight,
                 cost_weight=cost_weight,
                 score_normalization=score_normalization,
-                selection_mode=selection_mode,
+                selection_mode=applied_selection_mode,
                 local_nmse_budget=local_nmse_budget,
                 saturation_budget=saturation_budget,
             )
-            selected = min(scores, key=_range_score_key)
-            wrapper.set_adc_gain_shift(selected.gain_shift)
+            scores_by_wrapper[wrapper] = scores
+            if selection_mode == "global_replay":
+                baseline_scores = _apply_range_objective(
+                    raw_scores,
+                    projected_weight=0.0,
+                    saturation_weight=0.0,
+                    reconstruction_weight=1.0,
+                    cost_weight=0.0,
+                    score_normalization="none",
+                    selection_mode="weighted",
+                    local_nmse_budget=None,
+                    saturation_budget=None,
+                )
+                baseline_shifts[wrapper.layer_name] = min(
+                    baseline_scores, key=_range_score_key
+                ).gain_shift
+                proposal_shifts[wrapper.layer_name] = min(
+                    scores, key=_range_score_key
+                ).gain_shift
+            else:
+                selected = min(scores, key=_range_score_key)
+                selected_shifts[wrapper.layer_name] = selected.gain_shift
+                wrapper.set_adc_gain_shift(selected.gain_shift)
+
+        global_result: GlobalReplayResult | None = None
+        global_history: dict[str, dict[str, str | int | float | bool]] = {}
+        global_replay_seconds = 0.0
+        if selection_mode == "global_replay":
+            wrappers_by_name = {wrapper.layer_name: wrapper for wrapper in wrappers}
+            if len(wrappers_by_name) != len(wrappers):
+                raise ValueError("global replay requires unique layer names")
+
+            def apply_global_shift(layer_name: str, gain_shift: int) -> None:
+                wrappers_by_name[layer_name].set_adc_gain_shift(gain_shift)
+
+            def evaluate_global_loss() -> float:
+                for active_wrapper in wrappers:
+                    active_wrapper.config = hardware_config
+                    active_wrapper.reset_hardware_random_state()
+                losses = []
+                with torch.no_grad():
+                    for active_batch in calibration_batches:
+                        active_loss = loss_closure(model, active_batch)
+                        if not torch.is_tensor(active_loss) or active_loss.ndim != 0:
+                            raise ValueError(
+                                "global replay loss closure must return a scalar"
+                            )
+                        losses.append(float(active_loss.item()))
+                return sum(losses) / len(losses)
+
+            replay_started = time.perf_counter()
+            global_result = greedy_global_replay(
+                baseline_shifts,
+                proposal_shifts,
+                apply_shift=apply_global_shift,
+                evaluate_loss=evaluate_global_loss,
+                min_improvement=global_min_improvement,
+            )
+            global_replay_seconds = time.perf_counter() - replay_started
+            selected_shifts = global_result.selected_shifts
+            global_history = {
+                str(row["layer_name"]): row for row in global_result.history
+            }
+
+        rows: list[dict[str, int | float | str | bool]] = []
+        for wrapper in wrappers:
+            scores = scores_by_wrapper[wrapper]
+            selected_shift = selected_shifts[wrapper.layer_name]
+            history = global_history.get(wrapper.layer_name)
             for score in scores:
                 stats = statistics[wrapper][score.gain_shift]
-                rows.append(
-                    {
-                        "layer_name": wrapper.layer_name,
-                        "gain_shift": score.gain_shift,
-                        "selected": score.gain_shift == selected.gain_shift,
-                        "projected_error": score.projected_error,
-                        "local_mse": score.local_mse,
-                        "local_nmse": score.local_nmse,
-                        "saturation_ratio": score.saturation_ratio,
-                        "hardware_cost": score.hardware_cost,
-                        "objective": score.objective,
-                        "feasible": score.feasible,
-                        "constraint_violation": score.constraint_violation,
-                        "num_examples": stats.num_examples,
-                        "num_output_values": stats.num_output_values,
-                        "num_saturated": stats.num_saturated,
-                        "num_adc_values": stats.num_adc_values,
-                    }
-                )
+                row: dict[str, int | float | str | bool] = {
+                    "layer_name": wrapper.layer_name,
+                    "gain_shift": score.gain_shift,
+                    "selected": score.gain_shift == selected_shift,
+                    "projected_error": score.projected_error,
+                    "local_mse": score.local_mse,
+                    "local_nmse": score.local_nmse,
+                    "saturation_ratio": score.saturation_ratio,
+                    "hardware_cost": score.hardware_cost,
+                    "objective": score.objective,
+                    "feasible": score.feasible,
+                    "constraint_violation": score.constraint_violation,
+                    "num_examples": stats.num_examples,
+                    "num_output_values": stats.num_output_values,
+                    "num_saturated": stats.num_saturated,
+                    "num_adc_values": stats.num_adc_values,
+                }
+                if history is not None and global_result is not None:
+                    row.update(
+                        {
+                            "global_baseline_gain_shift": int(
+                                history["baseline_shift"]
+                            ),
+                            "global_proposal_gain_shift": int(
+                                history["proposal_shift"]
+                            ),
+                            "global_selected_gain_shift": int(
+                                history["selected_shift"]
+                            ),
+                            "global_trial_evaluated": bool(history["trial_evaluated"]),
+                            "global_proposal_accepted": bool(history["accepted"]),
+                            "global_loss_before": float(history["loss_before"]),
+                            "global_trial_loss": float(history["trial_loss"]),
+                            "global_loss_after": float(history["loss_after"]),
+                            "global_initial_loss": global_result.initial_loss,
+                            "global_final_loss": global_result.final_loss,
+                            "global_replay_evaluations": global_result.evaluations,
+                            "global_replay_seconds": global_replay_seconds,
+                        }
+                    )
+                rows.append(row)
         completed = True
         return sorted(
             rows, key=lambda row: (str(row["layer_name"]), int(row["gain_shift"]))

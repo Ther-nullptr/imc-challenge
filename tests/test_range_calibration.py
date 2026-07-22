@@ -6,6 +6,7 @@ from imc_challenge.qat import QATConfig, QATWrapper, wrap_qat_model
 from imc_challenge.range_calibration import (
     calibrate_model_gain_shifts,
     choose_gain_shift,
+    greedy_global_replay,
 )
 
 
@@ -224,6 +225,67 @@ def test_feasible_projected_minimizes_worst_violation_when_none_are_feasible():
     assert choice.constraint_violation == pytest.approx(1.0)
 
 
+def test_global_replay_accepts_improvement_and_restores_rejected_proposal():
+    state = {}
+
+    result = greedy_global_replay(
+        {"x": 0, "y": 0},
+        {"x": 1, "y": 1},
+        apply_shift=lambda name, shift: state.__setitem__(name, shift),
+        evaluate_loss=lambda: float((state["x"] - 1) ** 2 + 2 * state["y"] ** 2),
+    )
+
+    assert result.selected_shifts == {"x": 1, "y": 0}
+    assert state == result.selected_shifts
+    assert result.initial_loss == 1.0
+    assert result.final_loss == 0.0
+    assert result.evaluations == 3
+    assert [row["accepted"] for row in result.history] == [True, False]
+    assert all(row["loss_after"] <= row["loss_before"] for row in result.history)
+
+
+def test_global_replay_skips_noop_and_respects_minimum_improvement():
+    state = {}
+
+    result = greedy_global_replay(
+        {"x": 0, "y": 0},
+        {"x": 0, "y": 1},
+        apply_shift=lambda name, shift: state.__setitem__(name, shift),
+        evaluate_loss=lambda: 1.0 - 0.05 * state["y"],
+        min_improvement=0.1,
+    )
+
+    assert result.selected_shifts == {"x": 0, "y": 0}
+    assert result.evaluations == 2
+    assert result.history[0]["trial_evaluated"] is False
+    assert result.history[1]["accepted"] is False
+
+
+def test_global_replay_restores_state_before_rejecting_nonfinite_loss():
+    state = {}
+
+    with pytest.raises(ValueError, match="finite"):
+        greedy_global_replay(
+            {"x": 0},
+            {"x": 1},
+            apply_shift=lambda name, shift: state.__setitem__(name, shift),
+            evaluate_loss=lambda: 0.0 if state["x"] == 0 else float("nan"),
+        )
+
+    assert state == {"x": 0}
+
+
+def test_global_replay_rejects_negative_minimum_improvement():
+    with pytest.raises(ValueError, match="nonnegative"):
+        greedy_global_replay(
+            {"x": 0},
+            {"x": 1},
+            apply_shift=lambda *_: None,
+            evaluate_loss=lambda: 0.0,
+            min_improvement=-0.1,
+        )
+
+
 def test_model_calibration_streams_scores_and_applies_per_layer_shifts():
     class ToyModel(torch.nn.Module):
         def __init__(self):
@@ -294,6 +356,76 @@ def test_model_calibration_streams_scores_and_applies_per_layer_shifts():
         assert isinstance(wrapper, QATWrapper)
         assert wrapper.get_adc_gain_shift() == int(selected["gain_shift"])
         assert wrapper.config == original_configs[layer_name]
+
+
+def test_model_global_replay_records_monotonic_full_graph_trials():
+    class ToyModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc1 = torch.nn.Linear(3, 3, bias=False)
+            self.fc2 = torch.nn.Linear(3, 2, bias=False)
+
+        def forward(self, x):
+            return self.fc2(torch.tanh(self.fc1(x)))
+
+    hardware = QATConfig(
+        backend="aimc",
+        aimc_datapath="generic_tile",
+        generic_implementation="vectorized",
+        input_bits=8,
+        weight_bits=8,
+        adc_bits=3,
+        adc_mode="fixed",
+        adc_clip=0.5,
+        tile_rows=2,
+        fast_ops=False,
+        seed=19,
+    )
+    clean = QATConfig(
+        backend="fake",
+        input_bits=8,
+        weight_bits=8,
+        fast_ops=False,
+    )
+    model = wrap_qat_model(ToyModel(), hardware)
+    batches = [
+        (torch.randn(4, 3), torch.tensor([0, 1, 0, 1])),
+        (torch.randn(3, 3), torch.tensor([1, 0, 1])),
+    ]
+
+    rows = calibrate_model_gain_shifts(
+        model,
+        batches,
+        loss_closure=lambda active_model, batch: F.cross_entropy(
+            active_model(batch[0]), batch[1]
+        ),
+        clean_config=clean,
+        hardware_config=hardware,
+        gain_shifts=(-1, 0, 1),
+        projected_weight=1.0,
+        saturation_weight=1.0,
+        reconstruction_weight=1.0,
+        score_normalization="candidate_span",
+        selection_mode="global_replay",
+        global_min_improvement=0.0,
+    )
+
+    assert len(rows) == 6
+    for layer_name in ("fc1", "fc2"):
+        layer_rows = [row for row in rows if row["layer_name"] == layer_name]
+        selected = next(row for row in layer_rows if row["selected"])
+        assert int(selected["gain_shift"]) == int(
+            selected["global_selected_gain_shift"]
+        )
+        assert float(selected["global_loss_after"]) <= float(
+            selected["global_loss_before"]
+        )
+        if selected["global_proposal_accepted"]:
+            assert float(selected["global_trial_loss"]) < float(
+                selected["global_loss_before"]
+            )
+        assert int(selected["global_replay_evaluations"]) >= 1
+        assert float(selected["global_replay_seconds"]) >= 0.0
 
 
 def test_model_calibration_rejects_dynamic_or_jia_adc_ranges():
