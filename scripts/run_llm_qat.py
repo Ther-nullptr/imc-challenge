@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+# ruff: noqa: E402
 from __future__ import annotations
 
 import argparse
@@ -185,6 +186,7 @@ def build_argparser() -> argparse.ArgumentParser:
     parser.add_argument("--cvar-weight", type=float, default=0.1)
     parser.add_argument("--cvar-tau", type=float, default=0.9)
     parser.add_argument("--task-loss-weight", type=float, default=1.0)
+    parser.add_argument("--clean-quant-weight", type=float, default=0.0)
     parser.add_argument("--teacher-kl-weight", type=float, default=0.0)
     parser.add_argument("--base-preservation-kl-weight", type=float, default=0.0)
     parser.add_argument(
@@ -526,6 +528,7 @@ def compute_multi_state_token_loss(
     cvar_weight: float,
     cvar_tau: float,
     task_loss_weight: float = 1.0,
+    clean_quant_weight: float = 0.0,
     teacher_kl_weight: float = 0.0,
     teacher_mode: str = "adapted_clean",
     teacher_temperature: float = 1.0,
@@ -535,12 +538,15 @@ def compute_multi_state_token_loss(
         raise ValueError("at least one hardware state is required")
     loss_weights = (
         task_loss_weight,
+        clean_quant_weight,
         cvar_weight,
         teacher_kl_weight,
         base_preservation_kl_weight,
     )
     if any(weight < 0.0 for weight in loss_weights):
-        raise ValueError("task, CVaR and teacher KL weights must be nonnegative")
+        raise ValueError(
+            "task, clean-quant, CVaR and teacher KL weights must be nonnegative"
+        )
     if not any(loss_weights):
         raise ValueError("at least one training loss weight must be positive")
     if teacher_mode not in {"adapted_clean", "base_full_precision"}:
@@ -563,20 +569,37 @@ def compute_multi_state_token_loss(
 
     clean_logits = None
     clean_losses = None
+    clean_quant_loss = None
+    clean_quant_teacher_kl = None
     hardware_teacher_logits = None
     base_teacher_logits = None
     adapted_full_precision_logits = None
     try:
-        if cvar_weight or (teacher_kl_weight and teacher_mode == "adapted_clean"):
+        if (
+            clean_quant_weight
+            or cvar_weight
+            or (teacher_kl_weight and teacher_mode == "adapted_clean")
+        ):
             set_qat_lora_enabled(model, True)
             set_qat_config(model, clean_qat_config(primary_config))
             restore_rng()
-            with torch.no_grad():
+            if clean_quant_weight:
                 clean_logits = model(**batch).logits
-            if cvar_weight:
-                clean_losses = causal_token_losses(
+                clean_token_losses = causal_token_losses(
                     clean_logits, batch["input_ids"], batch.get("attention_mask")
                 )
+                clean_quant_loss = clean_token_losses.mean()
+                if cvar_weight:
+                    clean_losses = clean_token_losses
+            else:
+                with torch.no_grad():
+                    clean_logits = model(**batch).logits
+                if cvar_weight:
+                    clean_losses = causal_token_losses(
+                        clean_logits,
+                        batch["input_ids"],
+                        batch.get("attention_mask"),
+                    )
             if teacher_kl_weight and teacher_mode == "adapted_clean":
                 hardware_teacher_logits = clean_logits
 
@@ -591,6 +614,20 @@ def compute_multi_state_token_loss(
                 base_teacher_logits = model(**batch).logits
             if teacher_kl_weight and teacher_mode == "base_full_precision":
                 hardware_teacher_logits = base_teacher_logits
+
+        if (
+            clean_quant_weight
+            and teacher_kl_weight
+            and teacher_mode == "base_full_precision"
+        ):
+            if clean_logits is None or base_teacher_logits is None:
+                raise RuntimeError("clean-quant KL requires clean and base logits")
+            clean_quant_teacher_kl = causal_teacher_kl(
+                clean_logits,
+                base_teacher_logits,
+                batch.get("attention_mask"),
+                temperature=teacher_temperature,
+            )
 
         if base_preservation_kl_weight:
             set_qat_lora_enabled(model, True)
@@ -647,8 +684,16 @@ def compute_multi_state_token_loss(
                 batch.get("attention_mask"),
                 temperature=teacher_temperature,
             )
+        clean_quant_objective = torch.zeros_like(task_loss)
+        if clean_quant_loss is not None:
+            clean_quant_objective = task_loss_weight * clean_quant_loss
+        if clean_quant_teacher_kl is not None:
+            clean_quant_objective = (
+                clean_quant_objective + teacher_kl_weight * clean_quant_teacher_kl
+            )
         loss = (
             task_loss_weight * task_loss
+            + clean_quant_weight * clean_quant_objective
             + cvar_weight * tail_loss
             + teacher_kl_weight * teacher_kl
             + base_preservation_kl_weight * base_preservation_kl
@@ -657,6 +702,17 @@ def compute_multi_state_token_loss(
             "hardware_token_count": int(all_hardware.numel()),
             "task_loss": float(task_loss.detach().item()),
             "task_loss_weight": float(task_loss_weight),
+            "clean_quant_loss": (
+                0.0
+                if clean_quant_loss is None
+                else float(clean_quant_loss.detach().item())
+            ),
+            "clean_quant_weight": float(clean_quant_weight),
+            "clean_quant_teacher_kl": (
+                0.0
+                if clean_quant_teacher_kl is None
+                else float(clean_quant_teacher_kl.detach().item())
+            ),
             "hardware_excess_mean": excess_mean,
             "hardware_excess_cvar": float(tail_loss.detach().item()),
             "teacher_kl": float(teacher_kl.detach().item()),
@@ -974,6 +1030,7 @@ def main() -> None:
                     primary_config=primary_config,
                     hardware_configs=states,
                     task_loss_weight=args.task_loss_weight,
+                    clean_quant_weight=args.clean_quant_weight,
                     cvar_weight=args.cvar_weight,
                     cvar_tau=args.cvar_tau,
                     teacher_kl_weight=args.teacher_kl_weight,

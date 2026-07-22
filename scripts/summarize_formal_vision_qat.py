@@ -9,7 +9,7 @@ import statistics
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DIRECT_HARDWARE_EVALUATION_REVISION = "vision_direct_hardware_multiseed_v1"
+DIRECT_HARDWARE_EVALUATION_REVISION = "vision_direct_hardware_multiseed_v2"
 
 
 def build_argparser() -> argparse.ArgumentParser:
@@ -101,8 +101,13 @@ def collect_runs(runs_dir: Path) -> list[dict]:
             float(metrics["wrapped_mac_ratio"]),
         )
         base_top1 = float(metrics["base_full_precision_top1"])
+        adapted_top1 = float(metrics["adapted_full_precision_top1"])
+        clean_top1 = float(metrics["adapted_clean_quant_top1"])
         hardware_mean = float(metrics["hardware_top1_mean"])
         hardware_worst = float(metrics["hardware_top1_worst"])
+        adaptation_top1_gap = base_top1 - adapted_top1
+        operand_quant_top1_gap = adapted_top1 - clean_top1
+        graph_hardware_top1_gap = clean_top1 - hardware_mean
         candidate = bool(
             config.get("formal_full_data")
             and full_validation
@@ -111,6 +116,9 @@ def collect_runs(runs_dir: Path) -> list[dict]:
             and len(unique_hardware_seeds) >= 5
             and len(unique_hardware_seeds) == len(hardware_seeds)
             and coverage >= 0.99
+            and adaptation_top1_gap <= 0.5
+            and operand_quant_top1_gap <= 0.5
+            and graph_hardware_top1_gap <= 0.5
             and hardware_mean >= base_top1 - 0.5
             and hardware_worst >= base_top1 - 1.0
         )
@@ -141,15 +149,17 @@ def collect_runs(runs_dir: Path) -> list[dict]:
                 "hardware_seed_count": len(unique_hardware_seeds),
                 "hardware_seed_set": tuple(sorted(unique_hardware_seeds)),
                 "base_full_precision_top1": base_top1,
-                "adapted_full_precision_top1": float(
-                    metrics["adapted_full_precision_top1"]
-                ),
-                "adapted_clean_quant_top1": float(metrics["adapted_clean_quant_top1"]),
+                "adapted_full_precision_top1": adapted_top1,
+                "adapted_clean_quant_top1": clean_top1,
                 "hardware_top1_mean": hardware_mean,
                 "hardware_top1_std": float(metrics["hardware_top1_std"]),
                 "hardware_top1_worst": hardware_worst,
                 "hardware_top5_mean": float(metrics["hardware_top5_mean"]),
                 "hardware_loss_mean": float(metrics["hardware_loss_mean"]),
+                "adaptation_top1_gap": adaptation_top1_gap,
+                "operand_quant_top1_gap": operand_quant_top1_gap,
+                "graph_hardware_top1_gap": graph_hardware_top1_gap,
+                "total_top1_gap_to_base_fp": base_top1 - hardware_mean,
                 "wrapped_module_ratio": float(metrics["wrapped_module_ratio"]),
                 "wrapped_parameter_ratio": float(metrics["wrapped_parameter_ratio"]),
                 "wrapped_mac_ratio": float(metrics["wrapped_mac_ratio"]),
@@ -243,6 +253,15 @@ def aggregate_runs(rows: list[dict]) -> list[dict]:
                 else 0.0,
                 "hardware_top1_worst": hardware_worst,
                 "hardware_top1_gap_to_base_fp": base_top1 - hardware_mean,
+                "adaptation_top1_gap_mean": statistics.fmean(
+                    row["adaptation_top1_gap"] for row in group_rows
+                ),
+                "operand_quant_top1_gap_mean": statistics.fmean(
+                    row["operand_quant_top1_gap"] for row in group_rows
+                ),
+                "graph_hardware_top1_gap_mean": statistics.fmean(
+                    row["graph_hardware_top1_gap"] for row in group_rows
+                ),
                 "wrapped_module_ratio_min": min(
                     row["wrapped_module_ratio"] for row in group_rows
                 ),

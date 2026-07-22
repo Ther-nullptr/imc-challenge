@@ -32,7 +32,7 @@ def _write_source_run(path: Path, *, complete: bool = True) -> None:
     )
     config = {
         "model_path": "/models/resnet-50",
-        "method_id": "G-QAT",
+        "method_id": "EGC-QAT",
         "seed": 3,
         "mode": "qat_finetune",
         "data_protocol": "formal_full",
@@ -150,3 +150,23 @@ def test_summarize_hardware_rows_reports_mean_std_and_worst_seed():
     assert summary["hardware_top1_std"] == pytest.approx(1.0)
     assert summary["hardware_top1_worst"] == pytest.approx(74.0)
     assert summary["hardware_loss_worst"] == pytest.approx(1.2)
+
+
+def test_control_gap_decomposition_telescopes_loss_and_top1():
+    gaps = reevaluate_imagenet_qat_checkpoint.control_gap_decomposition(
+        base_full_precision={"loss": 1.0, "top1": 80.0},
+        adapted_full_precision={"loss": 1.1, "top1": 79.0},
+        adapted_clean_quant={"loss": 1.3, "top1": 77.0},
+        hardware_summary={"hardware_loss_mean": 1.6, "hardware_top1_mean": 74.0},
+    )
+
+    assert gaps["adaptation_loss_delta"] == pytest.approx(0.1)
+    assert gaps["operand_quant_loss_delta"] == pytest.approx(0.2)
+    assert gaps["graph_hardware_loss_delta"] == pytest.approx(0.3)
+    assert gaps["total_loss_delta_vs_base_fp"] == pytest.approx(0.6)
+    assert gaps["loss_decomposition_residual"] == pytest.approx(0.0)
+    assert gaps["adaptation_top1_gap"] == pytest.approx(1.0)
+    assert gaps["operand_quant_top1_gap"] == pytest.approx(2.0)
+    assert gaps["graph_hardware_top1_gap"] == pytest.approx(3.0)
+    assert gaps["total_top1_gap_to_base_fp"] == pytest.approx(6.0)
+    assert gaps["top1_decomposition_residual"] == pytest.approx(0.0)

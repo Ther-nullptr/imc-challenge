@@ -1,3 +1,4 @@
+# ruff: noqa: E402
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -303,6 +304,133 @@ def test_multi_state_token_loss_has_adapter_gradients_and_restores_config():
     assert adapter.qat_layer.config == primary
 
 
+def test_multi_state_token_loss_adds_matched_clean_quant_objective():
+    class ToyLM(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(5, 5, bias=False)
+
+        def forward(self, input_ids, attention_mask=None):
+            hidden = torch.nn.functional.one_hot(input_ids, num_classes=5).float()
+            return SimpleNamespace(logits=self.proj(hidden))
+
+    primary = QATConfig(
+        backend="aimc",
+        adc_bits=4,
+        adc_mode="fixed",
+        adc_clip=2.0,
+        tile_rows=3,
+        fast_ops=False,
+    )
+    model = wrap_qat_model(ToyLM(), primary)
+    for parameter in model.parameters():
+        parameter.requires_grad = False
+    assert wrap_qat_lora_adapters(model, rank=2, alpha=2.0) == 1
+    batch = {
+        "input_ids": torch.tensor([[0, 1, 2, 3], [1, 2, 3, 4]]),
+        "attention_mask": torch.ones(2, 4, dtype=torch.long),
+    }
+
+    hardware_only, _ = run_llm_qat.compute_multi_state_token_loss(
+        model,
+        batch,
+        primary_config=primary,
+        hardware_configs=(primary,),
+        cvar_weight=0.0,
+        cvar_tau=0.9,
+    )
+    combined, metrics = run_llm_qat.compute_multi_state_token_loss(
+        model,
+        batch,
+        primary_config=primary,
+        hardware_configs=(primary,),
+        cvar_weight=0.0,
+        cvar_tau=0.9,
+        clean_quant_weight=0.5,
+    )
+    run_llm_qat.set_qat_config(model, run_llm_qat.clean_qat_config(primary))
+    clean_logits = model(**batch).logits
+    clean_loss = run_llm_qat.causal_token_losses(
+        clean_logits, batch["input_ids"], batch["attention_mask"]
+    ).mean()
+    run_llm_qat.set_qat_config(model, primary)
+
+    torch.testing.assert_close(combined, hardware_only + 0.5 * clean_loss)
+    assert metrics["clean_quant_loss"] == pytest.approx(clean_loss.item())
+    combined.backward()
+    adapter = next(
+        module for module in model.modules() if isinstance(module, QATLoRALinear)
+    )
+    assert adapter.lora_b.grad is not None
+    assert adapter.qat_layer.config == primary
+
+
+def test_clean_quant_objective_uses_original_teacher_when_requested():
+    class ToyLM(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Linear(5, 5, bias=False)
+
+        def forward(self, input_ids, attention_mask=None):
+            hidden = torch.nn.functional.one_hot(input_ids, num_classes=5).float()
+            return SimpleNamespace(logits=self.proj(hidden))
+
+    primary = QATConfig(
+        backend="aimc", adc_bits=4, adc_mode="fixed", adc_clip=2.0, tile_rows=3
+    )
+    model = wrap_qat_model(ToyLM(), primary)
+    for parameter in model.parameters():
+        parameter.requires_grad = False
+    assert wrap_qat_lora_adapters(model, rank=2, alpha=2.0) == 1
+    adapter = next(
+        module for module in model.modules() if isinstance(module, QATLoRALinear)
+    )
+    with torch.no_grad():
+        adapter.lora_b.copy_(torch.ones_like(adapter.lora_b) * 0.2)
+    batch = {
+        "input_ids": torch.tensor([[0, 1, 2, 3]]),
+        "attention_mask": torch.ones(1, 4, dtype=torch.long),
+    }
+
+    hardware_teacher_only, _ = run_llm_qat.compute_multi_state_token_loss(
+        model,
+        batch,
+        primary_config=primary,
+        hardware_configs=(primary,),
+        task_loss_weight=0.0,
+        cvar_weight=0.0,
+        cvar_tau=0.9,
+        teacher_kl_weight=1.0,
+        teacher_mode="base_full_precision",
+    )
+    combined, metrics = run_llm_qat.compute_multi_state_token_loss(
+        model,
+        batch,
+        primary_config=primary,
+        hardware_configs=(primary,),
+        task_loss_weight=0.0,
+        clean_quant_weight=1.0,
+        cvar_weight=0.0,
+        cvar_tau=0.9,
+        teacher_kl_weight=1.0,
+        teacher_mode="base_full_precision",
+    )
+    run_llm_qat.set_qat_lora_enabled(model, False)
+    run_llm_qat.set_qat_config(model, run_llm_qat.full_precision_qat_config(primary))
+    with torch.no_grad():
+        base_logits = model(**batch).logits
+    run_llm_qat.set_qat_lora_enabled(model, True)
+    run_llm_qat.set_qat_config(model, run_llm_qat.clean_qat_config(primary))
+    clean_logits = model(**batch).logits
+    clean_kl = run_llm_qat.causal_teacher_kl(
+        clean_logits, base_logits, batch["attention_mask"]
+    )
+    run_llm_qat.set_qat_config(model, primary)
+
+    torch.testing.assert_close(combined, hardware_teacher_only + clean_kl)
+    assert metrics["clean_quant_teacher_kl"] == pytest.approx(clean_kl.item())
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
 def test_cuda_autocast_multi_state_loss_keeps_adapter_gradient_graph():
     class ToyLM(torch.nn.Module):
@@ -571,6 +699,12 @@ def test_llm_qat_exposes_clean_teacher_kl_weight():
     args = run_llm_qat.build_argparser().parse_args(["--teacher-kl-weight", "0.75"])
 
     assert args.teacher_kl_weight == 0.75
+
+
+def test_llm_qat_exposes_clean_quant_objective_weight():
+    args = run_llm_qat.build_argparser().parse_args(["--clean-quant-weight", "0.5"])
+
+    assert args.clean_quant_weight == 0.5
 
 
 def test_llm_qat_defaults_teacher_to_original_full_precision_base():

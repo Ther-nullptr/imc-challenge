@@ -162,6 +162,7 @@ def build_argparser() -> argparse.ArgumentParser:
     parser.add_argument("--ce-weight", type=float, default=1.0)
     parser.add_argument("--distill-weight", type=float, default=0.0)
     parser.add_argument("--distill-temperature", type=float, default=2.0)
+    parser.add_argument("--clean-quant-weight", type=float, default=0.0)
     parser.add_argument("--fp-preservation-weight", type=float, default=0.0)
     parser.add_argument(
         "--adc-bitaug-bits",
@@ -544,6 +545,7 @@ def compute_multi_state_qat_loss(
     ce_weight: float = 1.0,
     distill_weight: float = 0.0,
     temperature: float = 2.0,
+    clean_quant_weight: float = 0.0,
     fp_preservation_weight: float = 0.0,
     cvar_weight: float = 0.0,
     cvar_tau: float = 0.9,
@@ -552,6 +554,8 @@ def compute_multi_state_qat_loss(
         raise ValueError("at least one hardware state is required")
     if cvar_weight < 0.0:
         raise ValueError("cvar_weight must be nonnegative")
+    if clean_quant_weight < 0.0:
+        raise ValueError("clean_quant_weight must be nonnegative")
     if fp_preservation_weight < 0.0:
         raise ValueError("fp_preservation_weight must be nonnegative")
     if fp_preservation_weight and teacher_logits is None:
@@ -582,6 +586,7 @@ def compute_multi_state_qat_loss(
     for module, _ in batch_norm_states:
         module.training = False
     clean_losses = None
+    clean_task_loss = None
     fp_preservation_loss = None
     try:
         if fp_preservation_weight:
@@ -596,11 +601,23 @@ def compute_multi_state_qat_loss(
                 distill_weight=1.0,
                 temperature=temperature,
             )
-        if cvar_weight:
+        if clean_quant_weight or cvar_weight:
             set_qat_config(model, clean_qat_config(primary_config))
             restore_rng_state()
-            with torch.no_grad():
+            if clean_quant_weight:
                 clean_logits = model(**inputs).logits
+                clean_task_loss = compute_qat_loss(
+                    clean_logits,
+                    labels,
+                    teacher_logits=teacher_logits,
+                    ce_weight=ce_weight,
+                    distill_weight=distill_weight,
+                    temperature=temperature,
+                )
+            else:
+                with torch.no_grad():
+                    clean_logits = model(**inputs).logits
+            if cvar_weight:
                 clean_losses = F.cross_entropy(clean_logits, labels, reduction="none")
         task_losses = []
         excess_losses = []
@@ -624,6 +641,8 @@ def compute_multi_state_qat_loss(
                 )
                 excess_losses.append(hardware_excess(hardware_losses, clean_losses))
         loss = torch.stack(task_losses).mean()
+        if clean_task_loss is not None:
+            loss = loss + clean_quant_weight * clean_task_loss
         if fp_preservation_loss is not None:
             loss = loss + fp_preservation_weight * fp_preservation_loss
         if excess_losses:
@@ -957,13 +976,16 @@ def main() -> None:
             raise ValueError("cvar-weight must be nonnegative")
         if args.fp_preservation_weight < 0.0:
             raise ValueError("fp-preservation-weight must be nonnegative")
+        if args.clean_quant_weight < 0.0:
+            raise ValueError("clean-quant-weight must be nonnegative")
         if args.backend != "aimc" and (
             args.hardware_states_per_batch > 1
             or args.cvar_weight
+            or args.clean_quant_weight
             or args.fp_preservation_weight
         ):
             raise ValueError(
-                "multi-state risk and FP preservation currently require backend=aimc"
+                "multi-state risk and path preservation currently require backend=aimc"
             )
         for epoch in range(args.epochs):
             alpha = (
@@ -993,6 +1015,7 @@ def main() -> None:
                 use_multi_state = (
                     args.hardware_states_per_batch > 1
                     or args.cvar_weight > 0.0
+                    or args.clean_quant_weight > 0.0
                     or args.fp_preservation_weight > 0.0
                 )
                 if use_multi_state:
@@ -1013,6 +1036,7 @@ def main() -> None:
                         ce_weight=args.ce_weight,
                         distill_weight=args.distill_weight,
                         temperature=args.distill_temperature,
+                        clean_quant_weight=args.clean_quant_weight,
                         fp_preservation_weight=args.fp_preservation_weight,
                         cvar_weight=args.cvar_weight,
                         cvar_tau=args.cvar_tau,

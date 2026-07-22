@@ -285,6 +285,14 @@ def test_parser_exposes_full_precision_preservation_weight():
     assert args.fp_preservation_weight == 0.75
 
 
+def test_parser_exposes_clean_quant_objective_weight():
+    parser = run_imagenet_qat.build_argparser()
+
+    args = parser.parse_args(["--clean-quant-weight", "0.5"])
+
+    assert args.clean_quant_weight == 0.5
+
+
 def test_multi_state_qat_loss_has_finite_gradients_and_restores_primary_config():
     class ToyClassifier(torch.nn.Module):
         def __init__(self):
@@ -376,6 +384,72 @@ def test_multi_state_qat_loss_backpropagates_full_precision_preservation():
     assert model.fc.module.weight.grad is not None
     assert torch.count_nonzero(model.fc.module.weight.grad).item() > 0
     assert model.fc.config == primary
+
+
+def test_multi_state_qat_loss_adds_matched_clean_quant_objective():
+    class ToyClassifier(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = torch.nn.Linear(4, 3)
+
+        def forward(self, pixel_values):
+            return SimpleNamespace(logits=self.fc(pixel_values))
+
+    primary = run_imagenet_qat.QATConfig(
+        backend="aimc",
+        adc_bits=3,
+        adc_mode="fixed",
+        adc_step=0.25,
+        tile_rows=2,
+        fast_ops=False,
+    )
+    model = ToyClassifier()
+    run_imagenet_qat.wrap_qat_model(model, primary)
+    inputs = {"pixel_values": torch.randn(5, 4)}
+    labels = torch.tensor([0, 1, 2, 0, 1])
+
+    hardware_only = run_imagenet_qat.compute_multi_state_qat_loss(
+        model,
+        inputs,
+        labels,
+        primary_config=primary,
+        hardware_configs=(primary,),
+    )
+    combined = run_imagenet_qat.compute_multi_state_qat_loss(
+        model,
+        inputs,
+        labels,
+        primary_config=primary,
+        hardware_configs=(primary,),
+        clean_quant_weight=0.5,
+    )
+    run_imagenet_qat.set_qat_config(model, run_imagenet_qat.clean_qat_config(primary))
+    clean_loss = torch.nn.functional.cross_entropy(model(**inputs).logits, labels)
+    run_imagenet_qat.set_qat_config(model, primary)
+
+    torch.testing.assert_close(combined, hardware_only + 0.5 * clean_loss)
+    combined.backward()
+    assert model.fc.module.weight.grad is not None
+    assert torch.count_nonzero(model.fc.module.weight.grad).item() > 0
+    assert model.fc.config == primary
+
+
+def test_multi_state_qat_loss_rejects_negative_clean_quant_weight():
+    model = torch.nn.Sequential(torch.nn.Linear(2, 2))
+    primary = run_imagenet_qat.QATConfig(
+        backend="aimc", adc_bits=3, adc_mode="fixed", adc_step=0.25
+    )
+    run_imagenet_qat.wrap_qat_model(model, primary)
+
+    with pytest.raises(ValueError, match="clean_quant_weight"):
+        run_imagenet_qat.compute_multi_state_qat_loss(
+            model,
+            {"input": torch.randn(3, 2)},
+            torch.tensor([0, 1, 0]),
+            primary_config=primary,
+            hardware_configs=(primary,),
+            clean_quant_weight=-0.1,
+        )
 
 
 def test_full_precision_preservation_requires_teacher_logits():

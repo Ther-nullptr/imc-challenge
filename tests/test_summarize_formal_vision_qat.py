@@ -23,12 +23,12 @@ def _write_run(
     run_dir.mkdir()
     config = {
         "model_path": model_path,
-        "method_id": "G-QAT",
+        "method_id": "EGC-QAT",
         "seed": software_seed,
         "data_protocol": "formal_full",
         "formal_full_data": True,
         "evaluation_only": True,
-        "evaluation_revision": "vision_direct_hardware_multiseed_v1",
+        "evaluation_revision": "vision_direct_hardware_multiseed_v2",
         "source_training_run": f"/runs/source-{name}",
         "source_git_commit": "source123",
         "source_git_dirty": False,
@@ -139,4 +139,23 @@ def test_collect_rejects_dirty_reevaluation_provenance(tmp_path):
     row = summarize_formal_vision_qat.collect_runs(tmp_path)[0]
 
     assert row["clean_git_provenance"] is False
+    assert row["near_baseline_candidate"] is False
+
+
+def test_collect_rejects_hardware_score_that_hides_adaptation_drift(tmp_path):
+    _write_run(tmp_path, "run", software_seed=0, datapath="generic_tile")
+    metrics_path = tmp_path / "run/metrics.csv"
+    with metrics_path.open(newline="", encoding="utf-8") as handle:
+        metrics = next(csv.DictReader(handle))
+    metrics["adapted_full_precision_top1"] = "60.0"
+    metrics["adapted_clean_quant_top1"] = "60.0"
+    with metrics_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=metrics)
+        writer.writeheader()
+        writer.writerow(metrics)
+
+    row = summarize_formal_vision_qat.collect_runs(tmp_path)[0]
+
+    assert row["hardware_top1_mean"] >= row["base_full_precision_top1"] - 0.5
+    assert row["adaptation_top1_gap"] > 10.0
     assert row["near_baseline_candidate"] is False

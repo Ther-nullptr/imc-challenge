@@ -39,7 +39,7 @@ from imc_challenge.qat import (
 from imc_challenge.trace import RunTrace, sha256_file
 
 
-EVALUATION_REVISION = "vision_direct_hardware_multiseed_v1"
+EVALUATION_REVISION = "vision_direct_hardware_multiseed_v2"
 
 
 @dataclass(frozen=True)
@@ -160,6 +160,53 @@ def summarize_hardware_rows(rows: list[dict]) -> dict[str, float | int]:
     result["hardware_top1_worst"] = min(values("top1"))
     result["hardware_top5_worst"] = min(values("top5"))
     return result
+
+
+def control_gap_decomposition(
+    *,
+    base_full_precision: dict,
+    adapted_full_precision: dict,
+    adapted_clean_quant: dict,
+    hardware_summary: dict,
+) -> dict[str, float]:
+    base_loss = float(base_full_precision["loss"])
+    adapted_loss = float(adapted_full_precision["loss"])
+    clean_loss = float(adapted_clean_quant["loss"])
+    hardware_loss = float(hardware_summary["hardware_loss_mean"])
+    adaptation_loss_delta = adapted_loss - base_loss
+    operand_quant_loss_delta = clean_loss - adapted_loss
+    graph_hardware_loss_delta = hardware_loss - clean_loss
+    total_loss_delta = hardware_loss - base_loss
+
+    base_top1 = float(base_full_precision["top1"])
+    adapted_top1 = float(adapted_full_precision["top1"])
+    clean_top1 = float(adapted_clean_quant["top1"])
+    hardware_top1 = float(hardware_summary["hardware_top1_mean"])
+    adaptation_top1_gap = base_top1 - adapted_top1
+    operand_quant_top1_gap = adapted_top1 - clean_top1
+    graph_hardware_top1_gap = clean_top1 - hardware_top1
+    total_top1_gap = base_top1 - hardware_top1
+
+    return {
+        "adaptation_loss_delta": adaptation_loss_delta,
+        "operand_quant_loss_delta": operand_quant_loss_delta,
+        "graph_hardware_loss_delta": graph_hardware_loss_delta,
+        "total_loss_delta_vs_base_fp": total_loss_delta,
+        "loss_decomposition_residual": total_loss_delta
+        - adaptation_loss_delta
+        - operand_quant_loss_delta
+        - graph_hardware_loss_delta,
+        "adaptation_top1_gap": adaptation_top1_gap,
+        "operand_quant_top1_gap": operand_quant_top1_gap,
+        "graph_hardware_top1_gap": graph_hardware_top1_gap,
+        "total_top1_gap_to_base_fp": total_top1_gap,
+        "top1_decomposition_residual": total_top1_gap
+        - adaptation_top1_gap
+        - operand_quant_top1_gap
+        - graph_hardware_top1_gap,
+        "hardware_top1_gap_to_base_fp": total_top1_gap,
+        "hardware_top1_gap_to_adapted_fp": adapted_top1 - hardware_top1,
+    }
 
 
 def main() -> None:
@@ -284,6 +331,13 @@ def main() -> None:
         row["top1_delta_vs_clean_quant"] = float(row["top1"]) - float(
             adapted_clean_quant["top1"]
         )
+    hardware_summary = summarize_hardware_rows(hardware_rows)
+    gap_decomposition = control_gap_decomposition(
+        base_full_precision=base_full_precision,
+        adapted_full_precision=adapted_full_precision,
+        adapted_clean_quant=adapted_clean_quant,
+        hardware_summary=hardware_summary,
+    )
 
     trace_config = dict(source.config)
     trace_config.update(
@@ -332,12 +386,12 @@ def main() -> None:
             "adapted_clean_quant": adapted_clean_quant,
         },
     )
+    trace.write_json("gap_decomposition.json", gap_decomposition)
     if telemetry_rows:
         trace.write_csv(
             f"adc_layer_metrics_seed_{hardware_seeds[0]}.csv", telemetry_rows
         )
 
-    hardware_summary = summarize_hardware_rows(hardware_rows)
     trace.append_metric(
         {
             "source_epoch": int(float(source.metrics["epoch"])),
@@ -355,10 +409,7 @@ def main() -> None:
                 f"adapted_clean_quant_{key}": value
                 for key, value in adapted_clean_quant.items()
             },
-            "hardware_top1_gap_to_base_fp": float(base_full_precision["top1"])
-            - float(hardware_summary["hardware_top1_mean"]),
-            "hardware_top1_gap_to_adapted_fp": float(adapted_full_precision["top1"])
-            - float(hardware_summary["hardware_top1_mean"]),
+            **gap_decomposition,
             **coverage,
         }
     )
