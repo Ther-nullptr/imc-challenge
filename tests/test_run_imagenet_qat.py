@@ -420,6 +420,14 @@ def test_parser_exposes_clean_quant_objective_weight():
     assert args.clean_quant_weight == 0.5
 
 
+def test_parser_exposes_matched_logit_weight():
+    parser = run_imagenet_qat.build_argparser()
+
+    args = parser.parse_args(["--matched-logit-weight", "0.75"])
+
+    assert args.matched_logit_weight == 0.75
+
+
 def test_multi_state_qat_loss_has_finite_gradients_and_restores_primary_config():
     class ToyClassifier(torch.nn.Module):
         def __init__(self):
@@ -576,6 +584,83 @@ def test_multi_state_qat_loss_rejects_negative_clean_quant_weight():
             primary_config=primary,
             hardware_configs=(primary,),
             clean_quant_weight=-0.1,
+        )
+
+
+def test_multi_state_qat_loss_adds_detached_matched_logit_kl():
+    class ToyClassifier(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = torch.nn.Linear(4, 3)
+
+        def forward(self, pixel_values):
+            return SimpleNamespace(logits=self.fc(pixel_values))
+
+    primary = run_imagenet_qat.QATConfig(
+        backend="aimc",
+        input_bits=4,
+        weight_bits=4,
+        adc_bits=3,
+        adc_mode="fixed",
+        adc_step=0.25,
+        tile_rows=2,
+        fast_ops=False,
+    )
+    model = ToyClassifier()
+    run_imagenet_qat.wrap_qat_model(model, primary)
+    inputs = {"pixel_values": torch.randn(5, 4)}
+    labels = torch.tensor([0, 1, 2, 0, 1])
+    temperature = 1.5
+
+    hardware_only = run_imagenet_qat.compute_multi_state_qat_loss(
+        model,
+        inputs,
+        labels,
+        primary_config=primary,
+        hardware_configs=(primary,),
+    )
+    combined = run_imagenet_qat.compute_multi_state_qat_loss(
+        model,
+        inputs,
+        labels,
+        primary_config=primary,
+        hardware_configs=(primary,),
+        matched_logit_weight=0.75,
+        temperature=temperature,
+    )
+    run_imagenet_qat.set_qat_config(model, run_imagenet_qat.clean_qat_config(primary))
+    clean_logits = model(**inputs).logits
+    run_imagenet_qat.set_qat_config(model, primary)
+    hardware_logits = model(**inputs).logits
+    expected_kl = torch.nn.functional.kl_div(
+        torch.nn.functional.log_softmax(hardware_logits / temperature, dim=-1),
+        torch.nn.functional.softmax(clean_logits.detach() / temperature, dim=-1),
+        reduction="batchmean",
+    ) * (temperature**2)
+    run_imagenet_qat.set_qat_config(model, primary)
+
+    torch.testing.assert_close(combined, hardware_only + 0.75 * expected_kl)
+    combined.backward()
+    assert model.fc.module.weight.grad is not None
+    assert torch.count_nonzero(model.fc.module.weight.grad).item() > 0
+    assert model.fc.config == primary
+
+
+def test_multi_state_qat_loss_rejects_negative_matched_logit_weight():
+    model = torch.nn.Sequential(torch.nn.Linear(2, 2))
+    primary = run_imagenet_qat.QATConfig(
+        backend="aimc", adc_bits=3, adc_mode="fixed", adc_step=0.25
+    )
+    run_imagenet_qat.wrap_qat_model(model, primary)
+
+    with pytest.raises(ValueError, match="matched_logit_weight"):
+        run_imagenet_qat.compute_multi_state_qat_loss(
+            model,
+            {"input": torch.randn(3, 2)},
+            torch.tensor([0, 1, 0]),
+            primary_config=primary,
+            hardware_configs=(primary,),
+            matched_logit_weight=-0.1,
         )
 
 

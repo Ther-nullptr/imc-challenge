@@ -176,6 +176,7 @@ def build_argparser() -> argparse.ArgumentParser:
     parser.add_argument("--distill-temperature", type=float, default=2.0)
     parser.add_argument("--clean-quant-weight", type=float, default=0.0)
     parser.add_argument("--fp-preservation-weight", type=float, default=0.0)
+    parser.add_argument("--matched-logit-weight", type=float, default=0.0)
     parser.add_argument(
         "--adc-bitaug-bits",
         default="",
@@ -290,6 +291,20 @@ def make_lr_scheduler(
     raise ValueError(f"unsupported lr scheduler: {name}")
 
 
+def distillation_kl(
+    student_logits: torch.Tensor,
+    teacher_logits: torch.Tensor,
+    temperature: float,
+) -> torch.Tensor:
+    if temperature <= 0:
+        raise ValueError("temperature must be positive")
+    return F.kl_div(
+        F.log_softmax(student_logits / temperature, dim=-1),
+        F.softmax(teacher_logits / temperature, dim=-1),
+        reduction="batchmean",
+    ) * (temperature**2)
+
+
 def compute_qat_loss(
     logits: torch.Tensor,
     labels: torch.Tensor,
@@ -301,14 +316,7 @@ def compute_qat_loss(
     loss = ce_weight * F.cross_entropy(logits, labels)
     if teacher_logits is None or distill_weight == 0.0:
         return loss
-    if temperature <= 0:
-        raise ValueError("temperature must be positive")
-    distill = F.kl_div(
-        F.log_softmax(logits / temperature, dim=-1),
-        F.softmax(teacher_logits / temperature, dim=-1),
-        reduction="batchmean",
-    ) * (temperature**2)
-    return loss + distill_weight * distill
+    return loss + distill_weight * distillation_kl(logits, teacher_logits, temperature)
 
 
 def make_qat_config(args, alpha: float) -> QATConfig:
@@ -643,6 +651,7 @@ def compute_multi_state_qat_loss(
     temperature: float = 2.0,
     clean_quant_weight: float = 0.0,
     fp_preservation_weight: float = 0.0,
+    matched_logit_weight: float = 0.0,
     cvar_weight: float = 0.0,
     cvar_tau: float = 0.9,
 ) -> torch.Tensor:
@@ -654,6 +663,8 @@ def compute_multi_state_qat_loss(
         raise ValueError("clean_quant_weight must be nonnegative")
     if fp_preservation_weight < 0.0:
         raise ValueError("fp_preservation_weight must be nonnegative")
+    if matched_logit_weight < 0.0:
+        raise ValueError("matched_logit_weight must be nonnegative")
     if fp_preservation_weight and teacher_logits is None:
         raise ValueError("full-precision preservation requires teacher logits")
     if any(config.adc_bits != primary_config.adc_bits for config in hardware_configs):
@@ -682,6 +693,7 @@ def compute_multi_state_qat_loss(
     for module, _ in batch_norm_states:
         module.training = False
     clean_losses = None
+    clean_logits = None
     clean_task_loss = None
     fp_preservation_loss = None
     try:
@@ -697,7 +709,7 @@ def compute_multi_state_qat_loss(
                 distill_weight=1.0,
                 temperature=temperature,
             )
-        if clean_quant_weight or cvar_weight:
+        if clean_quant_weight or cvar_weight or matched_logit_weight:
             set_qat_config(model, clean_qat_config(primary_config))
             restore_rng_state()
             if clean_quant_weight:
@@ -717,6 +729,7 @@ def compute_multi_state_qat_loss(
                 clean_losses = F.cross_entropy(clean_logits, labels, reduction="none")
         task_losses = []
         excess_losses = []
+        matched_logit_losses = []
         for hardware_config in hardware_configs:
             set_qat_config(model, hardware_config)
             restore_rng_state()
@@ -736,11 +749,25 @@ def compute_multi_state_qat_loss(
                     hardware_logits, labels, reduction="none"
                 )
                 excess_losses.append(hardware_excess(hardware_losses, clean_losses))
+            if matched_logit_weight:
+                if clean_logits is None:
+                    raise AssertionError("matched clean logits were not computed")
+                matched_logit_losses.append(
+                    distillation_kl(
+                        hardware_logits,
+                        clean_logits.detach(),
+                        temperature,
+                    )
+                )
         loss = torch.stack(task_losses).mean()
         if clean_task_loss is not None:
             loss = loss + clean_quant_weight * clean_task_loss
         if fp_preservation_loss is not None:
             loss = loss + fp_preservation_weight * fp_preservation_loss
+        if matched_logit_losses:
+            loss = (
+                loss + matched_logit_weight * torch.stack(matched_logit_losses).mean()
+            )
         if excess_losses:
             loss = loss + cvar_weight * empirical_cvar(
                 torch.cat(excess_losses), tau=cvar_tau
@@ -1095,11 +1122,14 @@ def main() -> None:
             raise ValueError("fp-preservation-weight must be nonnegative")
         if args.clean_quant_weight < 0.0:
             raise ValueError("clean-quant-weight must be nonnegative")
+        if args.matched_logit_weight < 0.0:
+            raise ValueError("matched-logit-weight must be nonnegative")
         if args.backend != "aimc" and (
             args.hardware_states_per_batch > 1
             or args.cvar_weight
             or args.clean_quant_weight
             or args.fp_preservation_weight
+            or args.matched_logit_weight
         ):
             raise ValueError(
                 "multi-state risk and path preservation currently require backend=aimc"
@@ -1134,6 +1164,7 @@ def main() -> None:
                     or args.cvar_weight > 0.0
                     or args.clean_quant_weight > 0.0
                     or args.fp_preservation_weight > 0.0
+                    or args.matched_logit_weight > 0.0
                 )
                 if use_multi_state:
                     hardware_configs = build_hardware_state_configs(
@@ -1155,6 +1186,7 @@ def main() -> None:
                         temperature=args.distill_temperature,
                         clean_quant_weight=args.clean_quant_weight,
                         fp_preservation_weight=args.fp_preservation_weight,
+                        matched_logit_weight=args.matched_logit_weight,
                         cvar_weight=args.cvar_weight,
                         cvar_tau=args.cvar_tau,
                     )
