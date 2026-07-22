@@ -412,6 +412,52 @@ def test_parser_exposes_dimensionless_range_score_controls():
     assert args.range_score_normalization == "candidate_span"
 
 
+def test_parser_exposes_feasible_projected_range_controls():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
+            "--range-selection-mode",
+            "feasible_projected",
+            "--range-local-nmse-budget",
+            "0.01",
+            "--range-saturation-budget",
+            "0.001",
+        ]
+    )
+
+    run_imagenet_qat.validate_range_selection(args)
+
+    assert args.range_selection_mode == "feasible_projected"
+    assert args.range_local_nmse_budget == 0.01
+    assert args.range_saturation_budget == 0.001
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--range-selection-mode", "feasible_projected"],
+        [
+            "--range-selection-mode",
+            "feasible_projected",
+            "--range-local-nmse-budget",
+            "0",
+            "--range-saturation-budget",
+            "0.001",
+        ],
+    ],
+)
+def test_feasible_projected_range_requires_positive_budgets(arguments):
+    args = run_imagenet_qat.build_argparser().parse_args(arguments)
+
+    with pytest.raises(ValueError, match="positive.*budgets"):
+        run_imagenet_qat.validate_range_selection(args)
+
+
+def test_weighted_range_selection_does_not_require_feasibility_budgets():
+    args = run_imagenet_qat.build_argparser().parse_args([])
+
+    run_imagenet_qat.validate_range_selection(args)
+
+
 def test_parser_exposes_bounded_input_range_observer_size():
     parser = run_imagenet_qat.build_argparser()
 

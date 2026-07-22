@@ -1,3 +1,4 @@
+import pytest
 import torch
 import torch.nn.functional as F
 
@@ -158,6 +159,71 @@ def test_zero_projected_weight_produces_local_reconstruction_baseline():
     assert choice.gain_shift == -1
 
 
+def test_feasible_projected_rejects_projected_winner_outside_saturation_budget():
+    clean = torch.ones(1, 2)
+    candidates = {
+        0: torch.tensor([[1.1, 1.0]]),
+        1: torch.tensor([[1.0, 1.01]]),
+    }
+
+    choice = choose_gain_shift(
+        clean,
+        candidates,
+        grad=torch.tensor([[0.01, 1.0]]),
+        saturation={0: 0.02, 1: 0.0},
+        selection_mode="feasible_projected",
+        local_nmse_budget=0.01,
+        saturation_budget=0.001,
+    )
+
+    assert choice.gain_shift == 1
+    assert choice.feasible is True
+    assert choice.constraint_violation == 0.0
+
+
+def test_feasible_projected_uses_projected_error_within_feasible_set():
+    clean = torch.ones(1, 2)
+    candidates = {
+        1: torch.tensor([[1.0, 1.03]]),
+        2: torch.tensor([[1.02, 1.0]]),
+    }
+
+    choice = choose_gain_shift(
+        clean,
+        candidates,
+        grad=torch.ones_like(clean),
+        saturation={1: 0.0, 2: 0.0},
+        selection_mode="feasible_projected",
+        local_nmse_budget=0.01,
+        saturation_budget=0.001,
+    )
+
+    assert choice.gain_shift == 2
+    assert choice.feasible is True
+
+
+def test_feasible_projected_minimizes_worst_violation_when_none_are_feasible():
+    clean = torch.ones(1, 2)
+    candidates = {
+        0: torch.tensor([[1.2, 1.0]]),
+        1: torch.tensor([[1.0, 1.16]]),
+    }
+
+    choice = choose_gain_shift(
+        clean,
+        candidates,
+        grad=torch.tensor([[0.001, 1.0]]),
+        saturation={0: 0.004, 1: 0.002},
+        selection_mode="feasible_projected",
+        local_nmse_budget=0.01,
+        saturation_budget=0.001,
+    )
+
+    assert choice.gain_shift == 1
+    assert choice.feasible is False
+    assert choice.constraint_violation == pytest.approx(1.0)
+
+
 def test_model_calibration_streams_scores_and_applies_per_layer_shifts():
     class ToyModel(torch.nn.Module):
         def __init__(self):
@@ -209,6 +275,9 @@ def test_model_calibration_streams_scores_and_applies_per_layer_shifts():
         gain_shifts=(-1, 0, 1),
         saturation_weight=0.5,
         observer_max_samples=128,
+        selection_mode="feasible_projected",
+        local_nmse_budget=1.0,
+        saturation_budget=1.0,
     )
 
     assert len(rows) == 6
@@ -218,6 +287,8 @@ def test_model_calibration_streams_scores_and_applies_per_layer_shifts():
         assert {int(row["gain_shift"]) for row in layer_rows} == {-1, 0, 1}
         assert all(int(row["num_examples"]) == 8 for row in layer_rows)
         assert all(int(row["num_adc_values"]) > 0 for row in layer_rows)
+        assert all("feasible" in row for row in layer_rows)
+        assert all("constraint_violation" in row for row in layer_rows)
         selected = next(row for row in layer_rows if row["selected"])
         wrapper = dict(model.named_modules())[layer_name]
         assert isinstance(wrapper, QATWrapper)

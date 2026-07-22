@@ -230,6 +230,13 @@ def build_argparser() -> argparse.ArgumentParser:
         choices=["none", "candidate_span"],
         default="none",
     )
+    parser.add_argument(
+        "--range-selection-mode",
+        choices=["weighted", "feasible_projected"],
+        default="weighted",
+    )
+    parser.add_argument("--range-local-nmse-budget", type=float, default=None)
+    parser.add_argument("--range-saturation-budget", type=float, default=None)
     parser.add_argument("--range-observer-max-samples", type=int, default=4096)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--seed", type=int, default=0)
@@ -408,6 +415,24 @@ def validate_data_protocol(args: argparse.Namespace) -> str:
     ):
         raise ValueError("--formal-full-data rejects --train-limit and --val-limit")
     return "formal_full" if args.formal_full_data else "pilot_or_diagnostic"
+
+
+def validate_range_selection(args: argparse.Namespace) -> None:
+    if args.range_selection_mode == "weighted":
+        return
+    if args.range_selection_mode != "feasible_projected":
+        raise ValueError(
+            f"unsupported range selection mode: {args.range_selection_mode}"
+        )
+    if (
+        args.range_local_nmse_budget is None
+        or args.range_local_nmse_budget <= 0.0
+        or args.range_saturation_budget is None
+        or args.range_saturation_budget <= 0.0
+    ):
+        raise ValueError(
+            "feasible projected range selection requires positive local NMSE and saturation budgets"
+        )
 
 
 def parse_int_list(value: str) -> tuple[int, ...]:
@@ -851,6 +876,7 @@ def weight_kurtosis_loss(
 def main() -> None:
     args = build_argparser().parse_args()
     data_protocol = validate_data_protocol(args)
+    validate_range_selection(args)
     torch.manual_seed(args.seed)
     device = resolve_device(args.device)
     model_path = resolve_path(args.model_path)
@@ -1109,6 +1135,9 @@ def main() -> None:
             cost_weight=args.range_cost_weight,
             observer_max_samples=args.range_observer_max_samples,
             score_normalization=args.range_score_normalization,
+            selection_mode=args.range_selection_mode,
+            local_nmse_budget=args.range_local_nmse_budget,
+            saturation_budget=args.range_saturation_budget,
         )
         runtime_rows.append(
             finish_runtime_phase(

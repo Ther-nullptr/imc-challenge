@@ -18,10 +18,16 @@ class RangeScore:
     saturation_ratio: float
     hardware_cost: float
     objective: float
+    feasible: bool = True
+    constraint_violation: float = 0.0
 
 
-def _range_score_key(score: RangeScore) -> tuple[float, float, int, int]:
+def _range_score_key(
+    score: RangeScore,
+) -> tuple[bool, float, float, float, int, int]:
     return (
+        not score.feasible,
+        score.constraint_violation,
         score.objective,
         score.local_mse,
         abs(score.gain_shift),
@@ -46,7 +52,32 @@ def _apply_range_objective(
     reconstruction_weight: float,
     cost_weight: float,
     score_normalization: str,
+    selection_mode: str,
+    local_nmse_budget: float | None,
+    saturation_budget: float | None,
 ) -> list[RangeScore]:
+    if selection_mode == "feasible_projected":
+        if local_nmse_budget is None or local_nmse_budget <= 0.0:
+            raise ValueError("local NMSE budget must be positive")
+        if saturation_budget is None or saturation_budget <= 0.0:
+            raise ValueError("saturation budget must be positive")
+        constrained = []
+        for score in scores:
+            violation = max(
+                max(score.local_nmse / local_nmse_budget - 1.0, 0.0),
+                max(score.saturation_ratio / saturation_budget - 1.0, 0.0),
+            )
+            constrained.append(
+                replace(
+                    score,
+                    objective=score.projected_error,
+                    feasible=violation == 0.0,
+                    constraint_violation=violation,
+                )
+            )
+        return constrained
+    if selection_mode != "weighted":
+        raise ValueError(f"unsupported range selection mode: {selection_mode}")
     weights = (
         projected_weight,
         saturation_weight,
@@ -78,6 +109,8 @@ def _apply_range_objective(
                 + saturation_weight * saturation[index]
                 + cost_weight * cost[index]
             ),
+            feasible=True,
+            constraint_violation=0.0,
         )
         for index, score in enumerate(scores)
     ]
@@ -95,6 +128,9 @@ def choose_gain_shift(
     *,
     projected_weight: float = 1.0,
     score_normalization: str = "none",
+    selection_mode: str = "weighted",
+    local_nmse_budget: float | None = None,
+    saturation_budget: float | None = None,
 ) -> RangeScore:
     """Select a discrete ADC gain using downstream projected error."""
 
@@ -140,6 +176,9 @@ def choose_gain_shift(
         reconstruction_weight=reconstruction_weight,
         cost_weight=cost_weight,
         score_normalization=score_normalization,
+        selection_mode=selection_mode,
+        local_nmse_budget=local_nmse_budget,
+        saturation_budget=saturation_budget,
     )
     return min(scores, key=_range_score_key)
 
@@ -224,6 +263,9 @@ def calibrate_model_gain_shifts(
     cost_weight: float = 0.0,
     observer_max_samples: int = 4096,
     score_normalization: str = "none",
+    selection_mode: str = "weighted",
+    local_nmse_budget: float | None = None,
+    saturation_budget: float | None = None,
 ) -> list[dict[str, int | float | str | bool]]:
     """Calibrate per-layer power-of-two ADC gain with streaming local replay.
 
@@ -367,6 +409,9 @@ def calibrate_model_gain_shifts(
                 reconstruction_weight=reconstruction_weight,
                 cost_weight=cost_weight,
                 score_normalization=score_normalization,
+                selection_mode=selection_mode,
+                local_nmse_budget=local_nmse_budget,
+                saturation_budget=saturation_budget,
             )
             selected = min(scores, key=_range_score_key)
             wrapper.set_adc_gain_shift(selected.gain_shift)
@@ -383,6 +428,8 @@ def calibrate_model_gain_shifts(
                         "saturation_ratio": score.saturation_ratio,
                         "hardware_cost": score.hardware_cost,
                         "objective": score.objective,
+                        "feasible": score.feasible,
+                        "constraint_violation": score.constraint_violation,
                         "num_examples": stats.num_examples,
                         "num_output_values": stats.num_output_values,
                         "num_saturated": stats.num_saturated,
