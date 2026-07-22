@@ -945,12 +945,19 @@ def compute_multi_state_qat_loss(
         for device, state in cuda_rng_states.items():
             torch.cuda.set_rng_state(state, device)
 
-    batch_norm_states = [
+    comparison_training_states = [
         (module, module.training)
         for module in model.modules()
-        if isinstance(module, torch.nn.modules.batchnorm._BatchNorm)
+        if isinstance(
+            module,
+            (
+                torch.nn.modules.batchnorm._BatchNorm,
+                torch.nn.modules.dropout._DropoutNd,
+            ),
+        )
+        or module.__class__.__name__ in {"DeiTDropPath", "DropPath", "StochasticDepth"}
     ]
-    for module, _ in batch_norm_states:
+    for module, _ in comparison_training_states:
         module.training = False
     use_path_dual = path_dual_weights is not None
     clean_losses = None
@@ -1092,7 +1099,7 @@ def compute_multi_state_qat_loss(
         return path_output if path_output is not None else loss
     finally:
         set_qat_config(model, primary_config)
-        for module, training in batch_norm_states:
+        for module, training in comparison_training_states:
             module.training = training
 
 

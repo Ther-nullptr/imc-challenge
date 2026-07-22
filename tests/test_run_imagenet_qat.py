@@ -1166,6 +1166,55 @@ def test_multi_state_qat_loss_returns_three_path_lagrangian_terms():
     assert model.fc.config == primary
 
 
+def test_path_constraints_do_not_treat_dropout_as_adaptation_drift():
+    class ToyClassifier(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.dropout = torch.nn.Dropout(p=1.0)
+            self.fc = torch.nn.Linear(4, 3)
+
+        def forward(self, pixel_values):
+            return SimpleNamespace(logits=self.fc(self.dropout(pixel_values)))
+
+    primary = run_imagenet_qat.QATConfig(
+        backend="aimc",
+        input_bits=8,
+        weight_bits=8,
+        adc_bits=6,
+        adc_mode="fixed",
+        adc_step=0.01,
+        tile_rows=4,
+        fast_ops=False,
+    )
+    model = ToyClassifier()
+    run_imagenet_qat.wrap_qat_model(model, primary)
+    inputs = {"pixel_values": torch.randn(5, 4)}
+    labels = torch.tensor([0, 1, 2, 0, 1])
+    run_imagenet_qat.set_qat_config(
+        model, run_imagenet_qat.full_precision_qat_config(primary)
+    )
+    model.eval()
+    with torch.no_grad():
+        teacher_logits = model(**inputs).logits
+    model.train()
+    run_imagenet_qat.set_qat_config(model, primary)
+
+    output = run_imagenet_qat.compute_multi_state_qat_loss(
+        model,
+        inputs,
+        labels,
+        primary_config=primary,
+        hardware_configs=(primary,),
+        teacher_logits=teacher_logits,
+        path_dual_weights=torch.ones(3),
+    )
+
+    assert isinstance(output, run_imagenet_qat.PathConstrainedQATOutput)
+    torch.testing.assert_close(output.fp_kl, torch.zeros_like(output.fp_kl))
+    assert model.dropout.training is True
+    assert model.fc.config == primary
+
+
 def test_path_dual_update_projects_nonnegative_bounded_weights():
     weights = torch.tensor([1.0, 1.0, 0.1])
     constraints = torch.tensor([0.2, 0.05, 0.0])

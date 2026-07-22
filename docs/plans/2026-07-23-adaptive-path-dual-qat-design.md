@@ -30,6 +30,13 @@ c_Graph = mean_h T^2 KL(stopgrad(p_Q) || p_H(h)).
 The stop-gradient targets prevent a downstream path from reducing its penalty
 by moving the reference path. The primal problem is
 
+Batch-normalization running statistics and dropout/stochastic-depth modules are
+frozen during the paired comparisons and restored afterward. Otherwise an eval
+teacher versus a train-mode adapted path can create a large false `c_FP` even
+when their parameters are identical. The hardware, Clean-Q, and Adapted-FP
+paths therefore compare deterministic software states; declared hardware
+randomness remains controlled by the execution-graph seed protocol.
+
 ```text
 min_theta E[L_task(HW)]
 subject to E[c_j] <= epsilon_j,  j in {FP, Clean, Graph}.
