@@ -215,9 +215,15 @@ def build_argparser() -> argparse.ArgumentParser:
         help="Comma-separated power-of-two gain exponents for generic fixed-ADC calibration.",
     )
     parser.add_argument("--range-calibration-batches", type=int, default=4)
+    parser.add_argument("--range-projected-weight", type=float, default=1.0)
     parser.add_argument("--range-saturation-weight", type=float, default=1.0)
     parser.add_argument("--range-reconstruction-weight", type=float, default=0.0)
     parser.add_argument("--range-cost-weight", type=float, default=0.0)
+    parser.add_argument(
+        "--range-score-normalization",
+        choices=["none", "candidate_span"],
+        default="none",
+    )
     parser.add_argument("--range-observer-max-samples", type=int, default=4096)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--seed", type=int, default=0)
@@ -989,7 +995,8 @@ def main() -> None:
         if args.range_calibration_batches <= 0:
             raise ValueError("range-calibration-batches must be positive")
         if (
-            args.range_saturation_weight < 0.0
+            args.range_projected_weight < 0.0
+            or args.range_saturation_weight < 0.0
             or args.range_reconstruction_weight < 0.0
             or args.range_cost_weight < 0.0
         ):
@@ -1045,10 +1052,12 @@ def main() -> None:
             clean_config=clean_qat_config(primary_qat_config),
             hardware_config=range_calibration_hardware_config(primary_qat_config),
             gain_shifts=parse_int_list(args.adc_gain_shift_candidates),
+            projected_weight=args.range_projected_weight,
             saturation_weight=args.range_saturation_weight,
             reconstruction_weight=args.range_reconstruction_weight,
             cost_weight=args.range_cost_weight,
             observer_max_samples=args.range_observer_max_samples,
+            score_normalization=args.range_score_normalization,
         )
         runtime_rows.append(
             finish_runtime_phase(

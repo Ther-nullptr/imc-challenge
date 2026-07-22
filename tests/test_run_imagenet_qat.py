@@ -396,6 +396,22 @@ def test_parser_exposes_range_reconstruction_weight():
     assert args.range_reconstruction_weight == 0.25
 
 
+def test_parser_exposes_dimensionless_range_score_controls():
+    parser = run_imagenet_qat.build_argparser()
+
+    args = parser.parse_args(
+        [
+            "--range-projected-weight",
+            "0.5",
+            "--range-score-normalization",
+            "candidate_span",
+        ]
+    )
+
+    assert args.range_projected_weight == 0.5
+    assert args.range_score_normalization == "candidate_span"
+
+
 def test_parser_exposes_bounded_input_range_observer_size():
     parser = run_imagenet_qat.build_argparser()
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import torch
@@ -29,6 +29,60 @@ def _range_score_key(score: RangeScore) -> tuple[float, float, int, int]:
     )
 
 
+def _candidate_span(values: list[float]) -> list[float]:
+    lower = min(values)
+    span = max(values) - lower
+    tolerance = max(1e-24, max(abs(value) for value in values) * 1e-12)
+    if span <= tolerance:
+        return [0.0] * len(values)
+    return [(value - lower) / span for value in values]
+
+
+def _apply_range_objective(
+    scores: list[RangeScore],
+    *,
+    projected_weight: float,
+    saturation_weight: float,
+    reconstruction_weight: float,
+    cost_weight: float,
+    score_normalization: str,
+) -> list[RangeScore]:
+    weights = (
+        projected_weight,
+        saturation_weight,
+        reconstruction_weight,
+        cost_weight,
+    )
+    if any(weight < 0.0 for weight in weights):
+        raise ValueError("range score weights must be nonnegative")
+    if score_normalization == "none":
+        projected = [score.projected_error for score in scores]
+        reconstruction = [score.local_nmse for score in scores]
+        saturation = [score.saturation_ratio for score in scores]
+        cost = [score.hardware_cost for score in scores]
+    elif score_normalization == "candidate_span":
+        projected = _candidate_span([score.projected_error for score in scores])
+        reconstruction = _candidate_span([score.local_nmse for score in scores])
+        saturation = _candidate_span([score.saturation_ratio for score in scores])
+        cost = _candidate_span([score.hardware_cost for score in scores])
+    else:
+        raise ValueError(
+            f"unsupported range score normalization: {score_normalization}"
+        )
+    return [
+        replace(
+            score,
+            objective=(
+                projected_weight * projected[index]
+                + reconstruction_weight * reconstruction[index]
+                + saturation_weight * saturation[index]
+                + cost_weight * cost[index]
+            ),
+        )
+        for index, score in enumerate(scores)
+    ]
+
+
 def choose_gain_shift(
     clean: torch.Tensor,
     candidates: Mapping[int, torch.Tensor],
@@ -38,6 +92,9 @@ def choose_gain_shift(
     reconstruction_weight: float = 0.0,
     hardware_cost: Mapping[int, float] | None = None,
     cost_weight: float = 0.0,
+    *,
+    projected_weight: float = 1.0,
+    score_normalization: str = "none",
 ) -> RangeScore:
     """Select a discrete ADC gain using downstream projected error."""
 
@@ -45,8 +102,6 @@ def choose_gain_shift(
         raise ValueError("clean output and downstream gradient must have equal shapes")
     if not candidates:
         raise ValueError("at least one gain-shift candidate is required")
-    if saturation_weight < 0.0 or reconstruction_weight < 0.0 or cost_weight < 0.0:
-        raise ValueError("penalty weights must be nonnegative")
     if set(candidates) != set(saturation):
         raise ValueError("candidate and saturation keys must match")
     if hardware_cost is not None and set(candidates) != set(hardware_cost):
@@ -67,12 +122,6 @@ def choose_gain_shift(
         local_nmse = local_mse / clean_power
         saturation_ratio = float(saturation[gain_shift])
         cost = float((hardware_cost or {}).get(gain_shift, 0.0))
-        objective = (
-            projected_error
-            + reconstruction_weight * local_nmse
-            + saturation_weight * saturation_ratio
-            + cost_weight * cost
-        )
         scores.append(
             RangeScore(
                 gain_shift=int(gain_shift),
@@ -81,9 +130,17 @@ def choose_gain_shift(
                 local_nmse=local_nmse,
                 saturation_ratio=saturation_ratio,
                 hardware_cost=cost,
-                objective=objective,
+                objective=0.0,
             )
         )
+    scores = _apply_range_objective(
+        scores,
+        projected_weight=projected_weight,
+        saturation_weight=saturation_weight,
+        reconstruction_weight=reconstruction_weight,
+        cost_weight=cost_weight,
+        score_normalization=score_normalization,
+    )
     return min(scores, key=_range_score_key)
 
 
@@ -128,10 +185,7 @@ class _StreamingRangeStats:
         self,
         gain_shift: int,
         *,
-        saturation_weight: float,
-        reconstruction_weight: float,
         hardware_cost: float,
-        cost_weight: float,
     ) -> RangeScore:
         if (
             not self.num_examples
@@ -151,12 +205,7 @@ class _StreamingRangeStats:
             local_nmse=local_nmse,
             saturation_ratio=saturation_ratio,
             hardware_cost=hardware_cost,
-            objective=(
-                projected_error
-                + reconstruction_weight * local_nmse
-                + saturation_weight * saturation_ratio
-                + cost_weight * hardware_cost
-            ),
+            objective=0.0,
         )
 
 
@@ -168,11 +217,13 @@ def calibrate_model_gain_shifts(
     clean_config: QATConfig,
     hardware_config: QATConfig,
     gain_shifts: Iterable[int],
+    projected_weight: float = 1.0,
     saturation_weight: float = 1.0,
     reconstruction_weight: float = 0.0,
     hardware_cost: Mapping[int, float] | None = None,
     cost_weight: float = 0.0,
     observer_max_samples: int = 4096,
+    score_normalization: str = "none",
 ) -> list[dict[str, int | float | str | bool]]:
     """Calibrate per-layer power-of-two ADC gain with streaming local replay.
 
@@ -193,8 +244,6 @@ def calibrate_model_gain_shifts(
         raise ValueError("fixed ADC calibration requires clip or step")
     if clean_config.backend != "fake" or clean_config.adc_bits is not None:
         raise ValueError("clean calibration config must be ADC-free fake quantization")
-    if saturation_weight < 0.0 or reconstruction_weight < 0.0 or cost_weight < 0.0:
-        raise ValueError("penalty weights must be nonnegative")
     if observer_max_samples <= 0:
         raise ValueError("observer_max_samples must be positive")
 
@@ -307,13 +356,18 @@ def calibrate_model_gain_shifts(
             scores = [
                 statistics[wrapper][shift].score(
                     shift,
-                    saturation_weight=saturation_weight,
-                    reconstruction_weight=reconstruction_weight,
                     hardware_cost=float(candidate_costs[shift]),
-                    cost_weight=cost_weight,
                 )
                 for shift in candidate_shifts
             ]
+            scores = _apply_range_objective(
+                scores,
+                projected_weight=projected_weight,
+                saturation_weight=saturation_weight,
+                reconstruction_weight=reconstruction_weight,
+                cost_weight=cost_weight,
+                score_normalization=score_normalization,
+            )
             selected = min(scores, key=_range_score_key)
             wrapper.set_adc_gain_shift(selected.gain_shift)
             for score in scores:

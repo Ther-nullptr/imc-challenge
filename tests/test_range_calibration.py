@@ -98,6 +98,66 @@ def test_reconstruction_penalty_prevents_insensitive_channel_collapse():
     assert hybrid.local_nmse < task_only.local_nmse
 
 
+def test_candidate_span_score_is_invariant_to_gradient_scale():
+    clean = torch.tensor([[1.0]])
+    candidates = {
+        0: torch.tensor([[1.2]]),
+        1: torch.tensor([[1.0]]),
+        2: torch.tensor([[1.1]]),
+    }
+    saturation = {0: 0.0, 1: 0.6, 2: 1.0}
+
+    normalized_small = choose_gain_shift(
+        clean,
+        candidates,
+        grad=torch.tensor([[0.01]]),
+        saturation=saturation,
+        score_normalization="candidate_span",
+    )
+    normalized_large = choose_gain_shift(
+        clean,
+        candidates,
+        grad=torch.tensor([[100.0]]),
+        saturation=saturation,
+        score_normalization="candidate_span",
+    )
+    raw_small = choose_gain_shift(
+        clean,
+        candidates,
+        grad=torch.tensor([[0.01]]),
+        saturation=saturation,
+    )
+    raw_large = choose_gain_shift(
+        clean,
+        candidates,
+        grad=torch.tensor([[100.0]]),
+        saturation=saturation,
+    )
+
+    assert normalized_small.gain_shift == normalized_large.gain_shift == 1
+    assert raw_small.gain_shift == 0
+    assert raw_large.gain_shift == 1
+
+
+def test_zero_projected_weight_produces_local_reconstruction_baseline():
+    clean = torch.tensor([[1.0, 0.0]])
+    candidates = {
+        -1: torch.tensor([[0.8, 0.0]]),
+        0: torch.tensor([[1.0, 0.3]]),
+    }
+
+    choice = choose_gain_shift(
+        clean,
+        candidates,
+        grad=torch.tensor([[1.0, 0.01]]),
+        saturation={-1: 0.0, 0: 0.0},
+        projected_weight=0.0,
+        reconstruction_weight=1.0,
+    )
+
+    assert choice.gain_shift == -1
+
+
 def test_model_calibration_streams_scores_and_applies_per_layer_shifts():
     class ToyModel(torch.nn.Module):
         def __init__(self):
