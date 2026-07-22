@@ -87,6 +87,29 @@ def test_load_source_run_rejects_subset_protocol(tmp_path):
         reevaluate_imagenet_qat_checkpoint.load_source_run(source_dir)
 
 
+def test_load_source_run_allows_subset_only_with_explicit_pilot_mode(tmp_path):
+    source_dir = tmp_path / "source"
+    _write_source_run(source_dir)
+    config_path = source_dir / "config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config.update(
+        {
+            "data_protocol": "pilot_or_diagnostic",
+            "formal_full_data": False,
+            "train_limit": 2048,
+            "val_limit": 2048,
+        }
+    )
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    source = reevaluate_imagenet_qat_checkpoint.load_source_run(
+        source_dir, require_formal=False
+    )
+
+    assert source.config["data_protocol"] == "pilot_or_diagnostic"
+    assert source.config["val_limit"] == 2048
+
+
 def test_load_source_run_rejects_dirty_training_provenance(tmp_path):
     source_dir = tmp_path / "source"
     _write_source_run(source_dir)

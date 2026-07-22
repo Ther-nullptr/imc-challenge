@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 import run_imagenet_qat
 
-from imc_challenge.datasets import ImageNetTxtDataset, sample_records
+from imc_challenge.datasets import ImageNetTxtDataset, sample_records, select_subset
 from imc_challenge.evaluation import evaluate_classifier
 from imc_challenge.instrumentation import coverage_profile
 from imc_challenge.model_utils import resolve_device, resolve_path
@@ -30,6 +30,7 @@ from imc_challenge.qat import (
     QATConfig,
     QATWrapper,
     adc_observer_summaries,
+    disable_adc_observers,
     enable_adc_observers,
     reset_hardware_random_states,
     set_qat_config,
@@ -67,6 +68,11 @@ def build_argparser() -> argparse.ArgumentParser:
     parser.add_argument("--num-workers", type=int, default=None)
     parser.add_argument("--record-adc-metrics", action="store_true")
     parser.add_argument("--adc-observer-max-samples", type=int, default=65_536)
+    parser.add_argument(
+        "--allow-pilot",
+        action="store_true",
+        help="Explicitly reevaluate the source subset; such output cannot pass formal aggregation.",
+    )
     return parser
 
 
@@ -82,7 +88,7 @@ def _read_last_metric(path: Path) -> dict[str, str]:
     return rows[-1]
 
 
-def load_source_run(path: str | Path) -> SourceRun:
+def load_source_run(path: str | Path, *, require_formal: bool = True) -> SourceRun:
     run_dir = Path(path).expanduser().resolve()
     if not run_dir.is_dir():
         raise FileNotFoundError(f"source run directory not found: {run_dir}")
@@ -97,14 +103,17 @@ def load_source_run(path: str | Path) -> SourceRun:
     source_env = _read_json(run_dir / "env.json")
     if not source_env.get("git_commit") or source_env.get("git_dirty") is not False:
         raise ValueError("formal checkpoint must come from a clean Git commit")
-    if config.get("data_protocol") != "formal_full" or not config.get(
-        "formal_full_data"
-    ):
-        raise ValueError("checkpoint reevaluation requires a formal full-data run")
-    if config.get("train_limit") is not None or config.get("val_limit") is not None:
-        raise ValueError(
-            "formal checkpoint must use the complete train and validation sets"
-        )
+    if require_formal:
+        if config.get("data_protocol") != "formal_full" or not config.get(
+            "formal_full_data"
+        ):
+            raise ValueError("checkpoint reevaluation requires a formal full-data run")
+        if config.get("train_limit") is not None or config.get("val_limit") is not None:
+            raise ValueError(
+                "formal checkpoint must use the complete train and validation sets"
+            )
+    elif config.get("data_protocol") not in {"formal_full", "pilot_or_diagnostic"}:
+        raise ValueError("source checkpoint has an unknown data protocol")
     if config.get("mode") not in {"qat_finetune", "ptq_eval"}:
         raise ValueError("checkpoint reevaluation requires a QAT or PTQ vision run")
     if "effective_hardware_config" not in config:
@@ -153,15 +162,9 @@ def summarize_hardware_rows(rows: list[dict]) -> dict[str, float | int]:
     return result
 
 
-def _disable_adc_observers(model: torch.nn.Module) -> None:
-    for module in model.modules():
-        if isinstance(module, QATWrapper):
-            module.disable_adc_observer()
-
-
 def main() -> None:
     args = build_argparser().parse_args()
-    source = load_source_run(args.source_run)
+    source = load_source_run(args.source_run, require_formal=not args.allow_pilot)
     primary_config = reconstruct_qat_config(source.config)
     hardware_seeds = run_imagenet_qat.parse_int_list(args.hardware_seeds)
     if not hardware_seeds:
@@ -192,7 +195,11 @@ def main() -> None:
             [str(path) for path in paths],
         )
 
-    val_dataset = ImageNetTxtDataset(val_root, val_label_file)
+    val_dataset = select_subset(
+        ImageNetTxtDataset(val_root, val_label_file),
+        source.config.get("val_limit") if args.allow_pilot else None,
+        software_seed,
+    )
     val_loader = DataLoader(
         val_dataset,
         batch_size=batch_size,
@@ -256,7 +263,7 @@ def main() -> None:
         hardware_rows.append({"hardware_seed": hardware_seed, **metrics})
         if args.record_adc_metrics and index == 0:
             telemetry_rows = adc_observer_summaries(model)
-            _disable_adc_observers(model)
+            disable_adc_observers(model)
 
     expected_samples = len(val_dataset)
     controls = (base_full_precision, adapted_full_precision, adapted_clean_quant)
@@ -286,6 +293,7 @@ def main() -> None:
             "device_resolved": str(device),
             "evaluation_only": True,
             "evaluation_revision": EVALUATION_REVISION,
+            "reevaluation_scope": "pilot" if args.allow_pilot else "formal",
             "source_training_run": str(source.run_dir),
             "source_checkpoint_sha256": sha256_file(source.checkpoint_path),
             "source_git_commit": source.git_commit,

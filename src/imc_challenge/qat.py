@@ -989,6 +989,12 @@ def enable_adc_observers(model: nn.Module, max_samples: int = 65_536) -> None:
             module.enable_adc_observer(max_samples=max_samples)
 
 
+def disable_adc_observers(model: nn.Module) -> None:
+    for module in model.modules():
+        if isinstance(module, QATWrapper):
+            module.disable_adc_observer()
+
+
 def reset_adc_observers(model: nn.Module) -> None:
     for module in model.modules():
         if isinstance(module, QATWrapper):

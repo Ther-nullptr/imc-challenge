@@ -25,6 +25,7 @@ from imc_challenge.qat import (
     QATConfig,
     QATWrapper,
     adc_observer_summaries,
+    disable_adc_observers,
     enable_adc_observers,
     finish_input_range_calibration,
     input_range_summaries,
@@ -894,6 +895,7 @@ def main() -> None:
                 adc_rows = adc_observer_summaries(model)
                 trace.write_csv(f"adc_layer_metrics_epoch_{epoch}.csv", adc_rows)
                 trace.write_csv("adc_layer_metrics.csv", adc_rows)
+                disable_adc_observers(model)
             trace.append_metric(
                 {
                     "epoch": epoch,
@@ -910,6 +912,7 @@ def main() -> None:
         metrics = evaluate_classifier(model, val_loader, device, collate)
         if args.record_adc_metrics and args.backend == "aimc":
             trace.write_csv("adc_layer_metrics.csv", adc_observer_summaries(model))
+            disable_adc_observers(model)
         trace.append_metric(
             {"epoch": -1, "alpha": args.alpha, "train_loss": 0.0, **coverage, **metrics}
         )

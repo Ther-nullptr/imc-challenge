@@ -19,6 +19,8 @@ from imc_challenge.qat import (
     QATConfig,
     QATLoRALinear,
     QATWrapper,
+    disable_adc_observers,
+    enable_adc_observers,
     finish_input_range_calibration,
     finish_smoothquant_calibration,
     merge_qat_lora_adapters,
@@ -41,6 +43,21 @@ def test_fake_quantize_uses_ste_gradient():
 
     assert y.unique().numel() <= 8
     assert torch.allclose(x.grad, torch.ones_like(x))
+
+
+def test_disable_adc_observers_removes_training_time_telemetry_state():
+    model = nn.Sequential(nn.Linear(4, 3))
+    wrap_qat_model(
+        model,
+        QATConfig(backend="aimc", adc_bits=6, adc_mode="fixed", adc_clip=1.0),
+    )
+
+    enable_adc_observers(model, max_samples=32)
+    assert model[0]._adc_observer is not None
+
+    disable_adc_observers(model)
+
+    assert model[0]._adc_observer is None
 
 
 def test_quantize_symmetric_returns_integer_codes_and_scale():
