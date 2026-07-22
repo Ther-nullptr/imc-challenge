@@ -29,36 +29,42 @@ currently accepted setting. The best candidate is accepted only when it reduces
 `J` by more than `epsilon`. Sweeps repeat up to a declared budget; a full sweep
 with no accepted update marks convergence.
 
-The primary objective is matched Clean-Q-to-hardware KL on the same calibration
-examples. Cross-entropy remains an ablation. Calibration examples come only
-from the training split, all static states are frozen before validation, and
-the hardware graph is deterministic during search.
+The primary objective is matched Clean-Q-to-hardware KL. Cross-entropy remains
+an ablation. Calibration examples come only from the training split and are
+deterministically divided into disjoint search and guard batches. Candidates
+are ranked only on search batches. The guard split does not choose among
+candidates: it supplies one acceptance query for the search-selected candidate,
+which must improve both empirical objectives. All static states are frozen
+before validation, and the hardware graph is deterministic during search.
 
 ## Guarantees And Limits
 
 Every accepted update satisfies
 
 ```text
-J(h^(t+1)) < J(h^t) - epsilon,
+J_search(h^(t+1)) < J_search(h^t) - epsilon,
+J_guard(h^(t+1))  < J_guard(h^t)  - epsilon.
 ```
 
-so the recorded calibration objective is monotone. Because the joint hardware
-configuration set is finite, strict descent cannot revisit a configuration and
-must terminate after finitely many accepted updates. If termination follows a
-complete no-update sweep rather than the sweep cap, the result is an
-`epsilon`-coordinate local optimum: changing any one layer to any supported
-candidate cannot improve the objective by more than `epsilon`.
+Thus both recorded calibration objectives are monotone. Because the joint
+hardware configuration set is finite, strict descent cannot revisit a
+configuration and must terminate after finitely many accepted updates. Without
+a guard split, a complete no-update sweep gives an `epsilon`-coordinate local
+optimum of the search objective. With a guard split, termination means no
+search-selected one-coordinate update passes the independent acceptance gate;
+it is deliberately a stricter condition, not ordinary coordinate optimality.
 
 This is not a global-optimality or held-out-accuracy guarantee. Coordinate
-interactions can trap the search, and calibration KL can overfit. The method is
-promoted only if full four-state validation improves over local-NMSE,
+interactions can trap the search, and sequential acceptance repeatedly queries
+the same guard split, so guard overfitting remains possible. The method is
+promoted only if separate four-state validation improves over local-NMSE,
 single-proposal replay, vanilla graph QAT, and matched-budget RAOQ-G.
 
 ## Audit And Cost
 
-Artifacts record the initial/final objective, all candidates and losses for
-each coordinate visit, accepted updates, number of evaluations, completed
-sweeps, convergence flag, and wall time. One sweep costs
+Artifacts record both initial/final objectives, all search candidate losses,
+guard queries, accepted updates, separate evaluation counts, completed sweeps,
+convergence flag, and wall time. Without a guard split, one sweep costs
 
 ```text
 1 + sum_l (|H_l| - 1)
@@ -66,5 +72,7 @@ sweeps, convergence flag, and wall time. One sweep costs
 
 full-graph objective evaluations. Experiments must therefore report calibration
 cost separately and compare single-proposal replay at both its native cost and
-a matched full-forward budget. CUDA accelerates the graph evaluations but does
-not change the search semantics.
+a matched full-forward budget. A guard split adds one guard query only when the
+search-selected candidate clears the search threshold; it does not evaluate all
+candidates on guard. CUDA accelerates the graph evaluations but does not change
+the search semantics.

@@ -497,6 +497,8 @@ def test_parser_exposes_coordinate_global_replay_controls():
             "coordinate",
             "--range-global-baseline",
             "checkpoint",
+            "--range-global-guard-batches",
+            "2",
             "--range-global-max-sweeps",
             "3",
         ]
@@ -506,6 +508,7 @@ def test_parser_exposes_coordinate_global_replay_controls():
 
     assert args.range_global_search == "coordinate"
     assert args.range_global_baseline == "checkpoint"
+    assert args.range_global_guard_batches == 2
     assert args.range_global_max_sweeps == 3
 
 
@@ -522,6 +525,20 @@ def test_coordinate_global_replay_requires_positive_sweep_budget():
     )
 
     with pytest.raises(ValueError, match="max sweeps"):
+        run_imagenet_qat.validate_range_selection(args)
+
+
+def test_global_replay_rejects_negative_guard_batch_count():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
+            "--range-selection-mode",
+            "global_replay",
+            "--range-global-guard-batches",
+            "-1",
+        ]
+    )
+
+    with pytest.raises(ValueError, match="guard batches"):
         run_imagenet_qat.validate_range_selection(args)
 
 

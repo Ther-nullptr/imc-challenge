@@ -34,6 +34,9 @@ class GlobalReplayResult:
     evaluations: int
     sweeps: int = 1
     converged: bool = False
+    initial_guard_loss: float | None = None
+    final_guard_loss: float | None = None
+    guard_evaluations: int = 0
 
 
 def greedy_global_replay(
@@ -42,6 +45,7 @@ def greedy_global_replay(
     *,
     apply_shift: Callable[[str, int], None],
     evaluate_loss: Callable[[], float],
+    evaluate_guard_loss: Callable[[], float] | None = None,
     min_improvement: float = 0.0,
 ) -> GlobalReplayResult:
     if not baseline_shifts:
@@ -60,15 +64,27 @@ def greedy_global_replay(
         raise ValueError("global replay loss must be finite")
     initial_loss = current_loss
     evaluations = 1
+    current_guard_loss = (
+        float(evaluate_guard_loss()) if evaluate_guard_loss is not None else None
+    )
+    if current_guard_loss is not None and not math.isfinite(current_guard_loss):
+        raise ValueError("global replay guard loss must be finite")
+    initial_guard_loss = current_guard_loss
+    guard_evaluations = int(evaluate_guard_loss is not None)
     history = []
 
     for name, proposal in proposal_shifts.items():
         proposal = int(proposal)
         previous = selected[name]
         loss_before = current_loss
+        guard_loss_before = current_guard_loss
         trial_evaluated = proposal != previous
         accepted = False
+        search_improved = False
+        guard_evaluated = False
+        guard_accepted = evaluate_guard_loss is None
         trial_loss = current_loss
+        trial_guard_loss = current_guard_loss
         if trial_evaluated:
             apply_shift(name, proposal)
             try:
@@ -76,13 +92,26 @@ def greedy_global_replay(
                 evaluations += 1
                 if not math.isfinite(trial_loss):
                     raise ValueError("global replay loss must be finite")
+                search_improved = trial_loss < current_loss - min_improvement
+                if search_improved and evaluate_guard_loss is not None:
+                    trial_guard_loss = float(evaluate_guard_loss())
+                    guard_evaluations += 1
+                    guard_evaluated = True
+                    if not math.isfinite(trial_guard_loss):
+                        raise ValueError("global replay guard loss must be finite")
+                    if current_guard_loss is None:
+                        raise RuntimeError("global replay guard state is unavailable")
+                    guard_accepted = (
+                        trial_guard_loss < current_guard_loss - min_improvement
+                    )
             except Exception:
                 apply_shift(name, previous)
                 raise
-            accepted = trial_loss < current_loss - min_improvement
+            accepted = search_improved and guard_accepted
             if accepted:
                 selected[name] = proposal
                 current_loss = trial_loss
+                current_guard_loss = trial_guard_loss
             else:
                 apply_shift(name, previous)
         history.append(
@@ -93,10 +122,16 @@ def greedy_global_replay(
                 "proposal_shift": proposal,
                 "selected_shift": selected[name],
                 "trial_evaluated": trial_evaluated,
+                "search_improved": search_improved,
+                "guard_evaluated": guard_evaluated,
+                "guard_accepted": guard_accepted,
                 "accepted": accepted,
                 "loss_before": loss_before,
                 "trial_loss": trial_loss,
                 "loss_after": current_loss,
+                "guard_loss_before": guard_loss_before,
+                "guard_trial_loss": trial_guard_loss,
+                "guard_loss_after": current_guard_loss,
             }
         )
 
@@ -106,6 +141,9 @@ def greedy_global_replay(
         initial_loss=initial_loss,
         final_loss=current_loss,
         evaluations=evaluations,
+        initial_guard_loss=initial_guard_loss,
+        final_guard_loss=current_guard_loss,
+        guard_evaluations=guard_evaluations,
     )
 
 
@@ -115,6 +153,7 @@ def coordinate_global_replay(
     *,
     apply_shift: Callable[[str, int], None],
     evaluate_loss: Callable[[], float],
+    evaluate_guard_loss: Callable[[], float] | None = None,
     min_improvement: float = 0.0,
     max_sweeps: int = 1,
 ) -> GlobalReplayResult:
@@ -148,6 +187,13 @@ def coordinate_global_replay(
         raise ValueError("global replay loss must be finite")
     initial_loss = current_loss
     evaluations = 1
+    current_guard_loss = (
+        float(evaluate_guard_loss()) if evaluate_guard_loss is not None else None
+    )
+    if current_guard_loss is not None and not math.isfinite(current_guard_loss):
+        raise ValueError("global replay guard loss must be finite")
+    initial_guard_loss = current_guard_loss
+    guard_evaluations = int(evaluate_guard_loss is not None)
     history: list[dict[str, Any]] = []
     converged = False
     sweeps = 0
@@ -158,6 +204,7 @@ def coordinate_global_replay(
         for name, candidates in candidates_by_layer.items():
             previous = selected[name]
             loss_before = current_loss
+            guard_loss_before = current_guard_loss
             best_shift = previous
             best_loss = current_loss
             candidate_losses: list[tuple[int, float]] = []
@@ -179,13 +226,33 @@ def coordinate_global_replay(
                     best_shift = candidate
                     best_loss = trial_loss
 
-            accepted = (
+            search_improved = (
                 best_shift != previous and best_loss < current_loss - min_improvement
             )
+            guard_evaluated = False
+            guard_accepted = evaluate_guard_loss is None
+            trial_guard_loss = current_guard_loss
+            if search_improved and evaluate_guard_loss is not None:
+                apply_shift(name, best_shift)
+                try:
+                    trial_guard_loss = float(evaluate_guard_loss())
+                    guard_evaluations += 1
+                    guard_evaluated = True
+                    if not math.isfinite(trial_guard_loss):
+                        raise ValueError("global replay guard loss must be finite")
+                    if current_guard_loss is None:
+                        raise RuntimeError("global replay guard state is unavailable")
+                    guard_accepted = (
+                        trial_guard_loss < current_guard_loss - min_improvement
+                    )
+                finally:
+                    apply_shift(name, previous)
+            accepted = search_improved and guard_accepted
             if accepted:
                 apply_shift(name, best_shift)
                 selected[name] = best_shift
                 current_loss = best_loss
+                current_guard_loss = trial_guard_loss
                 accepted_in_sweep += 1
 
             history.append(
@@ -199,10 +266,16 @@ def coordinate_global_replay(
                     "trial_evaluated": len(candidates) > 1,
                     "candidate_count": len(candidates),
                     "candidate_losses": tuple(candidate_losses),
+                    "search_improved": search_improved,
+                    "guard_evaluated": guard_evaluated,
+                    "guard_accepted": guard_accepted,
                     "accepted": accepted,
                     "loss_before": loss_before,
                     "trial_loss": best_loss,
                     "loss_after": current_loss,
+                    "guard_loss_before": guard_loss_before,
+                    "guard_trial_loss": trial_guard_loss,
+                    "guard_loss_after": current_guard_loss,
                 }
             )
 
@@ -218,6 +291,9 @@ def coordinate_global_replay(
         evaluations=evaluations,
         sweeps=sweeps,
         converged=converged,
+        initial_guard_loss=initial_guard_loss,
+        final_guard_loss=current_guard_loss,
+        guard_evaluations=guard_evaluations,
     )
 
 
@@ -469,6 +545,7 @@ def calibrate_model_gain_shifts(
     global_min_improvement: float = 0.0,
     global_search: str = "single_proposal",
     global_baseline: str = "local_nmse",
+    global_guard_batches: int = 0,
     global_max_sweeps: int = 1,
 ) -> list[dict[str, int | float | str | bool]]:
     """Calibrate per-layer power-of-two ADC gain with streaming local replay.
@@ -510,6 +587,8 @@ def calibrate_model_gain_shifts(
             raise ValueError(f"unsupported global replay search: {global_search}")
         if global_baseline not in {"local_nmse", "checkpoint"}:
             raise ValueError(f"unsupported global replay baseline: {global_baseline}")
+        if global_guard_batches < 0:
+            raise ValueError("global replay guard batches must be nonnegative")
         if global_max_sweeps <= 0:
             raise ValueError("global replay max sweeps must be positive")
 
@@ -526,6 +605,12 @@ def calibrate_model_gain_shifts(
     calibration_batches = list(batches)
     if not calibration_batches:
         raise ValueError("range calibration requires at least one batch")
+    if selection_mode == "global_replay" and global_guard_batches >= len(
+        calibration_batches
+    ):
+        raise ValueError(
+            "global replay guard batches must leave at least one search batch"
+        )
 
     wrappers = [module for module in model.modules() if isinstance(module, QATWrapper)]
     if not wrappers:
@@ -691,14 +776,25 @@ def calibrate_model_gain_shifts(
             def apply_global_shift(layer_name: str, gain_shift: int) -> None:
                 wrappers_by_name[layer_name].set_adc_gain_shift(gain_shift)
 
-            def evaluate_global_loss() -> float:
+            search_batches = (
+                calibration_batches[:-global_guard_batches]
+                if global_guard_batches
+                else calibration_batches
+            )
+            guard_batches = (
+                calibration_batches[-global_guard_batches:]
+                if global_guard_batches
+                else []
+            )
+
+            def evaluate_global_batches(active_batches: list[Any]) -> float:
                 for active_wrapper in wrappers:
                     active_wrapper.config = hardware_config
                     active_wrapper.reset_hardware_random_state()
                 losses = []
                 replay_loss_closure = global_loss_closure or loss_closure
                 with torch.no_grad():
-                    for active_batch in calibration_batches:
+                    for active_batch in active_batches:
                         active_loss = replay_loss_closure(model, active_batch)
                         if not torch.is_tensor(active_loss) or active_loss.ndim != 0:
                             raise ValueError(
@@ -707,6 +803,16 @@ def calibrate_model_gain_shifts(
                         losses.append(float(active_loss.item()))
                 return sum(losses) / len(losses)
 
+            def evaluate_global_loss() -> float:
+                return evaluate_global_batches(search_batches)
+
+            def evaluate_global_guard_loss() -> float:
+                return evaluate_global_batches(guard_batches)
+
+            guard_loss_closure = (
+                evaluate_global_guard_loss if global_guard_batches else None
+            )
+
             replay_started = time.perf_counter()
             if global_search == "single_proposal":
                 global_result = greedy_global_replay(
@@ -714,6 +820,7 @@ def calibrate_model_gain_shifts(
                     proposal_shifts,
                     apply_shift=apply_global_shift,
                     evaluate_loss=evaluate_global_loss,
+                    evaluate_guard_loss=guard_loss_closure,
                     min_improvement=global_min_improvement,
                 )
             else:
@@ -722,6 +829,7 @@ def calibrate_model_gain_shifts(
                     {layer_name: candidate_shifts for layer_name in baseline_shifts},
                     apply_shift=apply_global_shift,
                     evaluate_loss=evaluate_global_loss,
+                    evaluate_guard_loss=guard_loss_closure,
                     min_improvement=global_min_improvement,
                     max_sweeps=global_max_sweeps,
                 )
@@ -784,6 +892,7 @@ def calibrate_model_gain_shifts(
                                 history["selected_shift"]
                             ),
                             "global_trial_evaluated": bool(history["trial_evaluated"]),
+                            "global_search_improved": bool(history["search_improved"]),
                             "global_proposal_accepted": bool(history["accepted"]),
                             "global_loss_before": float(history["loss_before"]),
                             "global_trial_loss": float(history["trial_loss"]),
@@ -791,11 +900,14 @@ def calibrate_model_gain_shifts(
                             "global_initial_loss": global_result.initial_loss,
                             "global_final_loss": global_result.final_loss,
                             "global_replay_evaluations": global_result.evaluations,
+                            "global_guard_evaluations": global_result.guard_evaluations,
                             "global_replay_seconds": global_replay_seconds,
                             "global_search": global_search,
                             "global_baseline_source": global_baseline,
                             "global_sweeps": global_result.sweeps,
                             "global_converged": global_result.converged,
+                            "global_search_batches": len(search_batches),
+                            "global_guard_batches": len(guard_batches),
                             "global_any_update_accepted": global_any_acceptance[
                                 wrapper.layer_name
                             ],
@@ -805,6 +917,20 @@ def calibrate_model_gain_shifts(
                             ),
                         }
                     )
+                    if global_result.initial_guard_loss is not None:
+                        row.update(
+                            {
+                                "global_initial_guard_loss": global_result.initial_guard_loss,
+                                "global_final_guard_loss": global_result.final_guard_loss,
+                                "global_guard_loss_before": history[
+                                    "guard_loss_before"
+                                ],
+                                "global_guard_trial_loss": history["guard_trial_loss"],
+                                "global_guard_loss_after": history["guard_loss_after"],
+                                "global_guard_evaluated": history["guard_evaluated"],
+                                "global_guard_accepted": history["guard_accepted"],
+                            }
+                        )
                 rows.append(row)
         completed = True
         return sorted(

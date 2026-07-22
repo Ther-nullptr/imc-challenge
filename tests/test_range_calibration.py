@@ -264,6 +264,25 @@ def test_global_replay_skips_noop_and_respects_minimum_improvement():
     assert result.history[1]["accepted"] is False
 
 
+def test_single_proposal_global_replay_respects_guard_acceptance():
+    state = {}
+
+    result = greedy_global_replay(
+        {"x": 0},
+        {"x": 1},
+        apply_shift=lambda name, shift: state.__setitem__(name, shift),
+        evaluate_loss=lambda: float((state["x"] - 1) ** 2),
+        evaluate_guard_loss=lambda: float(state["x"] ** 2),
+    )
+
+    assert result.selected_shifts == {"x": 0}
+    assert result.initial_guard_loss == 0.0
+    assert result.final_guard_loss == 0.0
+    assert result.guard_evaluations == 2
+    assert result.history[0]["search_improved"] is True
+    assert result.history[0]["guard_accepted"] is False
+
+
 def test_global_replay_restores_state_before_rejecting_nonfinite_loss():
     state = {}
 
@@ -341,6 +360,47 @@ def test_coordinate_global_replay_revisits_interacting_layers():
         (1, "x"),
     ]
     assert all(row["loss_after"] <= row["loss_before"] for row in result.history)
+
+
+def test_coordinate_global_replay_guard_rejects_search_only_improvement():
+    state = {}
+
+    result = coordinate_global_replay(
+        {"x": 0},
+        {"x": (0, 1)},
+        apply_shift=lambda name, shift: state.__setitem__(name, shift),
+        evaluate_loss=lambda: float((state["x"] - 1) ** 2),
+        evaluate_guard_loss=lambda: float(state["x"] ** 2),
+    )
+
+    assert result.selected_shifts == {"x": 0}
+    assert state == result.selected_shifts
+    assert result.initial_loss == 1.0
+    assert result.final_loss == 1.0
+    assert result.initial_guard_loss == 0.0
+    assert result.final_guard_loss == 0.0
+    assert result.guard_evaluations == 2
+    assert result.history[0]["search_improved"] is True
+    assert result.history[0]["guard_accepted"] is False
+    assert result.history[0]["accepted"] is False
+
+
+def test_coordinate_global_replay_guard_accepts_joint_improvement():
+    state = {}
+
+    result = coordinate_global_replay(
+        {"x": 0},
+        {"x": (0, 1)},
+        apply_shift=lambda name, shift: state.__setitem__(name, shift),
+        evaluate_loss=lambda: float((state["x"] - 1) ** 2),
+        evaluate_guard_loss=lambda: float((state["x"] - 1) ** 2),
+    )
+
+    assert result.selected_shifts == {"x": 1}
+    assert result.final_loss == 0.0
+    assert result.final_guard_loss == 0.0
+    assert result.history[0]["guard_accepted"] is True
+    assert result.history[0]["accepted"] is True
 
 
 def test_coordinate_global_replay_validates_sweep_budget_and_candidates():
@@ -615,6 +675,62 @@ def test_model_coordinate_global_replay_records_candidate_complete_audit():
     assert len(history) == 1
     assert len(history[0]["candidate_losses"]) == 3
     assert int(selected["global_selected_gain_shift"]) == int(selected["gain_shift"])
+
+
+def test_model_global_replay_uses_disjoint_search_and_guard_batches():
+    class ToyModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = torch.nn.Linear(3, 2, bias=False)
+
+        def forward(self, x):
+            return self.fc(x)
+
+    hardware = QATConfig(
+        backend="aimc",
+        aimc_datapath="generic_tile",
+        generic_implementation="vectorized",
+        input_bits=8,
+        weight_bits=8,
+        adc_bits=3,
+        adc_mode="fixed",
+        adc_clip=0.5,
+        tile_rows=2,
+        fast_ops=False,
+    )
+    clean = QATConfig(backend="fake", input_bits=8, weight_bits=8, fast_ops=False)
+    model = wrap_qat_model(ToyModel(), hardware)
+    batches = [
+        (torch.randn(4, 3), torch.tensor([0, 1, 0, 1])),
+        (torch.randn(4, 3), torch.tensor([1, 0, 1, 0])),
+    ]
+    global_calls = {id(batch): 0 for batch in batches}
+
+    def task_loss(active_model, batch):
+        return F.cross_entropy(active_model(batch[0]), batch[1])
+
+    def counted_global_loss(active_model, batch):
+        global_calls[id(batch)] += 1
+        return task_loss(active_model, batch)
+
+    rows = calibrate_model_gain_shifts(
+        model,
+        batches,
+        loss_closure=task_loss,
+        global_loss_closure=counted_global_loss,
+        clean_config=clean,
+        hardware_config=hardware,
+        gain_shifts=(-1, 0, 1),
+        selection_mode="global_replay",
+        global_search="coordinate",
+        global_guard_batches=1,
+    )
+
+    selected = next(row for row in rows if row["selected"])
+    assert int(selected["global_guard_batches"]) == 1
+    assert int(selected["global_guard_evaluations"]) >= 1
+    assert all(count > 0 for count in global_calls.values())
+    assert int(selected["global_search_batches"]) == 1
 
 
 def test_model_coordinate_global_replay_can_anchor_checkpoint_configuration():

@@ -256,6 +256,7 @@ def build_argparser() -> argparse.ArgumentParser:
         default="local_nmse",
         help="Initialize replay from local reconstruction or the loaded deployment state.",
     )
+    parser.add_argument("--range-global-guard-batches", type=int, default=0)
     parser.add_argument("--range-global-max-sweeps", type=int, default=1)
     parser.add_argument(
         "--range-global-objective",
@@ -500,6 +501,8 @@ def validate_range_selection(args: argparse.Namespace) -> None:
             )
         if args.range_global_max_sweeps <= 0:
             raise ValueError("global replay max sweeps must be positive")
+        if args.range_global_guard_batches < 0:
+            raise ValueError("global replay guard batches must be nonnegative")
         return
     if args.range_selection_mode != "feasible_projected":
         raise ValueError(
@@ -1377,6 +1380,7 @@ def main() -> None:
             global_min_improvement=args.range_global_min_improvement,
             global_search=args.range_global_search,
             global_baseline=args.range_global_baseline,
+            global_guard_batches=args.range_global_guard_batches,
             global_max_sweeps=args.range_global_max_sweeps,
         )
         runtime_rows.append(
