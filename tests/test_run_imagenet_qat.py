@@ -660,6 +660,94 @@ def test_parser_exposes_matched_logit_weight():
     assert args.matched_logit_weight == 0.75
 
 
+def test_parser_exposes_adaptive_path_dual_controls():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
+            "--adaptive-path-dual",
+            "--path-dual-lr",
+            "0.05",
+            "--path-dual-initial-weight",
+            "0.25",
+            "--path-dual-max-weight",
+            "4.0",
+            "--path-fp-kl-target",
+            "0.01",
+            "--path-clean-kl-target",
+            "0.02",
+            "--path-graph-kl-target",
+            "0.03",
+        ]
+    )
+
+    assert args.adaptive_path_dual is True
+    assert args.path_dual_lr == 0.05
+    assert args.path_dual_initial_weight == 0.25
+    assert args.path_dual_max_weight == 4.0
+    assert args.path_fp_kl_target == 0.01
+    assert args.path_clean_kl_target == 0.02
+    assert args.path_graph_kl_target == 0.03
+
+
+def test_adaptive_path_dual_rejects_fixed_path_penalties():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
+            "--mode",
+            "qat_finetune",
+            "--adaptive-path-dual",
+            "--clean-quant-weight",
+            "0.5",
+        ]
+    )
+
+    with pytest.raises(ValueError, match="fixed path penalties"):
+        run_imagenet_qat.validate_adaptive_path_dual(args)
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        (["--adaptive-path-dual"], "qat_finetune"),
+        (
+            [
+                "--mode",
+                "qat_finetune",
+                "--backend",
+                "fake",
+                "--adaptive-path-dual",
+            ],
+            "backend=aimc",
+        ),
+        (
+            [
+                "--mode",
+                "qat_finetune",
+                "--adaptive-path-dual",
+                "--path-dual-initial-weight",
+                "5",
+                "--path-dual-max-weight",
+                "4",
+            ],
+            "initial weight",
+        ),
+        (
+            [
+                "--mode",
+                "qat_finetune",
+                "--adaptive-path-dual",
+                "--path-graph-kl-target",
+                "-0.1",
+            ],
+            "targets",
+        ),
+    ],
+)
+def test_adaptive_path_dual_validates_protocol(arguments, message):
+    args = run_imagenet_qat.build_argparser().parse_args(arguments)
+
+    with pytest.raises(ValueError, match=message):
+        run_imagenet_qat.validate_adaptive_path_dual(args)
+
+
 def test_parser_exposes_matched_margin_weight():
     parser = run_imagenet_qat.build_argparser()
 
@@ -1019,6 +1107,111 @@ def test_multi_state_qat_loss_adds_matched_margin_flip_surrogate():
     combined.backward()
     assert model.fc.module.weight.grad is not None
     assert model.fc.config == primary
+
+
+def test_multi_state_qat_loss_returns_three_path_lagrangian_terms():
+    class ToyClassifier(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = torch.nn.Linear(4, 3)
+
+        def forward(self, pixel_values):
+            return SimpleNamespace(logits=self.fc(pixel_values))
+
+    primary = run_imagenet_qat.QATConfig(
+        backend="aimc",
+        input_bits=4,
+        weight_bits=4,
+        adc_bits=3,
+        adc_mode="fixed",
+        adc_step=0.25,
+        tile_rows=2,
+        fast_ops=False,
+    )
+    model = ToyClassifier()
+    run_imagenet_qat.wrap_qat_model(model, primary)
+    inputs = {"pixel_values": torch.randn(5, 4)}
+    labels = torch.tensor([0, 1, 2, 0, 1])
+    teacher_logits = torch.randn(5, 3)
+    dual_weights = torch.tensor([0.5, 0.75, 1.25])
+
+    output = run_imagenet_qat.compute_multi_state_qat_loss(
+        model,
+        inputs,
+        labels,
+        primary_config=primary,
+        hardware_configs=(primary,),
+        teacher_logits=teacher_logits,
+        temperature=1.5,
+        path_dual_weights=dual_weights,
+    )
+
+    assert isinstance(output, run_imagenet_qat.PathConstrainedQATOutput)
+    constraints = torch.stack(
+        (
+            output.fp_kl,
+            output.clean_kl,
+            output.graph_kl,
+        )
+    )
+    torch.testing.assert_close(
+        output.loss,
+        output.hardware_task_loss + torch.dot(dual_weights, constraints),
+    )
+    assert torch.isfinite(constraints).all()
+    assert torch.all(constraints >= 0.0)
+    output.loss.backward()
+    assert model.fc.module.weight.grad is not None
+    assert torch.isfinite(model.fc.module.weight.grad).all()
+    assert model.fc.config == primary
+
+
+def test_path_dual_update_projects_nonnegative_bounded_weights():
+    weights = torch.tensor([1.0, 1.0, 0.1])
+    constraints = torch.tensor([0.2, 0.05, 0.0])
+    targets = torch.tensor([0.1, 0.1, 0.2])
+
+    run_imagenet_qat.update_path_dual_weights(
+        weights,
+        constraints,
+        targets,
+        learning_rate=2.0,
+        max_weight=1.1,
+    )
+
+    torch.testing.assert_close(weights, torch.tensor([1.1, 0.9, 0.0]))
+
+
+def test_path_dual_loss_rejects_fixed_path_penalties():
+    class ToyClassifier(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = torch.nn.Linear(2, 2)
+
+        def forward(self, pixel_values):
+            return SimpleNamespace(logits=self.fc(pixel_values))
+
+    primary = run_imagenet_qat.QATConfig(
+        backend="aimc",
+        adc_bits=3,
+        adc_mode="fixed",
+        adc_step=0.25,
+        fast_ops=False,
+    )
+    model = ToyClassifier()
+    run_imagenet_qat.wrap_qat_model(model, primary)
+
+    with pytest.raises(ValueError, match="fixed path penalties"):
+        run_imagenet_qat.compute_multi_state_qat_loss(
+            model,
+            {"pixel_values": torch.randn(3, 2)},
+            torch.tensor([0, 1, 0]),
+            primary_config=primary,
+            hardware_configs=(primary,),
+            teacher_logits=torch.randn(3, 2),
+            clean_quant_weight=0.5,
+            path_dual_weights=torch.ones(3),
+        )
 
 
 def test_multi_state_qat_loss_rejects_negative_matched_logit_weight():
