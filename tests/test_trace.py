@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 
 from imc_challenge.trace import RunTrace, sha256_file
 
@@ -13,6 +12,7 @@ def test_run_trace_writes_config_metrics_and_manifest(tmp_path):
         name="toy",
         root=tmp_path,
         samples=[{"path": str(source), "label": 1}],
+        total_samples=3,
     )
     trace.append_metric({"alpha": 0.2, "top1": 0.5})
     trace.write_csv(
@@ -27,8 +27,12 @@ def test_run_trace_writes_config_metrics_and_manifest(tmp_path):
         (trace.run_dir / "dataset_manifest.json").read_text(encoding="utf-8")
     )
     assert manifest["name"] == "toy"
+    assert manifest["num_samples"] == 3
+    assert manifest["manifested_samples"] == 1
     assert manifest["samples"][0]["sha256"] == sha256_file(source)
-    assert (trace.run_dir / "env.json").exists()
+    env = json.loads((trace.run_dir / "env.json").read_text(encoding="utf-8"))
+    assert env["git_commit"]
+    assert isinstance(env["git_dirty"], bool)
     artifacts = json.loads(
         (trace.run_dir / "artifact_manifest.json").read_text(encoding="utf-8")
     )

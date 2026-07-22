@@ -1,8 +1,9 @@
 #!/usr/bin/env python
+# ruff: noqa: E402
 from __future__ import annotations
 
 import argparse
-from dataclasses import replace
+from dataclasses import asdict, replace
 from itertools import islice
 import sys
 from pathlib import Path
@@ -25,8 +26,11 @@ from imc_challenge.qat import (
     QATWrapper,
     adc_observer_summaries,
     enable_adc_observers,
+    finish_input_range_calibration,
+    input_range_summaries,
     reset_hardware_random_states,
     set_qat_config,
+    start_input_range_calibration,
     wrap_qat_model,
 )
 from imc_challenge.range_calibration import calibrate_model_gain_shifts
@@ -39,6 +43,7 @@ def build_argparser() -> argparse.ArgumentParser:
         description="ImageNet PTQ/QAT with CIM simulation backends."
     )
     parser.add_argument("--model-path", default="~/models/deit-tiny-patch16-224")
+    parser.add_argument("--method-id", default="unspecified")
     parser.add_argument("--train-root", default="/data/ImageNet/train")
     parser.add_argument("--train-label-file", default="/data/ImageNet/train.txt")
     parser.add_argument("--val-root", default="/data/ImageNet/ILSVRC2012_img_val")
@@ -49,7 +54,9 @@ def build_argparser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--mode", choices=["ptq_eval", "qat_finetune"], default="ptq_eval"
     )
-    parser.add_argument("--backend", choices=["fake", "aimc", "dimc"], default="aimc")
+    parser.add_argument(
+        "--backend", choices=["float", "fake", "aimc", "dimc"], default="aimc"
+    )
     parser.add_argument(
         "--aimc-datapath",
         choices=["generic_tile", "jia_bpbs"],
@@ -61,15 +68,33 @@ def build_argparser() -> argparse.ArgumentParser:
         choices=["reference", "vectorized", "auto"],
         default="auto",
     )
+    parser.add_argument("--generic-max-partial-elements", type=int, default=33_554_432)
     parser.add_argument("--input-bits", type=int, default=8)
     parser.add_argument("--weight-bits", type=int, default=8)
+    parser.add_argument(
+        "--linear-input-granularity",
+        choices=["tensor", "row", "static"],
+        default="tensor",
+    )
+    parser.add_argument("--input-range-calibration-batches", type=int, default=4)
+    parser.add_argument("--input-range-std-alpha", type=float, default=18.0)
+    parser.add_argument("--input-range-calibration-quantile", type=float, default=1.0)
     parser.add_argument("--adc-bits", type=int, default=None)
     parser.add_argument("--adc-mode", choices=["dynamic", "fixed"], default="dynamic")
     parser.add_argument("--adc-clip", type=float, default=None)
     parser.add_argument("--adc-step", type=float, default=None)
+    parser.add_argument(
+        "--adc-range-model", choices=["absolute", "mapped"], default="absolute"
+    )
     parser.add_argument("--alpha", type=float, default=0.0)
     parser.add_argument("--noise-std", type=float, default=0.0)
     parser.add_argument("--ir-drop", type=float, default=0.0)
+    parser.add_argument("--weight-programming-noise-std", type=float, default=0.0)
+    parser.add_argument(
+        "--weight-programming-noise-granularity",
+        choices=["channel", "row_tile"],
+        default="channel",
+    )
     parser.add_argument("--compensate", action="store_true")
     parser.add_argument("--bit-flip-prob", type=float, default=0.0)
     parser.add_argument("--stuck-at-prob", type=float, default=0.0)
@@ -158,6 +183,7 @@ def build_argparser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--range-calibration-batches", type=int, default=4)
     parser.add_argument("--range-saturation-weight", type=float, default=1.0)
+    parser.add_argument("--range-reconstruction-weight", type=float, default=0.0)
     parser.add_argument("--range-cost-weight", type=float, default=0.0)
     parser.add_argument("--range-observer-max-samples", type=int, default=4096)
     parser.add_argument("--device", default="auto")
@@ -209,22 +235,29 @@ def compute_qat_loss(
 
 
 def make_qat_config(args, alpha: float) -> QATConfig:
-    return QATConfig(
+    config = QATConfig(
         input_bits=args.input_bits,
         weight_bits=args.weight_bits,
+        linear_input_granularity=args.linear_input_granularity,
         adc_bits=args.adc_bits,
         adc_mode=args.adc_mode,
         adc_clip=args.adc_clip,
         adc_step=args.adc_step,
+        adc_range_model=args.adc_range_model,
         backend=args.backend,
         aimc_datapath=args.aimc_datapath,
         generic_implementation=args.generic_implementation,
+        generic_max_partial_elements=args.generic_max_partial_elements,
         tile_rows=args.tile_rows,
         alpha=alpha,
         cubic_granularity=args.cubic_granularity,
         channel_axis=args.channel_axis,
         noise_std=args.noise_std,
         ir_drop=args.ir_drop,
+        weight_programming_noise_std=args.weight_programming_noise_std,
+        weight_programming_noise_granularity=(
+            args.weight_programming_noise_granularity
+        ),
         bit_flip_prob=args.bit_flip_prob,
         stuck_at_prob=args.stuck_at_prob,
         bpbs_implementation=args.bpbs_implementation,
@@ -239,6 +272,27 @@ def make_qat_config(args, alpha: float) -> QATConfig:
         fast_ops=not args.no_fast_ops,
         compensate=args.compensate,
     )
+    if config.generic_max_partial_elements <= 0:
+        raise ValueError("generic-max-partial-elements must be positive")
+    if config.weight_programming_noise_std < 0.0:
+        raise ValueError("weight-programming-noise-std must be nonnegative")
+    if config.aimc_datapath == "generic_tile" and config.adc_range_model == "mapped":
+        if config.linear_input_granularity != "static":
+            raise ValueError("mapped ADC ranges require a static input range")
+        if (
+            config.adc_mode != "fixed"
+            or config.adc_step is not None
+            or config.adc_clip is None
+        ):
+            raise ValueError(
+                "mapped ADC ranges require fixed mode, adc_clip, and no adc_step"
+            )
+    if config.aimc_datapath == "jia_bpbs":
+        if config.adc_range_model != "absolute":
+            raise ValueError("Jia BPBS does not use generic mapped ADC ranges")
+        if config.weight_programming_noise_std:
+            raise ValueError("Jia BPBS does not use NVM weight programming noise")
+    return config
 
 
 def parse_patterns(value: str) -> tuple[str, ...]:
@@ -272,6 +326,26 @@ def clean_qat_config(hardware: QATConfig) -> QATConfig:
         alpha=0.0,
         noise_std=0.0,
         ir_drop=0.0,
+        weight_programming_noise_std=0.0,
+        bit_flip_prob=0.0,
+        stuck_at_prob=0.0,
+        adc_gain_mismatch_std=0.0,
+        adc_offset_mismatch_std_lsb=0.0,
+        adc_inl_std_lsb=0.0,
+        adc_read_noise_std_lsb=0.0,
+        compensate=False,
+    )
+
+
+def full_precision_qat_config(hardware: QATConfig) -> QATConfig:
+    return replace(
+        hardware,
+        backend="float",
+        adc_bits=None,
+        alpha=0.0,
+        noise_std=0.0,
+        ir_drop=0.0,
+        weight_programming_noise_std=0.0,
         bit_flip_prob=0.0,
         stuck_at_prob=0.0,
         adc_gain_mismatch_std=0.0,
@@ -288,6 +362,7 @@ def range_calibration_hardware_config(hardware: QATConfig) -> QATConfig:
     return replace(
         hardware,
         noise_std=0.0,
+        weight_programming_noise_std=0.0,
         bit_flip_prob=0.0,
         stuck_at_prob=0.0,
         adc_gain_mismatch_std=0.0,
@@ -481,9 +556,10 @@ def main() -> None:
         for param in teacher.parameters():
             param.requires_grad = False
     protected_patterns = parse_patterns(args.protect_layer_patterns)
+    primary_qat_config = make_qat_config(args, args.alpha)
     wrap_qat_model(
         model,
-        make_qat_config(args, args.alpha),
+        primary_qat_config,
         exclude_name_patterns=protected_patterns,
     )
     profile_raw_batch = next(iter(val_loader))[:1]
@@ -492,24 +568,46 @@ def main() -> None:
         key: value.to(device, non_blocking=True)
         for key, value in profile_inputs.items()
     }
+    if primary_qat_config.linear_input_granularity == "static":
+        set_qat_config(
+            model,
+            clean_qat_config(
+                replace(
+                    primary_qat_config,
+                    linear_input_granularity="tensor",
+                    adc_range_model="absolute",
+                )
+            ),
+        )
     coverage_details = coverage_profile(
         model,
         example_kwargs=profile_inputs,
         wrapper_types=(QATWrapper,),
         target_types=DEFAULT_QAT_TARGET_TYPES,
     )
+    set_qat_config(model, primary_qat_config)
     reset_hardware_random_states(model)
     coverage = {
         key: value for key, value in coverage_details.items() if key != "layers"
     }
     adc_semantics = (
-        "bpbs_unsigned_count" if args.aimc_datapath == "jia_bpbs" else args.adc_mode
+        "bpbs_unsigned_count"
+        if args.aimc_datapath == "jia_bpbs"
+        else (
+            "generic_mapped_partial_sum"
+            if primary_qat_config.adc_range_model == "mapped"
+            else "generic_signed_partial_sum"
+        )
     )
     trace = RunTrace.create(
         args.results_dir,
         f"imagenet-qat-{args.mode}-{args.backend}",
         vars(args)
-        | {"adc_semantics": adc_semantics, "data_protocol": data_protocol}
+        | {
+            "adc_semantics": adc_semantics,
+            "data_protocol": data_protocol,
+            "effective_hardware_config": asdict(primary_qat_config),
+        }
         | coverage,
     )
     trace.write_csv("coverage_layers.csv", coverage_details["layers"])
@@ -518,12 +616,71 @@ def main() -> None:
         "imagenet-val",
         args.val_root,
         sample_records(val_dataset, max_samples=args.manifest_limit),
+        total_samples=len(val_dataset),
     )
+
+    if primary_qat_config.linear_input_granularity == "static":
+        if args.input_range_calibration_batches <= 0:
+            raise ValueError("input-range-calibration-batches must be positive")
+        if args.input_range_std_alpha <= 0.0:
+            raise ValueError("input-range-std-alpha must be positive")
+        if not 0.0 < args.input_range_calibration_quantile <= 1.0:
+            raise ValueError("input-range-calibration-quantile must be in (0, 1]")
+        input_range_dataset = select_subset(
+            ImageNetTxtDataset(args.train_root, args.train_label_file),
+            args.train_limit,
+            args.seed,
+        )
+        input_range_loader = DataLoader(
+            input_range_dataset,
+            batch_size=args.batch_size,
+            shuffle=False,
+            num_workers=args.num_workers,
+            collate_fn=lambda batch: batch,
+            pin_memory=device.type == "cuda",
+        )
+        trace.write_json(
+            "input_range_calibration_dataset_manifest.json",
+            {
+                "name": "imagenet-train-input-range-calibration",
+                "root": args.train_root,
+                "num_samples": len(input_range_dataset),
+                "max_batches": args.input_range_calibration_batches,
+                "samples": sample_records(
+                    input_range_dataset, max_samples=args.manifest_limit
+                ),
+            },
+        )
+        start_input_range_calibration(
+            model,
+            args.input_range_std_alpha,
+            args.input_range_calibration_quantile,
+        )
+        set_qat_config(model, clean_qat_config(primary_qat_config))
+        model.eval()
+        with torch.no_grad():
+            for raw_batch in islice(
+                input_range_loader, args.input_range_calibration_batches
+            ):
+                inputs, _, _ = collate(raw_batch)
+                inputs = {
+                    key: value.to(device, non_blocking=True)
+                    for key, value in inputs.items()
+                }
+                model(**inputs)
+        finish_input_range_calibration(model)
+        trace.write_csv("input_range_calibration.csv", input_range_summaries(model))
+        set_qat_config(model, primary_qat_config)
+        reset_hardware_random_states(model)
 
     if args.calibrate_adc_gain_shifts:
         if args.range_calibration_batches <= 0:
             raise ValueError("range-calibration-batches must be positive")
-        if args.range_saturation_weight < 0.0 or args.range_cost_weight < 0.0:
+        if (
+            args.range_saturation_weight < 0.0
+            or args.range_reconstruction_weight < 0.0
+            or args.range_cost_weight < 0.0
+        ):
             raise ValueError("range calibration penalty weights must be nonnegative")
         calibration_dataset = select_subset(
             ImageNetTxtDataset(args.train_root, args.train_label_file),
@@ -550,7 +707,6 @@ def main() -> None:
                 ),
             },
         )
-        primary_qat_config = make_qat_config(args, args.alpha)
 
         def calibration_loss(active_model, raw_batch):
             inputs, labels, _ = collate(raw_batch)
@@ -569,6 +725,7 @@ def main() -> None:
             hardware_config=range_calibration_hardware_config(primary_qat_config),
             gain_shifts=parse_int_list(args.adc_gain_shift_candidates),
             saturation_weight=args.range_saturation_weight,
+            reconstruction_weight=args.range_reconstruction_weight,
             cost_weight=args.range_cost_weight,
             observer_max_samples=args.range_observer_max_samples,
         )

@@ -1,0 +1,142 @@
+# ruff: noqa: E402
+import csv
+import json
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import summarize_formal_vision_qat
+
+
+def _write_run(
+    root: Path,
+    name: str,
+    *,
+    software_seed: int,
+    datapath: str,
+    model_path: str = "/models/resnet-50",
+    complete: bool = True,
+) -> None:
+    run_dir = root / name
+    run_dir.mkdir()
+    config = {
+        "model_path": model_path,
+        "method_id": "G-QAT",
+        "seed": software_seed,
+        "data_protocol": "formal_full",
+        "formal_full_data": True,
+        "evaluation_only": True,
+        "evaluation_revision": "vision_direct_hardware_multiseed_v1",
+        "source_training_run": f"/runs/source-{name}",
+        "source_git_commit": "source123",
+        "source_git_dirty": False,
+        "effective_hardware_config": {
+            "aimc_datapath": datapath,
+            "input_bits": 8,
+            "weight_bits": 8,
+            "adc_bits": 6,
+            "tile_rows": 128,
+        },
+    }
+    (run_dir / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    (run_dir / "env.json").write_text(
+        json.dumps({"git_commit": "eval123", "git_dirty": False}), encoding="utf-8"
+    )
+    metrics = {
+        "num_samples": 50_000,
+        "hardware_seed_count": 5,
+        "hardware_top1_mean": 75.0,
+        "hardware_top1_std": 0.2,
+        "hardware_top1_worst": 74.7,
+        "hardware_top5_mean": 92.0,
+        "hardware_loss_mean": 1.1,
+        "base_full_precision_top1": 75.2,
+        "adapted_full_precision_top1": 75.1,
+        "adapted_clean_quant_top1": 75.0,
+        "wrapped_module_ratio": 1.0,
+        "wrapped_parameter_ratio": 1.0,
+        "wrapped_mac_ratio": 1.0,
+    }
+    with (run_dir / "metrics.csv").open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=metrics)
+        writer.writeheader()
+        writer.writerow(metrics)
+    hardware_rows = [
+        {
+            "hardware_seed": seed,
+            "num_samples": 50_000,
+            "loss": 1.1,
+            "top1": 75.0 - 0.05 * index,
+            "top5": 92.0,
+        }
+        for index, seed in enumerate((11, 17, 23, 29, 31))
+    ]
+    with (run_dir / "hardware_seed_metrics.csv").open(
+        "w", newline="", encoding="utf-8"
+    ) as handle:
+        writer = csv.DictWriter(handle, fieldnames=hardware_rows[0])
+        writer.writeheader()
+        writer.writerows(hardware_rows)
+    if complete:
+        (run_dir / "artifact_manifest.json").write_text("{}", encoding="utf-8")
+
+
+def test_collect_and_aggregate_never_pool_execution_graphs(tmp_path):
+    _write_run(tmp_path, "generic-s0", software_seed=0, datapath="generic_tile")
+    _write_run(tmp_path, "generic-s1", software_seed=1, datapath="generic_tile")
+    _write_run(tmp_path, "bpbs-s0", software_seed=0, datapath="jia_bpbs")
+    _write_run(
+        tmp_path,
+        "active",
+        software_seed=2,
+        datapath="generic_tile",
+        complete=False,
+    )
+
+    rows = summarize_formal_vision_qat.collect_runs(tmp_path)
+    aggregates = summarize_formal_vision_qat.aggregate_runs(rows)
+
+    assert len(rows) == 3
+    assert len(aggregates) == 2
+    generic = next(row for row in aggregates if row["aimc_datapath"] == "generic_tile")
+    assert generic["software_seed_count"] == 2
+    assert generic["hardware_evaluation_count"] == 10
+    assert generic["near_baseline_candidate"] is True
+    assert generic["formal_claim_ready"] is False
+
+
+def test_collect_rejects_incomplete_validation_and_stale_evaluation(tmp_path):
+    _write_run(tmp_path, "run", software_seed=0, datapath="generic_tile")
+    metrics_path = tmp_path / "run/metrics.csv"
+    with metrics_path.open(newline="", encoding="utf-8") as handle:
+        metrics = next(csv.DictReader(handle))
+    metrics["num_samples"] = "2048"
+    with metrics_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=metrics)
+        writer.writeheader()
+        writer.writerow(metrics)
+    config_path = tmp_path / "run/config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["evaluation_revision"] = "stale"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    row = summarize_formal_vision_qat.collect_runs(tmp_path)[0]
+
+    assert row["full_validation"] is False
+    assert row["direct_hardware_evaluation"] is False
+    assert row["near_baseline_candidate"] is False
+
+
+def test_collect_rejects_dirty_reevaluation_provenance(tmp_path):
+    _write_run(tmp_path, "run", software_seed=0, datapath="generic_tile")
+    env_path = tmp_path / "run/env.json"
+    env = json.loads(env_path.read_text(encoding="utf-8"))
+    env["git_dirty"] = True
+    env_path.write_text(json.dumps(env), encoding="utf-8")
+
+    row = summarize_formal_vision_qat.collect_runs(tmp_path)[0]
+
+    assert row["clean_git_provenance"] is False
+    assert row["near_baseline_candidate"] is False

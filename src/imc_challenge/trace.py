@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import platform
+import subprocess
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -65,6 +66,7 @@ class RunTrace:
         name: str,
         root: str | Path,
         samples: list[dict[str, Any]],
+        total_samples: int | None = None,
     ) -> None:
         manifest_samples: list[dict[str, Any]] = []
         for sample in samples:
@@ -79,7 +81,8 @@ class RunTrace:
             {
                 "name": name,
                 "root": str(root),
-                "num_samples": len(samples),
+                "num_samples": len(samples) if total_samples is None else total_samples,
+                "manifested_samples": len(samples),
                 "samples": manifest_samples,
             },
         )
@@ -119,6 +122,29 @@ class RunTrace:
             "cwd": os.getcwd(),
             "argv": sys.argv,
         }
+        try:
+            commit = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=env["cwd"],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            ).stdout.strip()
+            status = subprocess.run(
+                ["git", "status", "--porcelain"],
+                cwd=env["cwd"],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            ).stdout
+            env["git_commit"] = commit
+            env["git_dirty"] = bool(status.strip())
+        except Exception as exc:  # pragma: no cover - environment best effort
+            env["git_commit"] = None
+            env["git_dirty"] = None
+            env["git_error"] = repr(exc)
         try:
             import torch
 

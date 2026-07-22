@@ -1,3 +1,4 @@
+# ruff: noqa: E402
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -72,6 +73,15 @@ def test_make_qat_config_exposes_cubic_granularity():
     assert cfg.channel_axis == -1
 
 
+def test_make_qat_config_supports_unquantized_float_baseline():
+    parser = run_imagenet_qat.build_argparser()
+    args = parser.parse_args(["--backend", "float"])
+
+    cfg = run_imagenet_qat.make_qat_config(args, alpha=0.0)
+
+    assert cfg.backend == "float"
+
+
 def test_make_qat_config_exposes_jia_bpbs_datapath():
     parser = run_imagenet_qat.build_argparser()
     args = parser.parse_args(
@@ -102,6 +112,41 @@ def test_make_qat_config_exposes_jia_bpbs_datapath():
     assert cfg.adc_gain_mismatch_std == 0.01
     assert cfg.adc_offset_mismatch_std_lsb == 0.2
     assert cfg.adc_inl_std_lsb == 0.5
+
+
+def test_make_qat_config_exposes_mapped_range_contract():
+    parser = run_imagenet_qat.build_argparser()
+    args = parser.parse_args(
+        [
+            "--linear-input-granularity",
+            "static",
+            "--adc-range-model",
+            "mapped",
+            "--adc-mode",
+            "fixed",
+            "--adc-clip",
+            "4.0",
+            "--generic-max-partial-elements",
+            "12345",
+        ]
+    )
+
+    cfg = run_imagenet_qat.make_qat_config(args, alpha=0.0)
+
+    assert cfg.linear_input_granularity == "static"
+    assert cfg.adc_range_model == "mapped"
+    assert cfg.adc_clip == 4.0
+    assert cfg.generic_max_partial_elements == 12345
+
+
+def test_make_qat_config_rejects_mapped_range_without_static_input():
+    parser = run_imagenet_qat.build_argparser()
+    args = parser.parse_args(
+        ["--adc-range-model", "mapped", "--adc-mode", "fixed", "--adc-clip", "4.0"]
+    )
+
+    with pytest.raises(ValueError, match="static input range"):
+        run_imagenet_qat.make_qat_config(args, alpha=0.0)
 
 
 def test_weight_kurtosis_loss_is_finite_for_wrapped_model():
@@ -165,6 +210,24 @@ def test_clean_qat_config_keeps_operand_quantization_but_removes_hardware_error(
     assert clean.bit_flip_prob == 0.0
 
 
+def test_full_precision_qat_config_disables_operand_and_hardware_quantization():
+    hardware = run_imagenet_qat.QATConfig(
+        input_bits=6,
+        weight_bits=7,
+        backend="aimc",
+        adc_bits=6,
+        adc_inl_std_lsb=0.5,
+        adc_read_noise_std_lsb=0.68,
+    )
+
+    full_precision = run_imagenet_qat.full_precision_qat_config(hardware)
+
+    assert full_precision.backend == "float"
+    assert full_precision.adc_bits is None
+    assert full_precision.adc_inl_std_lsb == 0.0
+    assert full_precision.adc_read_noise_std_lsb == 0.0
+
+
 def test_range_calibration_config_keeps_adc_and_deterministic_response_only():
     primary = run_imagenet_qat.QATConfig(
         backend="aimc",
@@ -196,6 +259,14 @@ def test_range_calibration_config_keeps_adc_and_deterministic_response_only():
     assert calibration.adc_offset_mismatch_std_lsb == 0.0
     assert calibration.adc_inl_std_lsb == 0.0
     assert calibration.adc_read_noise_std_lsb == 0.0
+
+
+def test_parser_exposes_range_reconstruction_weight():
+    parser = run_imagenet_qat.build_argparser()
+
+    args = parser.parse_args(["--range-reconstruction-weight", "0.25"])
+
+    assert args.range_reconstruction_weight == 0.25
 
 
 def test_multi_state_qat_loss_has_finite_gradients_and_restores_primary_config():
