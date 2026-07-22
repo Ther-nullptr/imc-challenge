@@ -122,6 +122,34 @@ def test_load_source_run_rejects_dirty_training_provenance(tmp_path):
         reevaluate_imagenet_qat_checkpoint.load_source_run(source_dir)
 
 
+def test_load_source_run_allows_dirty_provenance_only_for_explicit_pilot(tmp_path):
+    source_dir = tmp_path / "source"
+    _write_source_run(source_dir)
+    config_path = source_dir / "config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config.update(
+        {
+            "data_protocol": "pilot_or_diagnostic",
+            "formal_full_data": False,
+            "train_limit": 2048,
+            "val_limit": 2048,
+        }
+    )
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    env_path = source_dir / "env.json"
+    env = json.loads(env_path.read_text(encoding="utf-8"))
+    env["git_dirty"] = True
+    env_path.write_text(json.dumps(env), encoding="utf-8")
+
+    source = reevaluate_imagenet_qat_checkpoint.load_source_run(
+        source_dir,
+        require_formal=False,
+        allow_dirty_pilot=True,
+    )
+
+    assert source.git_dirty is True
+
+
 def test_reconstruct_qat_config_preserves_generic_execution_graph(tmp_path):
     source_dir = tmp_path / "source"
     _write_source_run(source_dir)

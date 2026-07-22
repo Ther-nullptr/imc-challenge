@@ -73,6 +73,11 @@ def build_argparser() -> argparse.ArgumentParser:
         action="store_true",
         help="Explicitly reevaluate the source subset; such output cannot pass formal aggregation.",
     )
+    parser.add_argument(
+        "--allow-dirty-source",
+        action="store_true",
+        help="Allow dirty source provenance only for an explicitly enabled pilot diagnostic.",
+    )
     return parser
 
 
@@ -88,7 +93,14 @@ def _read_last_metric(path: Path) -> dict[str, str]:
     return rows[-1]
 
 
-def load_source_run(path: str | Path, *, require_formal: bool = True) -> SourceRun:
+def load_source_run(
+    path: str | Path,
+    *,
+    require_formal: bool = True,
+    allow_dirty_pilot: bool = False,
+) -> SourceRun:
+    if require_formal and allow_dirty_pilot:
+        raise ValueError("dirty source provenance is forbidden for formal reevaluation")
     run_dir = Path(path).expanduser().resolve()
     if not run_dir.is_dir():
         raise FileNotFoundError(f"source run directory not found: {run_dir}")
@@ -101,7 +113,8 @@ def load_source_run(path: str | Path, *, require_formal: bool = True) -> SourceR
 
     config = _read_json(run_dir / "config.json")
     source_env = _read_json(run_dir / "env.json")
-    if not source_env.get("git_commit") or source_env.get("git_dirty") is not False:
+    source_git_dirty = source_env.get("git_dirty") is not False
+    if not source_env.get("git_commit") or (source_git_dirty and not allow_dirty_pilot):
         raise ValueError("formal checkpoint must come from a clean Git commit")
     if require_formal:
         if config.get("data_protocol") != "formal_full" or not config.get(
@@ -124,7 +137,7 @@ def load_source_run(path: str | Path, *, require_formal: bool = True) -> SourceR
         metrics=_read_last_metric(run_dir / "metrics.csv"),
         checkpoint_path=run_dir / "model_state.pt",
         git_commit=str(source_env["git_commit"]),
-        git_dirty=False,
+        git_dirty=source_git_dirty,
     )
 
 
@@ -211,7 +224,13 @@ def control_gap_decomposition(
 
 def main() -> None:
     args = build_argparser().parse_args()
-    source = load_source_run(args.source_run, require_formal=not args.allow_pilot)
+    if args.allow_dirty_source and not args.allow_pilot:
+        raise ValueError("--allow-dirty-source requires --allow-pilot")
+    source = load_source_run(
+        args.source_run,
+        require_formal=not args.allow_pilot,
+        allow_dirty_pilot=args.allow_dirty_source,
+    )
     primary_config = reconstruct_qat_config(source.config)
     hardware_seeds = run_imagenet_qat.parse_int_list(args.hardware_seeds)
     if not hardware_seeds:
