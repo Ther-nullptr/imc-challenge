@@ -326,3 +326,34 @@ def test_formal_full_data_rejects_subset_limits():
 
     with pytest.raises(ValueError, match="formal-full-data"):
         run_imagenet_qat.validate_data_protocol(args)
+
+
+def test_build_runtime_row_reports_throughput_and_memory_in_mib():
+    row = run_imagenet_qat.build_runtime_row(
+        phase="train",
+        epoch=2,
+        num_items=128,
+        elapsed_seconds=4.0,
+        peak_allocated_bytes=3 * 1024**2,
+        peak_reserved_bytes=5 * 1024**2,
+    )
+
+    assert row == {
+        "phase": "train",
+        "epoch": 2,
+        "num_items": 128,
+        "elapsed_seconds": 4.0,
+        "items_per_second": 32.0,
+        "peak_allocated_mib": 3.0,
+        "peak_reserved_mib": 5.0,
+    }
+
+
+def test_build_runtime_row_rejects_nonpositive_elapsed_time():
+    with pytest.raises(ValueError, match="elapsed_seconds"):
+        run_imagenet_qat.build_runtime_row(
+            phase="validation",
+            epoch=-1,
+            num_items=8,
+            elapsed_seconds=0.0,
+        )

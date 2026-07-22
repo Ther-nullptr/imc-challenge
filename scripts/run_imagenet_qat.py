@@ -7,6 +7,7 @@ from dataclasses import asdict, replace
 from itertools import islice
 import sys
 from pathlib import Path
+import time
 
 import torch
 import torch.nn.functional as F
@@ -319,6 +320,65 @@ def parse_float_list(value: str) -> tuple[float, ...]:
     return values
 
 
+def build_runtime_row(
+    *,
+    phase: str,
+    epoch: int,
+    num_items: int,
+    elapsed_seconds: float,
+    peak_allocated_bytes: int = 0,
+    peak_reserved_bytes: int = 0,
+) -> dict[str, str | int | float]:
+    if elapsed_seconds <= 0.0:
+        raise ValueError("elapsed_seconds must be positive")
+    if num_items < 0:
+        raise ValueError("num_items must be nonnegative")
+    mib = float(1024**2)
+    return {
+        "phase": phase,
+        "epoch": epoch,
+        "num_items": num_items,
+        "elapsed_seconds": elapsed_seconds,
+        "items_per_second": num_items / elapsed_seconds,
+        "peak_allocated_mib": peak_allocated_bytes / mib,
+        "peak_reserved_mib": peak_reserved_bytes / mib,
+    }
+
+
+def start_runtime_phase(device: torch.device) -> float:
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+        torch.cuda.reset_peak_memory_stats(device)
+    return time.perf_counter()
+
+
+def finish_runtime_phase(
+    *,
+    phase: str,
+    epoch: int,
+    num_items: int,
+    started_at: float,
+    device: torch.device,
+) -> dict[str, str | int | float]:
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+    elapsed_seconds = time.perf_counter() - started_at
+    peak_allocated = (
+        torch.cuda.max_memory_allocated(device) if device.type == "cuda" else 0
+    )
+    peak_reserved = (
+        torch.cuda.max_memory_reserved(device) if device.type == "cuda" else 0
+    )
+    return build_runtime_row(
+        phase=phase,
+        epoch=epoch,
+        num_items=num_items,
+        elapsed_seconds=elapsed_seconds,
+        peak_allocated_bytes=peak_allocated,
+        peak_reserved_bytes=peak_reserved,
+    )
+
+
 def clean_qat_config(hardware: QATConfig) -> QATConfig:
     return replace(
         hardware,
@@ -619,6 +679,7 @@ def main() -> None:
         sample_records(val_dataset, max_samples=args.manifest_limit),
         total_samples=len(val_dataset),
     )
+    runtime_rows: list[dict[str, str | int | float]] = []
 
     if primary_qat_config.linear_input_granularity == "static":
         if args.input_range_calibration_batches <= 0:
@@ -659,10 +720,13 @@ def main() -> None:
         )
         set_qat_config(model, clean_qat_config(primary_qat_config))
         model.eval()
+        input_range_items = 0
+        input_range_started = start_runtime_phase(device)
         with torch.no_grad():
             for raw_batch in islice(
                 input_range_loader, args.input_range_calibration_batches
             ):
+                input_range_items += len(raw_batch)
                 inputs, _, _ = collate(raw_batch)
                 inputs = {
                     key: value.to(device, non_blocking=True)
@@ -670,6 +734,15 @@ def main() -> None:
                 }
                 model(**inputs)
         finish_input_range_calibration(model)
+        runtime_rows.append(
+            finish_runtime_phase(
+                phase="input_range_calibration",
+                epoch=-1,
+                num_items=input_range_items,
+                started_at=input_range_started,
+                device=device,
+            )
+        )
         trace.write_csv("input_range_calibration.csv", input_range_summaries(model))
         set_qat_config(model, primary_qat_config)
         reset_hardware_random_states(model)
@@ -718,9 +791,18 @@ def main() -> None:
             labels = labels.to(device, non_blocking=True)
             return F.cross_entropy(active_model(**inputs).logits, labels)
 
+        range_items = 0
+
+        def counted_calibration_batches():
+            nonlocal range_items
+            for raw_batch in islice(calibration_loader, args.range_calibration_batches):
+                range_items += len(raw_batch)
+                yield raw_batch
+
+        range_started = start_runtime_phase(device)
         calibration_rows = calibrate_model_gain_shifts(
             model,
-            islice(calibration_loader, args.range_calibration_batches),
+            counted_calibration_batches(),
             loss_closure=calibration_loss,
             clean_config=clean_qat_config(primary_qat_config),
             hardware_config=range_calibration_hardware_config(primary_qat_config),
@@ -729,6 +811,15 @@ def main() -> None:
             reconstruction_weight=args.range_reconstruction_weight,
             cost_weight=args.range_cost_weight,
             observer_max_samples=args.range_observer_max_samples,
+        )
+        runtime_rows.append(
+            finish_runtime_phase(
+                phase="range_calibration",
+                epoch=-1,
+                num_items=range_items,
+                started_at=range_started,
+                device=device,
+            )
         )
         trace.write_csv("range_calibration.csv", calibration_rows)
         trace.write_json(
@@ -792,6 +883,7 @@ def main() -> None:
             model.train()
             total_loss = 0.0
             total = 0
+            train_started = start_runtime_phase(device)
             for step, raw_batch in enumerate(train_loader):
                 inputs, labels, _ = collate(raw_batch)
                 inputs = {
@@ -887,10 +979,29 @@ def main() -> None:
                 optimizer.step()
                 total_loss += float(loss.item()) * labels.numel()
                 total += labels.numel()
+            runtime_rows.append(
+                finish_runtime_phase(
+                    phase="train",
+                    epoch=epoch,
+                    num_items=total,
+                    started_at=train_started,
+                    device=device,
+                )
+            )
             set_qat_config(model, primary_qat_config)
             if args.record_adc_metrics and args.backend == "aimc":
                 enable_adc_observers(model, max_samples=args.adc_observer_max_samples)
+            validation_started = start_runtime_phase(device)
             metrics = evaluate_classifier(model, val_loader, device, collate)
+            runtime_rows.append(
+                finish_runtime_phase(
+                    phase="validation",
+                    epoch=epoch,
+                    num_items=int(metrics["num_samples"]),
+                    started_at=validation_started,
+                    device=device,
+                )
+            )
             if args.record_adc_metrics and args.backend == "aimc":
                 adc_rows = adc_observer_summaries(model)
                 trace.write_csv(f"adc_layer_metrics_epoch_{epoch}.csv", adc_rows)
@@ -909,7 +1020,17 @@ def main() -> None:
     else:
         if args.record_adc_metrics and args.backend == "aimc":
             enable_adc_observers(model, max_samples=args.adc_observer_max_samples)
+        validation_started = start_runtime_phase(device)
         metrics = evaluate_classifier(model, val_loader, device, collate)
+        runtime_rows.append(
+            finish_runtime_phase(
+                phase="validation",
+                epoch=-1,
+                num_items=int(metrics["num_samples"]),
+                started_at=validation_started,
+                device=device,
+            )
+        )
         if args.record_adc_metrics and args.backend == "aimc":
             trace.write_csv("adc_layer_metrics.csv", adc_observer_summaries(model))
             disable_adc_observers(model)
@@ -918,6 +1039,7 @@ def main() -> None:
         )
         print(metrics)
 
+    trace.write_csv("runtime_metrics.csv", runtime_rows)
     if args.save_checkpoint:
         torch.save(model.state_dict(), trace.run_dir / "model_state.pt")
     trace.finalize()
