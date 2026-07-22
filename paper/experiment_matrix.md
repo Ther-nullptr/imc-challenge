@@ -227,6 +227,7 @@ PYTHONPATH=src python scripts/run_imagenet_qat.py \
   --formal-full-data \
   --epochs <LOCKED_EPOCHS> --batch-size <LOCKED_BATCH> --lr <LOCKED_LR> \
   --distill-weight <LOCKED_KD_WEIGHT> \
+  --fp-preservation-weight <LOCKED_FP_WEIGHT> \
   --cvar-weight <LOCKED_EXCESS_WEIGHT> --cvar-tau <LOCKED_TAU> \
   --hardware-states-per-batch 2 \
   --static-hardware-seeds 11,17,23,29,31 \

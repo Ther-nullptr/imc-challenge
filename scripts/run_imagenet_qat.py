@@ -156,6 +156,7 @@ def build_argparser() -> argparse.ArgumentParser:
     parser.add_argument("--ce-weight", type=float, default=1.0)
     parser.add_argument("--distill-weight", type=float, default=0.0)
     parser.add_argument("--distill-temperature", type=float, default=2.0)
+    parser.add_argument("--fp-preservation-weight", type=float, default=0.0)
     parser.add_argument(
         "--adc-bitaug-bits",
         default="",
@@ -492,6 +493,7 @@ def compute_multi_state_qat_loss(
     ce_weight: float = 1.0,
     distill_weight: float = 0.0,
     temperature: float = 2.0,
+    fp_preservation_weight: float = 0.0,
     cvar_weight: float = 0.0,
     cvar_tau: float = 0.9,
 ) -> torch.Tensor:
@@ -499,6 +501,10 @@ def compute_multi_state_qat_loss(
         raise ValueError("at least one hardware state is required")
     if cvar_weight < 0.0:
         raise ValueError("cvar_weight must be nonnegative")
+    if fp_preservation_weight < 0.0:
+        raise ValueError("fp_preservation_weight must be nonnegative")
+    if fp_preservation_weight and teacher_logits is None:
+        raise ValueError("full-precision preservation requires teacher logits")
     if any(config.adc_bits != primary_config.adc_bits for config in hardware_configs):
         raise ValueError("all hardware states must retain the target ADC precision")
 
@@ -525,7 +531,20 @@ def compute_multi_state_qat_loss(
     for module, _ in batch_norm_states:
         module.training = False
     clean_losses = None
+    fp_preservation_loss = None
     try:
+        if fp_preservation_weight:
+            set_qat_config(model, full_precision_qat_config(primary_config))
+            restore_rng_state()
+            adapted_fp_logits = model(**inputs).logits
+            fp_preservation_loss = compute_qat_loss(
+                adapted_fp_logits,
+                labels,
+                teacher_logits=teacher_logits,
+                ce_weight=0.0,
+                distill_weight=1.0,
+                temperature=temperature,
+            )
         if cvar_weight:
             set_qat_config(model, clean_qat_config(primary_config))
             restore_rng_state()
@@ -554,6 +573,8 @@ def compute_multi_state_qat_loss(
                 )
                 excess_losses.append(hardware_excess(hardware_losses, clean_losses))
         loss = torch.stack(task_losses).mean()
+        if fp_preservation_loss is not None:
+            loss = loss + fp_preservation_weight * fp_preservation_loss
         if excess_losses:
             loss = loss + cvar_weight * empirical_cvar(
                 torch.cat(excess_losses), tau=cvar_tau
@@ -613,7 +634,9 @@ def main() -> None:
     )
     model = make_model(model_path, args.init).to(device)
     teacher = None
-    if args.mode == "qat_finetune" and args.distill_weight > 0.0:
+    if args.mode == "qat_finetune" and (
+        args.distill_weight > 0.0 or args.fp_preservation_weight > 0.0
+    ):
         teacher = make_model(model_path, "pretrained").to(device).eval()
         for param in teacher.parameters():
             param.requires_grad = False
@@ -872,10 +895,16 @@ def main() -> None:
             raise ValueError("hardware-states-per-batch must be positive")
         if args.cvar_weight < 0.0:
             raise ValueError("cvar-weight must be nonnegative")
+        if args.fp_preservation_weight < 0.0:
+            raise ValueError("fp-preservation-weight must be nonnegative")
         if args.backend != "aimc" and (
-            args.hardware_states_per_batch > 1 or args.cvar_weight
+            args.hardware_states_per_batch > 1
+            or args.cvar_weight
+            or args.fp_preservation_weight
         ):
-            raise ValueError("multi-state CVaR QAT currently requires backend=aimc")
+            raise ValueError(
+                "multi-state risk and FP preservation currently require backend=aimc"
+            )
         for epoch in range(args.epochs):
             alpha = (
                 args.alpha * float(epoch + 1) / max(args.epochs, 1)
@@ -902,7 +931,9 @@ def main() -> None:
                         teacher_logits = teacher(**inputs).logits
                 global_step = epoch * len(train_loader) + step
                 use_multi_state = (
-                    args.hardware_states_per_batch > 1 or args.cvar_weight > 0.0
+                    args.hardware_states_per_batch > 1
+                    or args.cvar_weight > 0.0
+                    or args.fp_preservation_weight > 0.0
                 )
                 if use_multi_state:
                     hardware_configs = build_hardware_state_configs(
@@ -922,6 +953,7 @@ def main() -> None:
                         ce_weight=args.ce_weight,
                         distill_weight=args.distill_weight,
                         temperature=args.distill_temperature,
+                        fp_preservation_weight=args.fp_preservation_weight,
                         cvar_weight=args.cvar_weight,
                         cvar_tau=args.cvar_tau,
                     )
