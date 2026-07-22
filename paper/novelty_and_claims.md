@@ -27,6 +27,10 @@ RAOQ 是强基线，不是本文方法的别名。以下内容必须归功于 RA
 
 如果 EGC-QAT 只在叠加 RAOQ 后有效，而不能优于 RAOQ-G，则论文只能声称“execution-graph framework 与 RAOQ 兼容”，不能声称新的 QAT 方法优于 RAOQ。
 
+协议锁定如下。RAOQ-P 的 ResNet-50 W8A8 复现保留论文的 per-tensor W/A、首尾层不映射、`40 epoch clean QAT + 40 epoch ADC QAT`、batch 256、SGD momentum 0.9、weight decay `1e-4`、初始学习率 `0.002` 与 cosine scheduler。第一阶段使用逐层求和的 quantized-weight kurtosis，`lambda_kappa=0.00011`；第二阶段使用 target ADC loss，加上从相对位宽 `{-1,+1,+2}` 中每步均匀抽取一个的 BitAug loss，`lambda_b` 从 1 cosine 降到 0。
+
+RAOQ-G 保留该两阶段结构，但把 operand quantizer、覆盖率、execution graph、数据顺序、优化预算和 task/KD loss 锁成与 EGC-QAT 相同。所有二阶段方法必须从同一个 clean-Q checkpoint 启动，并在 artifact 中记录 checkpoint 路径和 SHA-256。target ADC6 时 BitAug 候选是 ADC5/7/8；它只是训练增强，部署仍为统一 ADC6。正式优劣比较还必须匹配 total differentiated forwards；在此之前的原生 RAOQ-G/三路径 EGC pilot 只能筛选稳定性。
+
 ## 3. 本文真正的创新
 
 ### 3.1 Execution graph 作为优化契约
@@ -168,7 +172,7 @@ RAOQ A-shift 的单组件 DeiT-Small PTQ 反例尤其重要。配对基线与 A-
 ## 9. 近期执行顺序
 
 1. `lambda_CQ` 与四状态 gap 已实现；下一步锁定是否采用 0.25 或自适应权重。
-2. static A-shift 已覆盖 Linear/Conv2d；继续完成等预算 W-reshape、BitAug 和组合 RAOQ-G，不能只报告单组件。
+2. static A-shift、逐层求和 W-reshape、均匀单候选 BitAug、cosine `lambda_b` 和严格带哈希的二阶段 checkpoint 已实现；下一步运行共享初始化的组合 RAOQ-G，并补 total differentiated-forward 匹配对照。
 3. ResNet-50/DeiT-Small 已完成一轮 V1 权重筛选；继续用独立 seed 检查趋势，只看三段 gap。
 4. 在 V2 用 50k train/full val 锁定配置，禁止从 formal seeds 调参。
 5. 在 V3 完成 ResNet-50、DeiT-Small、Swin-Tiny 的完整训练/完整验证和多 seeds。

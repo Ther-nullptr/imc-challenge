@@ -92,7 +92,13 @@ graph, uniform ADC width, mapped-operator coverage, data, and forward budget as
 EGC-QAT; it is the direct algorithmic baseline. EGC-QAT must improve RAOQ-G,
 vanilla graph QAT, and local calibration to support an incremental method claim.
 An EGC-QAT+RAOQ-G row tests orthogonality but cannot replace the EGC-QAT versus
-RAOQ-G comparison. ResNet-50 and DeiT-Small carry the headline claim.
+RAOQ-G comparison. Both direct methods replay the same hashed clean-QAT
+checkpoint. In RAOQ-G, stage one applies the layer-summed quantized-weight
+kurtosis penalty without ADCs; stage two enables semantically valid A-shift and
+the target ADC loss plus one uniformly sampled neighboring-bit loss whose
+weight cosine-decays from one to zero. We match total differentiated forwards
+for formal ranking and report native-method compute separately. ResNet-50 and
+DeiT-Small carry the headline claim.
 Hyperparameters are selected with DeiT-Tiny and a training-only calibration
 split; the locked method then transfers to Swin-Tiny. Dynamic range, mixed ADC
 precision, clean-layer protection, and inverse compensation are diagnostic

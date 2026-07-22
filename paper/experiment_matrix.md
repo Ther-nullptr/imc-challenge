@@ -113,6 +113,35 @@ coverage. The complete method must beat LMSE, V-GQAT, RAOQ-G, EGC-C, and EGC-R
 to support its incremental components. Improvement over N-ADC alone, or only
 for RAOQ-G+EGC, is insufficient.
 
+### RAOQ protocol lock
+
+RAOQ-P follows the published ResNet-50 W8A8 recipe: a 40-epoch LSQ+ stage
+without ADC quantization uses batch 256, SGD with momentum 0.9 and weight decay
+`1e-4`, initial learning rate `0.002` with cosine annealing, and the layer-summed
+quantized-weight kurtosis penalty with `lambda_kappa=0.00011`. A second 40-epoch
+stage starts from that checkpoint, enables the paper-compatible static ADC
+model and A-shift, and uses the target ADC loss plus one uniformly sampled
+BitAug loss from offsets `{-1,+1,+2}`. `lambda_b` starts at 1 and follows a
+cosine schedule to zero. Published per-tensor CNN quantization and first/last
+layer mapping exceptions are retained and reported, so RAOQ-P is a reproduction
+check rather than a coverage-matched competitor.
+
+RAOQ-G preserves the two-stage algorithm but replaces only the deployment
+contract. Its clean-Q stage and all direct methods use the same W8A8 operand
+quantizers, all-eligible mapping, data order, optimizer budget, task/KD loss, and
+saved initialization state. The state path and SHA-256 are recorded in every
+stage-two artifact. W-reshape is a layer sum in stage one. Stage two uses the
+declared generic graph, one uniform target ADC width, semantically valid static
+A-shift, and one uniformly sampled neighboring BitAug precision per iteration;
+for target ADC6 the candidates are ADC5/7/8. The target remains ADC6 at
+deployment, so this training augmentation is not mixed-ADC inference.
+
+Formal ranking additionally matches the number of differentiated forwards.
+Until that compute-matched control is present, a native two-forward RAOQ-G
+pilot and a three-path EGC-QAT pilot may screen stability but cannot establish
+superiority. Training throughput, peak memory, optimizer steps, target-hardware
+forwards, auxiliary forwards, and total differentiated forwards are reported.
+
 ### Headline gate
 
 At W8A8 with ADC6 or ADC8:
@@ -137,7 +166,7 @@ Run dense ablations on DeiT-Tiny and confirm the principal trend on ResNet-50:
 5. `lambda_CQ` and `lambda_FP` alone and together, reporting all three terms in
    the Base-FP/Adapted-FP/Clean-Q/HW gap decomposition;
 6. RAOQ A-shift, W-reshape, and BitAug separately, RAOQ-G, EGC-QAT, and their
-   combination under an equal forward budget;
+   combination under an equal differentiated-forward budget;
 7. original pretrained teacher versus adapted clean-Q teacher;
 8. `tau in {0.75, 0.90, 0.95}` and `K in {1, 2, 4}`;
 9. quantization-only, static-transfer-only, read-noise-only, and locked joint

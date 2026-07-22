@@ -72,12 +72,23 @@ Implemented:
   A-shift-aware mapped DAC range. Layer regexes restrict it to nonlinear-fed
   operators for a coverage-matched RAOQ baseline.
 - `--adc-bitaug-bits` and `--adc-bitaug-weight`: sampled auxiliary ADC-bit loss during QAT.
-- `--w-reshape-weight`: kurtosis regularization entry point for W-reshape-like training.
+- `--adc-bitaug-sampling uniform` and `--adc-bitaug-schedule cosine`: the
+  paper's one-candidate-per-step sampling and decaying `lambda_b` protocol.
+- `--w-reshape-weight` with `--w-reshape-reduction sum`: layer-summed kurtosis
+  of quantized weights during the clean-QAT stage.
+- `--initial-model-state`: strict stage-two initialization from the clean-QAT
+  state, with the resolved path and SHA-256 stored in run provenance.
 
-Not yet fully implemented:
+Implemented but not yet a formal result:
 
-- The complete coverage-matched RAOQ-G recipe still needs locked W-reshape and
-  BitAug coefficients, training length, and equal-forward-budget evaluation.
+- The complete coverage-matched RAOQ-G recipe now has executable W-reshape,
+  static A-shift, uniformly sampled BitAug, cosine auxiliary weighting, and
+  checkpoint replay. Its coefficients and training length must be screened and
+  then locked before full-data execution.
+- Native RAOQ-G uses two differentiated graph forwards per step, whereas the
+  complete EGC objective can use hardware, clean-Q, and adapted-FP forwards.
+  Formal superiority therefore requires an explicit total-forward-matched
+  control; unequal-forward V1 runs are diagnostic only.
 - ADC-LoRA's MSE-based initialization remains absent. The repository's QAT-LoRA
   path is graph-aware, but it must not be labeled RAOQ ADC-LoRA without that
   initialization and a matched reproduction.
