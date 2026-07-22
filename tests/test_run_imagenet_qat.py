@@ -1167,14 +1167,22 @@ def test_multi_state_qat_loss_returns_three_path_lagrangian_terms():
 
 
 def test_path_constraints_do_not_treat_dropout_as_adaptation_drift():
+    class FunctionalDropout(torch.nn.Module):
+        def forward(self, inputs):
+            return torch.nn.functional.dropout(
+                inputs,
+                p=1.0,
+                training=self.training,
+            )
+
     class ToyClassifier(torch.nn.Module):
         def __init__(self):
             super().__init__()
-            self.dropout = torch.nn.Dropout(p=1.0)
+            self.stochastic = FunctionalDropout()
             self.fc = torch.nn.Linear(4, 3)
 
         def forward(self, pixel_values):
-            return SimpleNamespace(logits=self.fc(self.dropout(pixel_values)))
+            return SimpleNamespace(logits=self.fc(self.stochastic(pixel_values)))
 
     primary = run_imagenet_qat.QATConfig(
         backend="aimc",
@@ -1211,7 +1219,7 @@ def test_path_constraints_do_not_treat_dropout_as_adaptation_drift():
 
     assert isinstance(output, run_imagenet_qat.PathConstrainedQATOutput)
     torch.testing.assert_close(output.fp_kl, torch.zeros_like(output.fp_kl))
-    assert model.dropout.training is True
+    assert model.stochastic.training is True
     assert model.fc.config == primary
 
 
