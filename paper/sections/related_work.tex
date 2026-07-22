@@ -6,20 +6,25 @@ uses straight-through gradients when those tensors are the deployed numerical
 interfaces \cite{jacob2018quantization}. SmoothQuant, OmniQuant, and QuaRot
 reshape or rotate heavy-tailed LLM representations to improve operand
 quantization \cite{xiao2023smoothquant,shao2024omniquant,ashkboos2024quarot}.
-Loss-aware grids and gradient-weighted activation sensitivity further show that
-task impact can be a better calibration signal than tensor MSE alone
-\cite{zhang2024leanquant,xu2026sensitivity}. We use these as baselines or
+Gradient-weighted activation sensitivity further shows that task impact can be
+a better calibration signal than tensor MSE alone \cite{xu2026sensitivity}. We use these as baselines or
 calibration principles; none determines where an IMC dataflow physically
 performs conversion.
 
-\paragraph{ADC and output-quantization QAT.}
-RAOQ models a hardware-static ADC range and introduces A-shift, W-reshape,
-BitAug, and ADC-LoRA to reshape or adapt a model \cite{zhang2024raoq}. We adopt
-its fixed-codebook premise and compare against compatible components rather
-than renaming them. Our unresolved target is different: the calibration and
-training variables are attached to architecture-specific conversion nodes,
-static/dynamic state lifetimes are explicit, and deployment never samples
-neighboring ADC widths.
+\paragraph{ADC and partial-sum QAT.}
+PIM-QAT already differentiates decomposed PIM computation and trains through
+output quantization, nonlinearity, and thermal noise \cite{jin2022pimqat}.
+ColumnQuant explicitly quantizes array partial sums and aligns their scale
+granularity with column-wise weights \cite{kim2025columnquant}. Thus neither
+decomposition-aware simulation nor partial-sum QAT alone is our novelty. RAOQ
+models a hardware-static ADC range and introduces A-shift, W-reshape, BitAug,
+and ADC-LoRA to reshape or adapt a model \cite{zhang2024raoq}. We reproduce
+RAOQ as a strong baseline and also transplant compatible components onto the
+same declared graph, coverage, and target ADC width as EGC-QAT. The remaining
+distinction is that graph-specific controls, static/dynamic state, matched
+clean and hardware forwards, and the excess-risk objective are defined by one
+contract shared with deployment. RAOQ components can initialize this contract;
+they are not part of our novelty claim.
 
 \paragraph{Analog model adaptation.}
 Analog Foundation Models combines static per-layer DAC ranges, mapped output

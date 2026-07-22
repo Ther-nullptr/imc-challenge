@@ -26,7 +26,27 @@ Calibration uses only a declared training split. Once selected, $h_l$ and all st
 
 \subsection{Matched Graph Forwards}
 
-For each training example or valid language-model token $i$, the clean-quantized path $f_{\mathrm{cq}}$ keeps the target $b_x$, $b_w$, module coverage, and trainable parameters but disables ADC and device errors. The hardware path $f_{\mathrm{hw}}(\cdot;h)$ enables the target ADC precision, a mapping-static hardware state, and a read-dynamic realization. We define the detached hardware excess
+For each training example or valid language-model token $i$, the base path
+$f_{\mathrm{base}}$ is the original full-precision checkpoint, while
+$f_{\mathrm{adapt}}$ unwraps quantization after applying the learned update.
+The clean-quantized path $f_{\mathrm{cq}}$ keeps the target $b_x$, $b_w$,
+module coverage, and adapted parameters but disables ADC and device errors. The
+hardware path $f_{\mathrm{hw}}(\cdot;h)$ enables the target ADC precision, a
+mapping-static hardware state, and a read-dynamic realization. For average task
+loss $\bar L$, these controls give the exact decomposition
+\begin{equation}
+\begin{aligned}
+\bar L_{\mathrm{hw}}-\bar L_{\mathrm{base}}
+={}&\underbrace{\bar L_{\mathrm{adapt}}-\bar L_{\mathrm{base}}}_{\Delta_{\mathrm{adapt}}}
++\underbrace{\bar L_{\mathrm{cq}}-\bar L_{\mathrm{adapt}}}_{\Delta_{\mathrm{W/A}}}\\
+&+\underbrace{\bar L_{\mathrm{hw}}-\bar L_{\mathrm{cq}}}_{\Delta_{\mathrm{graph}}}.
+\end{aligned}
+\label{eq:gap-decomposition}
+\end{equation}
+Thus reaching the full-precision baseline requires controlling model drift,
+operand quantization, and graph-induced hardware error; improving only the
+last term can still produce a worse checkpoint. We define the per-sample
+hardware excess
 \begin{equation}
 d_{i,h}=\ell(f_{\mathrm{hw}}(x_i;h),y_i)
 -\mathrm{stopgrad}\!\left[\ell(f_{\mathrm{cq}}(x_i),y_i)\right].
@@ -43,12 +63,13 @@ We sample $K$ hardware states per mini-batch while retaining one ADC precision. 
 
 \subsection{Hardware-Excess Risk QAT}
 
-Our training objective combines a hardware task loss, optional teacher
-distillation, preservation of the unquantized adapted model, and an upper-tail
-risk of Eq.~\eqref{eq:excess}:
+Let $\mathcal{J}_i^r=\lambda_{\mathrm{task}}\ell_i^r+
+\lambda_{\mathrm{KD}}T^2\mathrm{KL}(p_i^T\|p_i^r)$ denote the usual task and
+teacher loss on path $r$. Our objective assigns a term to every gap in
+Eq.~\eqref{eq:gap-decomposition} and an upper-tail risk to the graph gap:
 \begin{align}
-\mathcal{L}={}&\lambda_{\mathrm{task}}\frac{1}{K}\sum_{h=1}^{K}\mathbb{E}_i[\ell_{i,h}^{\mathrm{hw}}]
-+\lambda_{\mathrm{KD}}\mathbb{E}_{i,h}[\mathrm{KL}(p_i^T\|p_{i,h}^{\mathrm{hw}})]\nonumber\\
+\mathcal{L}={}&\frac{1}{K}\sum_{h=1}^{K}\mathbb{E}_i[\mathcal{J}_{i,h}^{\mathrm{hw}}]
++\lambda_{\mathrm{CQ}}\mathbb{E}_i[\mathcal{J}_i^{\mathrm{cq}}]\nonumber\\
 &+\lambda_{\mathrm{FP}}\mathbb{E}_i[\mathrm{KL}(p_i^T\|p_i^{\mathrm{adapt,FP}})]
 +\beta\,\mathrm{CVaR}_{\tau}(\{d_{i,h}\}_{i,h}).
 \label{eq:objective}
@@ -59,8 +80,11 @@ ADCs, and hardware noise disabled. This follows evidence that task loss on a
 small replacement corpus can change the base distribution
 \cite{buchel2025analog}; an adapted clean-quantized teacher remains an
 ablation. For distilled vision models, the pretrained teacher and original
-label loss are reported separately. The optional $\lambda_{\mathrm{FP}}$ term
-prevents hardware adaptation from damaging the merged full-precision model.
+label loss are reported separately. The $\lambda_{\mathrm{CQ}}$ term prevents
+the clean W/A path from being sacrificed to one hardware state, while the
+optional $\lambda_{\mathrm{FP}}$ term prevents hardware adaptation from
+damaging the merged full-precision model. Setting both to zero recovers
+hardware-only mean QAT; setting $\beta=0$ removes the proposed tail term.
 The empirical CVaR is the mean of the largest
 $\lceil(1-\tau)NK\rceil$ excess values in a mini-batch
 \cite{rockafellar2000optimization}. We compare mean-QAT ($\beta=0$), raw-loss

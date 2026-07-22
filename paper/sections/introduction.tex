@@ -23,7 +23,8 @@ whether an error is fixed after mapping or redrawn on every read. Consequently,
 it can report a plausible end metric while training a function that the target
 hardware never executes.
 
-We make the accelerator dataflow an explicit ADC execution graph. Each mapped
+We make the accelerator dataflow an explicit ADC execution graph and use it as
+an optimization contract, not only as a simulator. Each mapped
 operator declares its conversion nodes, signed or unsigned codebook, digital
 reconstruction, static and dynamic state, and finite set of supported range or
 partition controls. Configuration selection is performed on this graph using
@@ -33,20 +34,31 @@ clean-quantized forward that has identical W/A precision, adapted weights,
 software randomness, and coverage. Their per-example or per-token loss
 difference isolates degradation added by the ADC and other declared hardware
 nodes; a risk functional can target its mean or upper tail without treating
-naturally difficult clean examples as hardware failures.
+naturally difficult clean examples as hardware failures. Together with an
+adapted full-precision path, these forwards exactly decompose task loss into
+adaptation drift, operand-quantization loss, and hardware-added loss. This
+decomposition matters because a checkpoint can improve its hardware path while
+moving farther from the original full-precision model.
 
-Our contributions are threefold. First, we formulate graph-conditioned IMC-QAT
-and show analytically and by counterexample why completed-layer output
-quantization is not a valid universal surrogate. Second, we define
-hardware-constrained configuration selection and matched hardware-excess risk
-on the same graph used at deployment; gradient sensitivity and CVaR are used as
-components rather than claimed as independent inventions. Third, we provide
-reference-equivalent CUDA implementations and a claim-gated evaluation design
-whose primary task evidence pairs a CNN with a ViT on complete ImageNet-1k,
-followed by visual transfer, an LLM token-tail study, and a separate Jia-style
-BPBS case study. Current artifacts establish graph semantics, complete visual
-model routing, and scoped BPBS exact-count behavior; broad task-quality claims
-remain reserved for the locked full-data CNN/ViT experiments.
+We call the resulting method execution-graph-conditioned QAT (EGC-QAT). Our
+contributions are threefold. First, we formulate one declared ADC execution
+graph as the contract shared by calibration, QAT, telemetry, and deployment,
+and show analytically and by counterexample why changing conversion placement
+changes the optimized function. Second, we couple a hardware-supported
+configuration selector with a three-path loss decomposition and matched
+hardware-excess risk on that graph. Gradient sensitivity, distillation, and
+CVaR are standard components; the contribution is the graph-conditioned
+configuration and excess construction that prevents unsupported controls and
+clean-example difficulty from entering the hardware objective. Third, we
+provide reference-equivalent CUDA implementations and a claim-gated evaluation
+design whose primary task evidence pairs a CNN with a ViT on complete
+ImageNet-1k, followed by visual transfer, an LLM token-tail study, and a
+separate Jia-style BPBS case study. Fixed ADC codebooks, A-shift, W-reshape,
+BitAug, and ADC-LoRA belong to prior work and are evaluated as baselines or
+compatible initializations, not renamed as EGC-QAT. Current artifacts establish
+graph semantics, complete visual model routing, and scoped BPBS exact-count
+behavior; broad task-quality claims remain reserved for the locked full-data
+CNN/ViT experiments.
 Figure~\ref{fig:overview} summarizes the resulting separation between
 dataflow-specific conversion nodes, shared training logic, and the deployment
 path.

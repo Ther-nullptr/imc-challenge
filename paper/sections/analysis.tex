@@ -96,3 +96,19 @@ The inequality uses the empirical upper-tail CVaR, which is at least the sample
 mean. It makes hardware-excess risk task-aligned but does not prove that SGD
 will lower it or that baseline accuracy will be reached; those are the direct
 purposes of the CNN/ViT and LLM ablations.
+Combining Eq.~\eqref{eq:gap-decomposition} with this inequality also explains
+why hardware task quality alone is an insufficient success criterion. For
+language modeling, the same four paths yield the exact factorization
+\begin{equation}
+\frac{\mathrm{PPL}_{\mathrm{hw}}}{\mathrm{PPL}_{\mathrm{base}}}
+=\frac{\mathrm{PPL}_{\mathrm{adapt}}}{\mathrm{PPL}_{\mathrm{base}}}
+\frac{\mathrm{PPL}_{\mathrm{cq}}}{\mathrm{PPL}_{\mathrm{adapt}}}
+\frac{\mathrm{PPL}_{\mathrm{hw}}}{\mathrm{PPL}_{\mathrm{cq}}}.
+\label{eq:ppl-factorization}
+\end{equation}
+The last ratio is controlled by mean hardware excess and upper-bounded through
+Eq.~\eqref{eq:ppl-excess}; the first two require the explicit CQ and adapted-FP
+controls in Eq.~\eqref{eq:objective}. Aggregate top-1 differences also
+telescopically sum, but they are neither an additive per-example loss nor a
+smooth training objective and do not inherit the CVaR bound. All four task
+metrics must therefore be measured directly.

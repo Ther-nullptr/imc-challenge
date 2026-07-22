@@ -100,19 +100,26 @@ ADC bits, coverage and data:
 | CQ | Clean W/A quantized | ADC disabled | none |
 | N-ADC | Naive graph ADC | global static | none |
 | LMSE | Local calibration | per-layer MSE/percentile | none |
-| RAOQ-C | Compatible RAOQ components | paper-compatible | reproduced objective |
-| M-QAT | Mean hardware QAT | locked LMSE | mean task/KD |
-| G-Config | Graph configuration only | proposed graph score | none |
-| G-QAT | Complete method | proposed graph score | mean task/KD + hardware-excess risk |
+| V-GQAT | Vanilla graph QAT | locked LMSE | mean task/KD |
+| RAOQ-P | Published-protocol RAOQ sanity check | paper-compatible | A-shift + W-reshape + BitAug |
+| RAOQ-G | Coverage-matched RAOQ on the declared graph | locked LMSE | A-shift + W-reshape + BitAug |
+| EGC-C | Graph configuration only | proposed graph score | none |
+| EGC-R | Graph risk only | locked LMSE | three-path mean + hardware-excess risk |
+| EGC-QAT | Complete method | proposed graph score | three-path mean + hardware-excess risk |
+| RAOQ-G+EGC | Orthogonality check | proposed graph score | RAOQ components + EGC-QAT |
 
-The complete method must beat both LMSE and M-QAT to support its two
-algorithmic components. Improvement over N-ADC alone is insufficient.
+RAOQ-P is not a direct winner if it protects first/last layers or changes
+coverage. The complete method must beat LMSE, V-GQAT, RAOQ-G, EGC-C, and EGC-R
+to support its incremental components. Improvement over N-ADC alone, or only
+for RAOQ-G+EGC, is insufficient.
 
 ### Headline gate
 
 At W8A8 with ADC6 or ADC8:
 
 - at least one CNN and one ViT are within 0.5 top-1 percentage points of FP;
+- each Base-FP to Adapted-FP, Adapted-FP to Clean-Q, and Clean-Q to HW mean
+  top-1 gap is at most 0.5 point;
 - worst hardware seed is within 1.0 point;
 - eligible-MAC coverage is at least 99% and every exception is enumerated;
 - the complete method improves its direct baselines with a 95% interval that
@@ -127,13 +134,17 @@ Run dense ablations on DeiT-Tiny and confirm the principal trend on ResNet-50:
 2. absolute static range versus mapped normalized range;
 3. percentile, local MSE, gradient projection, and hybrid configuration score;
 4. mean task loss, raw-loss CVaR, and hardware-excess CVaR;
-5. original pretrained teacher versus adapted clean-Q teacher;
-6. `tau in {0.75, 0.90, 0.95}` and `K in {1, 2, 4}`;
-7. quantization-only, static-transfer-only, read-noise-only, and locked joint
+5. `lambda_CQ` and `lambda_FP` alone and together, reporting all three terms in
+   the Base-FP/Adapted-FP/Clean-Q/HW gap decomposition;
+6. RAOQ A-shift, W-reshape, and BitAug separately, RAOQ-G, EGC-QAT, and their
+   combination under an equal forward budget;
+7. original pretrained teacher versus adapted clean-Q teacher;
+8. `tau in {0.75, 0.90, 0.95}` and `K in {1, 2, 4}`;
+9. quantization-only, static-transfer-only, read-noise-only, and locked joint
    nonideality;
-8. row tiles 32/64/128/256;
-9. ADC4/6/8 and W8A8/W6A6;
-10. SmoothQuant or clipping initialization alone versus initialization plus
+10. row tiles 32/64/128/256;
+11. ADC4/6/8 and W8A8/W6A6;
+12. SmoothQuant or clipping initialization alone versus initialization plus
     graph-conditioned QAT where the model family supports it.
 
 Required mechanism plots report top-1 gap, saturation, code utilization,
@@ -196,7 +207,7 @@ expanded by the matrix launcher:
 ```bash
 PYTHONPATH=src python scripts/run_imagenet_qat.py \
   --model-path <MODEL> \
-  --method-id G-QAT \
+  --method-id EGC-QAT \
   --train-root /data/ImageNet/train \
   --train-label-file /data/ImageNet/train.txt \
   --val-root /data/ImageNet/ILSVRC2012_img_val \
@@ -229,6 +240,7 @@ PYTHONPATH=src python scripts/run_imagenet_qat.py \
   --optimizer <LOCKED_OPTIMIZER> --momentum <LOCKED_MOMENTUM> \
   --weight-decay <LOCKED_WEIGHT_DECAY> --lr-scheduler <LOCKED_SCHEDULER> \
   --distill-weight <LOCKED_KD_WEIGHT> \
+  --clean-quant-weight <LOCKED_CQ_WEIGHT> \
   --fp-preservation-weight <LOCKED_FP_WEIGHT> \
   --cvar-weight <LOCKED_EXCESS_WEIGHT> --cvar-tau <LOCKED_TAU> \
   --hardware-states-per-batch 2 \
@@ -257,7 +269,8 @@ PYTHONPATH=src python scripts/summarize_formal_vision_qat.py \
 Before execution, the locked experiment manifest must contain non-oracle range
 parameters, the deterministic bounded-quantile observer size, epochs, batch
 size, optimizer, momentum, weight decay, learning-rate schedule, learning rate,
-teacher/risk weights and the exact software commit. Formal results are invalid if any of those are chosen
+teacher, Clean-Q, FP-preservation and risk weights, and the exact software
+commit. Formal results are invalid if any of those are chosen
 from the 50,000-image validation metrics, if either training or reevaluation
 uses a dirty worktree, or if software seeds use different source/evaluation
 commits.
@@ -272,6 +285,7 @@ Each run must produce:
 - per-layer ADC telemetry and aggregate telemetry;
 - hardware-seed metrics including mean/std/worst;
 - direct Base-FP, Adapted-FP and Clean-Q controls from checkpoint reevaluation;
+- `gap_decomposition.json` with adaptation, W/A and graph-hardware terms;
 - checkpoint for QAT runs;
 - artifact hashes;
 - the Git commit hash and dirty-worktree state.

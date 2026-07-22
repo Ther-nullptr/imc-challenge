@@ -1,17 +1,22 @@
 \begin{abstract}
 In-memory computing (IMC) reduces data movement, but low-bit
 analog-to-digital converters (ADCs) can degrade models when nearly all eligible
-matrix computation is mapped. An ADC does not generally quantize a completed
-layer output: depending on the dataflow, it converts a tiled multi-bit partial
-sum or each binary population count before digital reconstruction. Moving these
-conversions changes the deployed function and assigns QAT gradients to the wrong
-values.
+matrix computation is mapped. Existing ADC-aware QAT can reshape operands or
+adapt weights to a chosen output quantizer. The remaining problem is hardware
+consistency: an ADC may convert a tiled multi-bit partial sum or each binary
+population count before digital reconstruction. Moving or merging these
+conversions changes both the deployed function and the values optimized by QAT.
+Hardware accuracy can also hide whether adaptation damaged the full-precision
+or clean-quantized model.
 
-We formulate IMC-QAT over an explicit ADC execution graph. The graph fixes
+We introduce execution-graph-conditioned QAT (EGC-QAT). A declared graph fixes
 conversion nodes, codebooks, reconstruction, mapping-static state,
-read-dynamic state, and the finite controls exposed by the hardware. We select
-supported configurations using downstream-weighted reconstruction error with
-saturation safeguards, then optimize hardware-added loss relative to a matched
+read-dynamic state, and the finite controls exposed by the hardware. It is the
+shared contract for configuration, training, telemetry, and deployment. A
+three-path loss decomposition separates adaptation drift, operand-quantization
+loss, and hardware-added loss. We select supported configurations using
+downstream-weighted reconstruction error with saturation safeguards, then
+optimize the upper tail of hardware excess relative to the matched
 clean-quantized path. Deployment retains one uniform ADC precision and all
 eligible operators, without clean-layer bypass or nonlinear inverse
 compensation.

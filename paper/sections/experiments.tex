@@ -30,7 +30,9 @@ or ADC8 is within 0.5 top-1 points of FP on at least one CNN and one ViT, its
 worst hardware seed is within 1.0 point, and eligible-MAC coverage is near
 100\%. The LLM gate is $\Delta\mathrm{NLL}\leq0.02$ or a PPL ratio at most 1.02
 against matched adapted FP, with the original base checkpoint reported
-separately.
+separately. The visual gate additionally requires each top-1 gap in
+Eq.~\eqref{eq:gap-decomposition} to be at most 0.5 point, so a favorable
+hardware perturbation cannot hide adaptation or Clean-Q collapse.
 
 \subsection{RQ0: Is the Measurement Construct-Valid?}
 
@@ -81,21 +83,30 @@ than evidence that the candidate set or selector is adequate.
 \subsection{RQ1--RQ3: CNN/ViT Effectiveness and Transfer}
 
 The locked main table compares unadapted FP, matched adapted FP, clean W/A
-quantization, naive static ADC, percentile/local-MSE calibration, compatible
-RAOQ components, mean hardware QAT, graph configuration alone, hardware-excess
-risk alone, and their combination. ResNet-50 and DeiT-Small carry the headline
-claim. Hyperparameters are selected with DeiT-Tiny and a training-only
-calibration split; the locked method then transfers to Swin-Tiny. Dynamic range,
-mixed ADC precision, clean-layer protection, and inverse compensation are
-diagnostic oracles and cannot enter the main ranking.
+quantization, naive static ADC, percentile/local-MSE calibration, vanilla graph
+QAT, RAOQ, graph configuration alone, hardware-excess risk alone, and EGC-QAT.
+RAOQ has two explicitly separated forms. RAOQ-P follows its published recipe,
+including any reported precision exceptions, and serves only as a reproduction
+sanity check. RAOQ-G moves A-shift, W-reshape, and BitAug onto the same execution
+graph, uniform ADC width, mapped-operator coverage, data, and forward budget as
+EGC-QAT; it is the direct algorithmic baseline. EGC-QAT must improve RAOQ-G,
+vanilla graph QAT, and local calibration to support an incremental method claim.
+An EGC-QAT+RAOQ-G row tests orthogonality but cannot replace the EGC-QAT versus
+RAOQ-G comparison. ResNet-50 and DeiT-Small carry the headline claim.
+Hyperparameters are selected with DeiT-Tiny and a training-only calibration
+split; the locked method then transfers to Swin-Tiny. Dynamic range, mixed ADC
+precision, clean-layer protection, and inverse compensation are diagnostic
+oracles and cannot enter the main ranking.
 
 Mechanism ablations compare a completed-layer ADC surrogate with physical graph
 placement; local MSE with projected and hybrid configuration scores; mean loss,
-raw-loss CVaR, and hardware-excess CVaR under equal forward budgets; static and
-dynamic errors; row-tile sizes; and ADC4/6/8. A component supports a contribution
-only if it improves its direct baseline with intervals and changes the predicted
-mechanism metric. In particular, lower top-1 loss without lower hardware-excess
-tail or saturation cannot by itself validate the proposed explanation.
+raw-loss CVaR, and hardware-excess CVaR under equal forward budgets; the
+$\lambda_{\mathrm{CQ}}$ and $\lambda_{\mathrm{FP}}$ controls from
+Eq.~\eqref{eq:gap-decomposition}; static and dynamic errors; row-tile sizes; and
+ADC4/6/8. A component supports a contribution only if it improves its direct
+baseline with intervals and changes the predicted mechanism metric. In
+particular, lower hardware top-1 without reduced adaptation, W/A, and graph gaps
+cannot validate the proposed explanation or a full-precision-baseline claim.
 
 Direct full-data FP evaluation establishes the matched anchors: ResNet-50
 reaches 80.15\% top-1 and 94.50\% top-5, while DeiT-Small reaches 77.14\%
