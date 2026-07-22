@@ -97,8 +97,12 @@ only if it improves its direct baseline with intervals and changes the predicted
 mechanism metric. In particular, lower top-1 loss without lower hardware-excess
 tail or saturation cannot by itself validate the proposed explanation.
 
-These full-data generic runs are not yet present in the evidence matrix, so this
-draft makes no RQ1 effectiveness claim. Existing generic TinyLlama screening
+Direct full-data FP evaluation establishes the matched anchors: ResNet-50
+reaches 80.15\% top-1 and 94.50\% top-5, while DeiT-Small reaches 77.14\%
+top-1 and 93.076\% top-5 on all 50,000 validation images. Both runs have 100\%
+eligible-module, parameter, and profiled-MAC coverage under the execution-graph
+instrumentation. Full-data generic QAT runs are not yet present in the evidence
+matrix, so this draft makes no RQ1 effectiveness claim. Existing generic TinyLlama screening
 reduces an ADC6 pilot ratio to 1.159 but misses the 1.02 gate; it is a rejection
 result, not a replacement for CNN/ViT evidence. The complete run grid, seeds,
 artifacts, and acceptance rules are fixed before formal execution in the

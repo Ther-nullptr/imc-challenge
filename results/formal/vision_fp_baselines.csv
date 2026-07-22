@@ -1,0 +1,3 @@
+model_id,family,method_id,data_protocol,num_samples,loss,top1,top5,quantizable_modules,wrapped_modules,wrapped_module_ratio,wrapped_parameter_ratio,wrapped_mac_ratio,git_commit,git_dirty,run_dir,status
+resnet-50,CNN,FP,formal_full,50000,0.9428678729248047,80.15,94.5,54,54,1.0,1.0,1.0,847dcf16b3df0c1d65758fe2d8c8bb7f5324d919,false,results/runs_formal_vision_baselines/20260722-184158-imagenet-qat-ptq_eval-float-777f12f4,verified_formal_baseline
+deit-small-patch16-224,ViT,FP,formal_full,50000,1.657153419189453,77.14,93.076,74,74,1.0,1.0,1.0,847dcf16b3df0c1d65758fe2d8c8bb7f5324d919,false,results/runs_formal_vision_baselines/20260722-184515-imagenet-qat-ptq_eval-float-99959a28,verified_formal_baseline

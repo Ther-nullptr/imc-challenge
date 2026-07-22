@@ -1,4 +1,23 @@
-# Formal LLM QAT Summaries
+# Formal Experiment Summaries
+
+`vision_fp_baselines.csv` records direct full-data FP evaluations for the
+headline CNN and ViT. Each row points to its finalized run directory and records
+the source Git revision, sample count, task metrics, and execution-graph
+coverage. These rows are comparison anchors, not evidence that low-bit-ADC QAT
+matches FP.
+
+Generate formal vision QAT summaries from independently reevaluated checkpoints
+with:
+
+```bash
+PYTHONPATH=src python scripts/summarize_formal_vision_qat.py
+```
+
+The vision summarizer rejects incomplete validation sets, dirty provenance,
+duplicate seeds, inconsistent hardware-seed sets, sub-99% eligible-MAC
+coverage, and cross-datapath pooling.
+
+## LLM QAT
 
 Generate these files from finalized run artifacts with:
 
