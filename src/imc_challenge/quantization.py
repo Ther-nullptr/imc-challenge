@@ -89,6 +89,8 @@ def raoq_activation_shift(
     bits: int,
     *,
     per_row: bool = False,
+    minimum: float | torch.Tensor | None = None,
+    maximum: float | torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Return shifted signed array values and their digital correction.
 
@@ -99,8 +101,15 @@ def raoq_activation_shift(
 
     if bits <= 1:
         raise ValueError("bits must be greater than one")
+    if (minimum is None) != (maximum is None):
+        raise ValueError("minimum and maximum must be provided together")
     working = x.detach().to(torch.float32)
-    if per_row:
+    if minimum is not None and maximum is not None:
+        minimum = torch.as_tensor(minimum, device=x.device, dtype=torch.float32)
+        maximum = torch.as_tensor(maximum, device=x.device, dtype=torch.float32)
+        if torch.any(maximum <= minimum):
+            raise ValueError("maximum must be greater than minimum")
+    elif per_row:
         minimum = working.amin(dim=-1, keepdim=True)
         maximum = working.amax(dim=-1, keepdim=True)
     else:

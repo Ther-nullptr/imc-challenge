@@ -208,6 +208,124 @@ def test_raoq_activation_shift_can_target_only_nonlinear_projection_inputs():
     assert torch.equal(unselected_output, symmetric_expected)
 
 
+def test_static_raoq_activation_shift_reuses_calibrated_affine_range():
+    layer = nn.Linear(3, 1, bias=False)
+    with torch.no_grad():
+        layer.weight.copy_(torch.tensor([[1.0, -0.5, 0.25]]))
+    wrapper = QATWrapper(
+        layer,
+        QATConfig(
+            input_bits=4,
+            weight_bits=8,
+            backend="fake",
+            linear_input_granularity="static",
+            raoq_a_shift=True,
+            fast_ops=False,
+        ),
+        "mlp.fc2",
+    )
+    calibration = torch.tensor([[-1.0, 0.0, 3.0]])
+    start_input_range_calibration(wrapper, std_alpha=0.01)
+    wrapper(calibration)
+    finish_input_range_calibration(wrapper)
+
+    actual = wrapper(torch.tensor([[-2.0, 1.0, 5.0]]))
+    shifted, correction = quantization.raoq_activation_shift(
+        torch.tensor([[-2.0, 1.0, 5.0]]),
+        bits=4,
+        minimum=-1.0,
+        maximum=3.0,
+    )
+    expected = F.linear(
+        shifted + correction,
+        fake_quantize(layer.weight, bits=8, per_channel_axis=0),
+    )
+
+    assert wrapper.get_raoq_a_shift_range() == pytest.approx((-1.0, 3.0))
+    assert torch.allclose(actual, expected, atol=1e-6, rtol=1e-6)
+
+
+def test_static_raoq_mapped_range_uses_shifted_dac_magnitude():
+    wrapper = QATWrapper(
+        nn.Linear(3, 1, bias=False),
+        QATConfig(
+            input_bits=4,
+            backend="aimc",
+            linear_input_granularity="static",
+            raoq_a_shift=True,
+            adc_bits=6,
+            adc_mode="fixed",
+            adc_clip=4.0,
+            adc_range_model="mapped",
+        ),
+        "mlp.fc2",
+    )
+    start_input_range_calibration(wrapper, std_alpha=0.01)
+    wrapper(torch.tensor([[-1.0, 0.0, 3.0]]))
+    finish_input_range_calibration(wrapper)
+
+    mapped_range = wrapper._cim_config().adc_input_range
+
+    assert torch.as_tensor(mapped_range).item() == pytest.approx(32.0 / 15.0)
+
+
+def test_static_raoq_activation_shift_preserves_quantized_conv2d_without_adc():
+    layer = nn.Conv2d(1, 2, kernel_size=2, bias=True)
+    with torch.no_grad():
+        layer.weight.copy_(
+            torch.tensor(
+                [
+                    [[[1.0, -0.5], [0.25, 0.75]]],
+                    [[[-0.25, 0.5], [1.0, -1.0]]],
+                ]
+            )
+        )
+        layer.bias.copy_(torch.tensor([0.1, -0.2]))
+    wrapper = QATWrapper(
+        layer,
+        QATConfig(
+            input_bits=4,
+            weight_bits=8,
+            backend="aimc",
+            tile_rows=2,
+            linear_input_granularity="static",
+            raoq_a_shift=True,
+            fast_ops=False,
+        ),
+        "stage.0.conv",
+    )
+    x = torch.tensor([[[[-1.0, 0.0], [1.0, 3.0]]]])
+    start_input_range_calibration(wrapper, std_alpha=0.01)
+    wrapper(x)
+    finish_input_range_calibration(wrapper)
+
+    actual = wrapper(x)
+    shifted, correction = quantization.raoq_activation_shift(
+        x,
+        bits=4,
+        minimum=-1.0,
+        maximum=3.0,
+    )
+    weight = fake_quantize(layer.weight, bits=8, per_channel_axis=0)
+    expected = F.conv2d(shifted + correction, weight, layer.bias)
+
+    assert torch.allclose(actual, expected, atol=1e-5, rtol=1e-5)
+
+
+def test_legacy_non_raoq_checkpoint_loads_without_new_shift_buffers():
+    config = QATConfig(backend="fake", linear_input_granularity="static")
+    source = QATWrapper(nn.Linear(3, 2), config, "linear")
+    state = source.state_dict()
+    state.pop("_raoq_a_shift_min")
+    state.pop("_raoq_a_shift_max")
+    replay = QATWrapper(nn.Linear(3, 2), config, "linear")
+
+    replay.load_state_dict(state, strict=True)
+
+    assert torch.isnan(replay._raoq_a_shift_min)
+    assert torch.isnan(replay._raoq_a_shift_max)
+
+
 def test_fixed_adc_quantization_uses_configured_clip_not_tensor_absmax():
     x = torch.tensor([-1.0, -0.2, 0.2, 1.0])
 

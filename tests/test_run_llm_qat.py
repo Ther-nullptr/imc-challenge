@@ -503,7 +503,11 @@ def test_adapter_state_round_trip_restores_selected_checkpoint():
 
 
 def test_adapter_state_round_trip_restores_static_input_ranges():
-    config = QATConfig(backend="fake", linear_input_granularity="static")
+    config = QATConfig(
+        backend="fake",
+        linear_input_granularity="static",
+        raoq_a_shift=True,
+    )
     model = wrap_qat_model(
         torch.nn.Sequential(torch.nn.Linear(4, 3, bias=False)), config
     )
@@ -520,8 +524,18 @@ def test_adapter_state_round_trip_restores_static_input_ranges():
     run_llm_qat.load_qat_lora_state_dict(replay, selected)
 
     assert any(name.endswith("_input_range") for name in selected)
+    assert any(name.endswith("_raoq_a_shift_min") for name in selected)
+    assert any(name.endswith("_raoq_a_shift_max") for name in selected)
     assert torch.equal(
         model[0].qat_layer._input_range, replay[0].qat_layer._input_range
+    )
+    assert torch.equal(
+        model[0].qat_layer._raoq_a_shift_min,
+        replay[0].qat_layer._raoq_a_shift_min,
+    )
+    assert torch.equal(
+        model[0].qat_layer._raoq_a_shift_max,
+        replay[0].qat_layer._raoq_a_shift_max,
     )
 
 

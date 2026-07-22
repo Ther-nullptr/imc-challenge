@@ -104,6 +104,16 @@ class QATWrapper(nn.Module):
             torch.tensor(float("nan"), dtype=torch.float32, device=buffer_device),
             persistent=True,
         )
+        self.register_buffer(
+            "_raoq_a_shift_min",
+            torch.tensor(float("nan"), dtype=torch.float32, device=buffer_device),
+            persistent=True,
+        )
+        self.register_buffer(
+            "_raoq_a_shift_max",
+            torch.tensor(float("nan"), dtype=torch.float32, device=buffer_device),
+            persistent=True,
+        )
         self._input_range_calibrating = False
         self._input_range_std_alpha = 0.0
         self._input_range_quantile = 1.0
@@ -154,9 +164,7 @@ class QATWrapper(nn.Module):
             adc_clip=cfg.adc_clip,
             adc_step=cfg.adc_step,
             adc_range_model=cfg.adc_range_model,
-            adc_input_range=(
-                self._input_range if cfg.linear_input_granularity == "static" else None
-            ),
+            adc_input_range=self._mapped_adc_input_range(),
             adc_gain_shift=self.get_adc_gain_shift(),
             alpha=cfg.alpha,
             granularity=cfg.cubic_granularity,
@@ -193,6 +201,8 @@ class QATWrapper(nn.Module):
         if max_samples <= 0:
             raise ValueError("input-range max_samples must be positive")
         self._input_range.fill_(float("nan"))
+        self._raoq_a_shift_min.fill_(float("nan"))
+        self._raoq_a_shift_max.fill_(float("nan"))
         self._input_range_calibrating = True
         self._input_range_std_alpha = float(std_alpha)
         self._input_range_quantile = float(quantile)
@@ -204,32 +214,82 @@ class QATWrapper(nn.Module):
         self._input_range_calibrating = False
         if not torch.isfinite(self._input_range):
             raise RuntimeError(f"input range was not calibrated for {self.layer_name}")
+        if self._uses_raoq_a_shift():
+            minimum, maximum = self.get_raoq_a_shift_range()
+            if maximum <= minimum:
+                raise RuntimeError(
+                    f"RAOQ A-shift range is degenerate for {self.layer_name}"
+                )
 
     def get_input_range(self) -> float:
         if not torch.isfinite(self._input_range):
             raise RuntimeError(f"input range is not calibrated for {self.layer_name}")
         return float(self._input_range.item())
 
+    def get_raoq_a_shift_range(self) -> tuple[float, float]:
+        if not torch.isfinite(self._raoq_a_shift_min) or not torch.isfinite(
+            self._raoq_a_shift_max
+        ):
+            raise RuntimeError(
+                f"RAOQ A-shift range is not calibrated for {self.layer_name}"
+            )
+        return (
+            float(self._raoq_a_shift_min.item()),
+            float(self._raoq_a_shift_max.item()),
+        )
+
+    def _uses_raoq_a_shift(self) -> bool:
+        cfg = self.config
+        return cfg.raoq_a_shift and (
+            not cfg.raoq_a_shift_patterns
+            or _matches_name_pattern(self.layer_name, cfg.raoq_a_shift_patterns)
+        )
+
+    def _mapped_adc_input_range(self) -> torch.Tensor | None:
+        cfg = self.config
+        if cfg.linear_input_granularity != "static":
+            return None
+        if not self._uses_raoq_a_shift():
+            return self._input_range
+        minimum, maximum = self.get_raoq_a_shift_range()
+        qmax = (1 << cfg.input_bits) - 1
+        center = 1 << (cfg.input_bits - 1)
+        return self._raoq_a_shift_min.new_tensor((maximum - minimum) * center / qmax)
+
     def _update_input_range(self, x: torch.Tensor) -> None:
         working = x.detach().float()
         std = working.std() if working.numel() > 1 else working.new_zeros(())
-        absolute = working.abs().reshape(-1)
+        values = working.reshape(-1)
+        collect_raoq_range = self._uses_raoq_a_shift()
         if self._input_range_quantile == 1.0:
+            absolute = values.abs()
             percentile = absolute.amax()
+            if collect_raoq_range:
+                lower = values.amin()
+                upper = values.amax()
         else:
-            if absolute.numel() > self._input_range_max_samples:
+            if values.numel() > self._input_range_max_samples:
                 positions = torch.arange(
                     self._input_range_max_samples,
-                    device=absolute.device,
+                    device=values.device,
                     dtype=torch.int64,
                 )
                 indices = torch.div(
-                    (2 * positions + 1) * absolute.numel(),
+                    (2 * positions + 1) * values.numel(),
                     2 * self._input_range_max_samples,
                     rounding_mode="floor",
                 )
-                absolute = absolute[indices]
+                values = values[indices]
+            absolute = values.abs()
             percentile = torch.quantile(absolute, self._input_range_quantile)
+            if collect_raoq_range:
+                bounds = torch.quantile(
+                    values,
+                    values.new_tensor(
+                        [1.0 - self._input_range_quantile, self._input_range_quantile]
+                    ),
+                )
+                lower, upper = bounds.unbind()
         candidate = torch.maximum(
             self._input_range_std_alpha * std,
             percentile.clamp_min(1e-12),
@@ -237,6 +297,12 @@ class QATWrapper(nn.Module):
         if torch.isfinite(self._input_range):
             candidate = torch.maximum(candidate, self._input_range)
         self._input_range.copy_(candidate.to(self._input_range))
+        if collect_raoq_range:
+            if torch.isfinite(self._raoq_a_shift_min):
+                lower = torch.minimum(lower, self._raoq_a_shift_min)
+                upper = torch.maximum(upper, self._raoq_a_shift_max)
+            self._raoq_a_shift_min.copy_(lower.to(self._raoq_a_shift_min))
+            self._raoq_a_shift_max.copy_(upper.to(self._raoq_a_shift_max))
 
     def start_smoothquant_calibration(self) -> None:
         alpha = self.config.smoothquant_alpha
@@ -308,6 +374,10 @@ class QATWrapper(nn.Module):
         unexpected_keys,
         error_msgs,
     ):
+        legacy_optional_keys = (
+            f"{prefix}_raoq_a_shift_min",
+            f"{prefix}_raoq_a_shift_max",
+        )
         super()._load_from_state_dict(
             state_dict,
             prefix,
@@ -317,6 +387,9 @@ class QATWrapper(nn.Module):
             unexpected_keys,
             error_msgs,
         )
+        for key in legacy_optional_keys:
+            if key not in state_dict and key in missing_keys:
+                missing_keys.remove(key)
         self._adc_gain_shift_value = int(self._adc_gain_shift.item())
 
     def _random_stream(self) -> LayerRandomStream:
@@ -477,14 +550,17 @@ class QATWrapper(nn.Module):
             return F.linear(x, active_weight, self.module.bias)
         x, active_weight = self.smoothquant_operands(x, active_weight)
         active_weight = self._clipped_weight(active_weight, ste=True)
-        use_raoq_a_shift = cfg.raoq_a_shift and (
-            not cfg.raoq_a_shift_patterns
-            or _matches_name_pattern(self.layer_name, cfg.raoq_a_shift_patterns)
-        )
+        use_raoq_a_shift = self._uses_raoq_a_shift()
         if use_raoq_a_shift and (
             cfg.backend == "dimc" or cfg.aimc_datapath != "generic_tile"
         ):
             raise ValueError("RAOQ A-shift is implemented only for generic AIMC tiles")
+        if (
+            use_raoq_a_shift
+            and cfg.adc_range_model == "mapped"
+            and cfg.linear_input_granularity != "static"
+        ):
+            raise ValueError("mapped RAOQ A-shift requires a static input range")
         if cfg.backend == "dimc":
             return digital_bitserial_linear(
                 x,
@@ -495,11 +571,22 @@ class QATWrapper(nn.Module):
             )
         correction = None
         if use_raoq_a_shift:
-            xq, correction = raoq_activation_shift(
-                x,
-                cfg.input_bits,
-                per_row=cfg.linear_input_granularity == "row",
-            )
+            if cfg.linear_input_granularity == "static":
+                if self._input_range_calibrating:
+                    self._update_input_range(x)
+                minimum, maximum = self.get_raoq_a_shift_range()
+                xq, correction = raoq_activation_shift(
+                    x,
+                    cfg.input_bits,
+                    minimum=minimum,
+                    maximum=maximum,
+                )
+            else:
+                xq, correction = raoq_activation_shift(
+                    x,
+                    cfg.input_bits,
+                    per_row=cfg.linear_input_granularity == "row",
+                )
         elif cfg.linear_input_granularity == "row":
             xq = fake_quantize(x, cfg.input_bits, per_row=True)
         elif cfg.linear_input_granularity == "static":
@@ -605,6 +692,19 @@ class QATWrapper(nn.Module):
                     self.module.dilation,
                     self.module.groups,
                 )
+            use_raoq_a_shift = self._uses_raoq_a_shift()
+            if use_raoq_a_shift and (
+                cfg.backend == "dimc" or cfg.aimc_datapath != "generic_tile"
+            ):
+                raise ValueError(
+                    "RAOQ A-shift is implemented only for generic AIMC tiles"
+                )
+            if (
+                use_raoq_a_shift
+                and cfg.adc_range_model == "mapped"
+                and cfg.linear_input_granularity != "static"
+            ):
+                raise ValueError("mapped RAOQ A-shift requires a static input range")
             if cfg.backend == "dimc":
                 return digital_bitserial_conv2d(
                     x,
@@ -620,17 +720,33 @@ class QATWrapper(nn.Module):
             if cfg.linear_input_granularity == "static":
                 if self._input_range_calibrating:
                     self._update_input_range(x)
-                if not torch.isfinite(self._input_range):
-                    raise RuntimeError(
-                        f"input range is not calibrated for {self.layer_name}"
+                if use_raoq_a_shift:
+                    minimum, maximum = self.get_raoq_a_shift_range()
+                    xq, correction = raoq_activation_shift(
+                        x,
+                        cfg.input_bits,
+                        minimum=minimum,
+                        maximum=maximum,
                     )
-                xq = fake_quantize_static_range(x, cfg.input_bits, self._input_range)
+                else:
+                    if not torch.isfinite(self._input_range):
+                        raise RuntimeError(
+                            f"input range is not calibrated for {self.layer_name}"
+                        )
+                    xq = fake_quantize_static_range(
+                        x, cfg.input_bits, self._input_range
+                    )
+                    correction = None
             else:
-                xq = (
-                    fused_fake_quant(x, cfg.input_bits)
-                    if cfg.fast_ops
-                    else fake_quantize(x, cfg.input_bits)
-                )
+                if use_raoq_a_shift:
+                    xq, correction = raoq_activation_shift(x, cfg.input_bits)
+                else:
+                    xq = (
+                        fused_fake_quant(x, cfg.input_bits)
+                        if cfg.fast_ops
+                        else fake_quantize(x, cfg.input_bits)
+                    )
+                    correction = None
             clipped_weight = self._clipped_weight(self.module.weight, ste=True)
             wq = fake_quantize(clipped_weight, cfg.weight_bits, per_channel_axis=0)
             wq = self._apply_weight_programming_noise(wq)
@@ -650,10 +766,10 @@ class QATWrapper(nn.Module):
                     )
                 if cfg.aimc_datapath != "generic_tile":
                     raise ValueError(f"unsupported AIMC datapath: {cfg.aimc_datapath}")
-                return analog_tile_conv2d(
+                output = analog_tile_conv2d(
                     xq,
                     wq,
-                    self.module.bias,
+                    None if correction is not None else self.module.bias,
                     self._cim_config(),
                     stride=self.module.stride,
                     padding=self.module.padding,
@@ -662,17 +778,34 @@ class QATWrapper(nn.Module):
                     random_stream=self._random_stream(),
                     adc_observer=self._active_adc_observer(),
                 )
-            y = F.conv2d(
-                xq,
-                wq,
-                self.module.bias,
-                self.module.stride,
-                self.module.padding,
-                self.module.dilation,
-                self.module.groups,
-            )
+            else:
+                output = F.conv2d(
+                    xq,
+                    wq,
+                    None if correction is not None else self.module.bias,
+                    self.module.stride,
+                    self.module.padding,
+                    self.module.dilation,
+                    self.module.groups,
+                )
+            if correction is not None:
+                if correction.numel() != 1:
+                    raise ValueError("Conv2d A-shift requires one affine input range")
+                weight_sum = wq.float().sum(dim=(1, 2, 3)).reshape(1, -1, 1, 1)
+                corrected = output.float() + correction.float() * weight_sum
+                if self.module.bias is not None:
+                    corrected = corrected + self.module.bias.float().reshape(
+                        1, -1, 1, 1
+                    )
+                return corrected.to(output.dtype)
+            if cfg.backend == "aimc":
+                return output
             return adc_fake_quantize(
-                y, cfg.adc_bits, mode=cfg.adc_mode, clip=cfg.adc_clip, step=cfg.adc_step
+                output,
+                cfg.adc_bits,
+                mode=cfg.adc_mode,
+                clip=cfg.adc_clip,
+                step=cfg.adc_step,
             )
         if isinstance(self.module, nn.ConvTranspose2d):
             if cfg.backend == "float":
@@ -999,12 +1132,26 @@ def smoothquant_summaries(model: nn.Module) -> list[dict[str, float | str]]:
 
 
 def input_range_summaries(model: nn.Module) -> list[dict[str, float | str]]:
-    return [
-        {"layer_name": module.layer_name, "input_range": module.get_input_range()}
-        for module in model.modules()
-        if isinstance(module, QATWrapper)
-        and module.config.linear_input_granularity == "static"
-    ]
+    rows: list[dict[str, float | str]] = []
+    for module in model.modules():
+        if not isinstance(module, QATWrapper):
+            continue
+        if module.config.linear_input_granularity != "static":
+            continue
+        row: dict[str, float | str] = {
+            "layer_name": module.layer_name,
+            "input_range": module.get_input_range(),
+        }
+        if module._uses_raoq_a_shift():
+            minimum, maximum = module.get_raoq_a_shift_range()
+            row.update(
+                {
+                    "raoq_a_shift_min": minimum,
+                    "raoq_a_shift_max": maximum,
+                }
+            )
+        rows.append(row)
+    return rows
 
 
 def enable_adc_observers(model: nn.Module, max_samples: int = 65_536) -> None:

@@ -238,7 +238,12 @@ def qat_lora_state_dict(model: torch.nn.Module) -> dict[str, torch.Tensor]:
         {
             name: buffer.detach().cpu().clone()
             for name, buffer in model.named_buffers()
-            if name.endswith("_input_range") and torch.isfinite(buffer).all()
+            if (
+                name.endswith("_input_range")
+                or name.endswith("_raoq_a_shift_min")
+                or name.endswith("_raoq_a_shift_max")
+            )
+            and torch.isfinite(buffer).all()
         }
     )
     ready_prefixes = {
@@ -276,6 +281,8 @@ def load_qat_lora_state_dict(
         name
         for name in state
         if name.endswith("_input_range")
+        or name.endswith("_raoq_a_shift_min")
+        or name.endswith("_raoq_a_shift_max")
         or name.endswith("_smoothquant_scale")
         or name.endswith("_smoothquant_ready")
     }
@@ -292,16 +299,31 @@ def load_qat_lora_state_dict(
         and module.config.smoothquant_alpha is not None
         for suffix in ("_smoothquant_scale", "_smoothquant_ready")
     }
+    raoq_buffer_keys = {
+        f"{name}.{suffix}" if name else suffix
+        for name, module in model.named_modules()
+        if isinstance(module, QATWrapper)
+        and module.config.linear_input_granularity == "static"
+        and module._uses_raoq_a_shift()
+        for suffix in ("_raoq_a_shift_min", "_raoq_a_shift_max")
+    }
     unexpected = sorted(state.keys() - parameters.keys() - buffers.keys())
     missing_parameters = sorted(parameters.keys() - state_parameter_keys)
     missing_ranges = sorted(static_buffer_keys - state_buffer_keys)
+    missing_raoq = sorted(raoq_buffer_keys - state_buffer_keys)
     missing_smoothquant = sorted(smoothquant_buffer_keys - state_buffer_keys)
-    if unexpected or missing_parameters or missing_ranges or missing_smoothquant:
+    if (
+        unexpected
+        or missing_parameters
+        or missing_ranges
+        or missing_raoq
+        or missing_smoothquant
+    ):
         raise ValueError(
             "adapter state mismatch: "
             f"missing_parameters={missing_parameters}, "
             f"missing_input_ranges={missing_ranges}, unexpected={unexpected}"
-            f", missing_smoothquant={missing_smoothquant}"
+            f", missing_raoq={missing_raoq}, missing_smoothquant={missing_smoothquant}"
         )
     with torch.no_grad():
         for name, parameter in parameters.items():

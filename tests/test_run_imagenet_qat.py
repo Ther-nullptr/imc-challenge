@@ -73,6 +73,18 @@ def test_make_qat_config_exposes_cubic_granularity():
     assert cfg.channel_axis == -1
 
 
+def test_make_qat_config_exposes_raoq_activation_shift_baseline():
+    parser = run_imagenet_qat.build_argparser()
+    args = parser.parse_args(
+        ["--raoq-a-shift", "--raoq-a-shift-layer-patterns", r"mlp\.fc2$"]
+    )
+
+    cfg = run_imagenet_qat.make_qat_config(args, alpha=0.0)
+
+    assert cfg.raoq_a_shift is True
+    assert cfg.raoq_a_shift_patterns == (r"mlp\.fc2$",)
+
+
 def test_make_qat_config_supports_unquantized_float_baseline():
     parser = run_imagenet_qat.build_argparser()
     args = parser.parse_args(["--backend", "float"])

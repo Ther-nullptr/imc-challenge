@@ -78,6 +78,16 @@ def build_argparser() -> argparse.ArgumentParser:
         choices=["tensor", "row", "static"],
         default="tensor",
     )
+    parser.add_argument(
+        "--raoq-a-shift",
+        action="store_true",
+        help="Enable the RAOQ unsigned activation shift baseline.",
+    )
+    parser.add_argument(
+        "--raoq-a-shift-layer-patterns",
+        default="",
+        help="Comma-separated regexes selecting Linear or Conv2d inputs for A-shift.",
+    )
     parser.add_argument("--input-range-calibration-batches", type=int, default=4)
     parser.add_argument("--input-range-std-alpha", type=float, default=18.0)
     parser.add_argument("--input-range-calibration-quantile", type=float, default=1.0)
@@ -295,6 +305,8 @@ def make_qat_config(args, alpha: float) -> QATConfig:
         input_bits=args.input_bits,
         weight_bits=args.weight_bits,
         linear_input_granularity=args.linear_input_granularity,
+        raoq_a_shift=args.raoq_a_shift,
+        raoq_a_shift_patterns=parse_patterns(args.raoq_a_shift_layer_patterns),
         adc_bits=args.adc_bits,
         adc_mode=args.adc_mode,
         adc_clip=args.adc_clip,
@@ -348,6 +360,10 @@ def make_qat_config(args, alpha: float) -> QATConfig:
             raise ValueError("Jia BPBS does not use generic mapped ADC ranges")
         if config.weight_programming_noise_std:
             raise ValueError("Jia BPBS does not use NVM weight programming noise")
+        if config.raoq_a_shift:
+            raise ValueError("Jia BPBS does not use generic RAOQ A-shift semantics")
+    if config.raoq_a_shift and config.backend != "aimc":
+        raise ValueError("RAOQ A-shift baseline requires backend=aimc")
     return config
 
 
