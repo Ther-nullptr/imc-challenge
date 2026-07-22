@@ -51,6 +51,8 @@ RAOQ-G 保留该两阶段结构，但把 operand quantizer、覆盖率、executi
 4. 相同 graph、相同 calibration split、相同候选集合；
 5. 同时报告 task gap、saturation、code utilization、NMSE/SQNR 和配置成本。
 
+当前证据不支持把 selector 精度写成已验证创新。local-NMSE、downstream-weighted、feasible projection、单提案 full-graph replay 和候选完备 coordinate replay 均出现跨架构不一致；候选完备搜索甚至在校准 matched-KL 单调下降时降低 held-out top-1。checkpoint anchor 与 disjoint guard split 修复了协议和选择偏差，但 10k 结果仍未优于不重配 checkpoint。因此 graph-constrained configuration 目前只能作为可审计、可证伪的 formulation 与负消融；进入主方法效果主张必须等待完整数据直接胜过 local-MSE 和 RAOQ-G。
+
 ### 3.3 三路径误差分解与 hardware-excess tail QAT
 
 对平均 CE/NLL，四态控制给出精确分解：
@@ -133,28 +135,32 @@ CUDA 向量化、随机流复现、reference parity、ADC-node telemetry 和 MAC
 
 以下数值只用于筛选和论证方法需求，不进入摘要或主结果。
 
-| ResNet-50 V1 路径 | Base-FP | Adapted-FP | Clean-Q | HW | 结论 |
-|---|---:|---:|---:|---:|---|
-| PTQ | 约 79.9 | 同 Base | 77.39 | 48.68 | W8A8 不是主要瓶颈，graph ADC gap 很大 |
-| AdamW, `lambda_FP=0` | 79.93 | 71.78 | 66.16 | 71.44 | 硬件适配通过模型漂移换精度 |
-| AdamW, `lambda_FP=1` | 79.93 | 76.37 | 72.41 | 71.14 | FP drift 改善，但 Clean-Q gap 仍大 |
-| AdamW, `lambda_FP=10` | 79.93 | 79.25 | 75.93 | 70.36 | 过强 FP 约束抑制硬件适配 |
-| batch-scaled SGD+cosine | 79.98 | 70.90 | 68.75 | 69.38 | RAOQ 的优化器数值不能脱离 batch/graph 直接复制 |
-| AdamW, `lambda_CQ=1, lambda_FP=1` | 79.93 | 77.54 | 75.20 | 70.17 | Clean-Q 受保护，但 graph gap 扩大到 5.03 |
-| AdamW, `lambda_CQ=0.25, lambda_FP=1` | 79.93 | 76.81 | 73.78 | 71.78 | 当前较平衡点；三条适配路径均优于 `lambda_FP=1`，但仍距 baseline 8.15 点 |
+所有下表结果使用 W8A8、统一 ADC6、128-row generic tile、100% eligible module/parameter/profiled-MAC coverage；训练仅见 8,192 或 32,768 张图，因此仍是 pilot。10k 四态复评给出当前最清楚的边界：
 
-DeiT-Small 在相同 `lambda_CQ=0.25, lambda_FP=1` pilot 上得到 Base-FP 77.73、Adapted-FP 76.66、Clean-Q 74.02、HW 71.68，对应三段 top-1 gap 为 1.07、2.64、2.34。该权重在 CNN/ViT 上均避免单一路径崩坏，但没有达到 full-precision baseline。
+| 模型/路径 | Base-FP | Adapted-FP | Clean-Q | HW | 三段 gap | 总 gap | 裁决 |
+|---|---:|---:|---:|---:|---:|---:|---|
+| ResNet-50 balanced EGC | 80.35 | 76.56 | 75.98 | 71.85 | 3.79 / 0.58 / 4.13 | 8.50 | graph 与 adaptation 均失败 |
+| DeiT-Small matched-heavy EGC | 77.52 | 77.94 | 77.52 | 76.92 | -0.42 / 0.42 / 0.60 | 0.60 | 接近但未过 0.5 gate |
+| DeiT-Small + matched-margin | 77.52 | 77.82 | 77.44 | 76.38 | -0.30 / 0.38 / 1.06 | 1.14 | 2k 通过未在 10k 复现 |
+| ResNet-50 + guarded replay | 同上 | 同上 | 同上 | 71.82 | 3.79 / 0.58 / 4.16 | 8.53 | 与不重配持平，无收益 |
+| DeiT-Small + guarded replay | 同上 | 同上 | 同上 | 76.67 | -0.42 / 0.42 / 0.85 | 0.85 | 2k 改善在 10k 反转 |
 
-RAOQ A-shift 的单组件 DeiT-Small PTQ 反例尤其重要。配对基线与 A-shift 都使用 W8A8、统一 ADC6、128-row tile、相同静态输入校准、gain-shift 搜索和 2,048 张验证图像。A-shift 将 12 个 GELU 后 `mlp.fc2` 的平均 ADC SQNR 从 24.38 提高到 26.67 dB，aggregate SQNR 从 25.35 提高到 25.97 dB，aggregate saturation 从 0.01829% 降至 0.01339%；但 HW top-1 从 17.29% 降到 14.16%，Clean-Q→HW gap 从 8.35 扩大到 11.13 point。这是“局部 SQNR 改善不保证任务改善”的直接反例，支持 downstream-weighted execution-graph score 的研究问题，但它本身不证明 EGC-QAT 有效。
+matched-margin 对 Clean-Q-correct 样本的 clean-to-HW flip indicator 给出逐样本上界，但 10k 结果说明代理上界不保证有限预算优化成功。它保留为理论与负消融，不进入当前完整方法。
+
+配置搜索进一步证明“校准目标更低”不是任务证据。checkpoint-anchored coordinate replay 在 64 张校准图上将 ResNet matched-KL 从 0.294 降到 0.121、DeiT 从 0.0408 降到 0.0289，却将 2k top-1 分别从未重配的 72.998/77.100 降到 71.191/76.514。32/32 search/guard 双单调门控将单提案恢复到 72.656/77.148，但 10k 为 71.82/76.67，仍未优于未重配的 71.85/76.92。候选完备搜索只作为选择过拟合反例。
+
+RAOQ 仍是强 baseline。兼容 execution graph、去除不兼容 A-shift 后的一轮 RAOQ-G pilot 得到 ResNet HW 70.07、DeiT HW 75.39；ResNet 的 Adapted-FP/Clean-Q 同时降到 51.17/50.00，因而被四态 gate 拒绝。完整 A-shift 在当前 generic mapped-range 语义上更出现 ResNet/DeiT HW 0.10/0.93 的不兼容反例。这些结果不能用来声称 RAOQ 普遍较弱；RAOQ-P 仍需按论文协议复现，RAOQ-G 仍需与 EGC 使用共享 clean-Q 初始化和 matched differentiated-forward budget。
 
 对应 artifacts：
 
-- 无 A-shift：`results/runs_v1_vision_reeval/20260722-225744-imagenet-qat-reeval-1c255399`；
-- static A-shift：`results/runs_v1_vision_reeval/20260722-225809-imagenet-qat-reeval-c8fcd4f6`；
-- ResNet `lambda_CQ=0.25`：`results/runs_v1_vision_reeval/20260722-212645-imagenet-qat-reeval-7d4ee5dd`；
-- DeiT-Small `lambda_CQ=0.25`：`results/runs_v1_vision_reeval/20260722-224052-imagenet-qat-reeval-07b7b227`。
+- ResNet balanced EGC：`results/runs_v1_vision/20260723-040159-imagenet-qat-reeval-c42f7514`；
+- DeiT-Small matched-heavy EGC：`results/runs_v1_vision/20260723-035603-imagenet-qat-reeval-48a80af1`；
+- DeiT-Small matched-margin：`results/runs_v1_vision/20260723-043308-imagenet-qat-reeval-6bbbc01a`；
+- ResNet/DeiT guarded 10k：`results/runs_v1_vision/20260723-050909-imagenet-qat-ptq_eval-aimc-13fb371c`、`results/runs_v1_vision/20260723-050927-imagenet-qat-ptq_eval-aimc-b2d65af8`；
+- ResNet/DeiT candidate-complete：`results/runs_v1_vision/20260723-044844-imagenet-qat-ptq_eval-aimc-2ba1e764`、`results/runs_v1_vision/20260723-044932-imagenet-qat-ptq_eval-aimc-f6d287c8`；
+- compatible RAOQ-G：`results/runs_v1_vision/20260723-024417-imagenet-qat-reeval-8439e2fc`、`results/runs_v1_vision/20260723-024454-imagenet-qat-reeval-fc848857`。
 
-这些结果支持 `lambda_CQ` 路径、三段 gap 报告和 task-aware 配置的必要性，但仍不构成方法有效性证明。
+这些结果验证四态 gate、checkpoint 状态契约和选择偏差审计是必要的，但仍不构成 EGC-QAT 的完整数据有效性证明。
 
 ## 8. Reviewer 风险与回答
 
@@ -171,9 +177,9 @@ RAOQ A-shift 的单组件 DeiT-Small PTQ 反例尤其重要。配对基线与 A-
 
 ## 9. 近期执行顺序
 
-1. `lambda_CQ` 与四状态 gap 已实现；下一步锁定是否采用 0.25 或自适应权重。
-2. static A-shift、逐层求和 W-reshape、均匀单候选 BitAug、cosine `lambda_b` 和严格带哈希的二阶段 checkpoint 已实现；下一步运行共享初始化的组合 RAOQ-G，并补 total differentiated-forward 匹配对照。
-3. ResNet-50/DeiT-Small 已完成一轮 V1 权重筛选；继续用独立 seed 检查趋势，只看三段 gap。
-4. 在 V2 用 50k train/full val 锁定配置，禁止从 formal seeds 调参。
-5. 在 V3 完成 ResNet-50、DeiT-Small、Swin-Tiny 的完整训练/完整验证和多 seeds。
-6. 视觉主结论锁定后，再把相同 generic graph 和 objective 转移到 TinyLlama/Mistral；LLM 负责验证 token-tail 机制，不替代视觉证据。
+1. 停止在 64 张配置校准集上增加 selector 自由度；local、single-proposal、coordinate、guard 全部保留为已锁定消融。
+2. 用三段约束而非架构特定固定权重锁定一个跨 CNN/ViT 的 QAT 目标，并在 8,192/32,768 pilot 上先验证优化稳定性。
+3. 从同一带哈希 clean-Q checkpoint 启动 EGC、vanilla graph QAT 和 RAOQ-G，匹配 differentiated forwards；RAOQ-P 单独按论文预算运行。
+4. 增加至少一个 CNN 和 Swin-Tiny/DeiT-Tiny；只有跨架构趋势成立后才进入 50k train/full val 冻结阶段。
+5. 在 V3 完成 ResNet-50、DeiT-Small、Swin-Tiny 和额外 CNN 的完整 ImageNet、多 software seeds 与硬件 seeds。
+6. 视觉主结论锁定后，再把相同 generic graph 和目标转移到 LLM；LLM 的 outlier/token-tail 机制不替代 CNN/ViT 证据。
