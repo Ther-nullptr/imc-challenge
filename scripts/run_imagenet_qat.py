@@ -1,0 +1,768 @@
+#!/usr/bin/env python
+from __future__ import annotations
+
+import argparse
+from dataclasses import replace
+from itertools import islice
+import sys
+from pathlib import Path
+
+import torch
+import torch.nn.functional as F
+from torch.utils.data import DataLoader
+from transformers import AutoConfig, AutoImageProcessor, AutoModelForImageClassification
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from imc_challenge.datasets import ImageNetTxtDataset, sample_records, select_subset
+from imc_challenge.evaluation import evaluate_classifier
+from imc_challenge.instrumentation import coverage_profile
+from imc_challenge.model_utils import resolve_device, resolve_path
+from imc_challenge.qat import (
+    DEFAULT_QAT_TARGET_TYPES,
+    QATConfig,
+    QATWrapper,
+    adc_observer_summaries,
+    enable_adc_observers,
+    reset_hardware_random_states,
+    set_qat_config,
+    wrap_qat_model,
+)
+from imc_challenge.range_calibration import calibrate_model_gain_shifts
+from imc_challenge.robust_loss import empirical_cvar, hardware_excess
+from imc_challenge.trace import RunTrace
+
+
+def build_argparser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="ImageNet PTQ/QAT with CIM simulation backends."
+    )
+    parser.add_argument("--model-path", default="~/models/deit-tiny-patch16-224")
+    parser.add_argument("--train-root", default="/data/ImageNet/train")
+    parser.add_argument("--train-label-file", default="/data/ImageNet/train.txt")
+    parser.add_argument("--val-root", default="/data/ImageNet/ILSVRC2012_img_val")
+    parser.add_argument("--val-label-file", default="/data/ImageNet/val.txt")
+    parser.add_argument(
+        "--init", choices=["pretrained", "random"], default="pretrained"
+    )
+    parser.add_argument(
+        "--mode", choices=["ptq_eval", "qat_finetune"], default="ptq_eval"
+    )
+    parser.add_argument("--backend", choices=["fake", "aimc", "dimc"], default="aimc")
+    parser.add_argument(
+        "--aimc-datapath",
+        choices=["generic_tile", "jia_bpbs"],
+        default="generic_tile",
+        help="Generic multi-bit tile abstraction or Jia-style AND/BPBS bit-plane dataflow.",
+    )
+    parser.add_argument(
+        "--generic-implementation",
+        choices=["reference", "vectorized", "auto"],
+        default="auto",
+    )
+    parser.add_argument("--input-bits", type=int, default=8)
+    parser.add_argument("--weight-bits", type=int, default=8)
+    parser.add_argument("--adc-bits", type=int, default=None)
+    parser.add_argument("--adc-mode", choices=["dynamic", "fixed"], default="dynamic")
+    parser.add_argument("--adc-clip", type=float, default=None)
+    parser.add_argument("--adc-step", type=float, default=None)
+    parser.add_argument("--alpha", type=float, default=0.0)
+    parser.add_argument("--noise-std", type=float, default=0.0)
+    parser.add_argument("--ir-drop", type=float, default=0.0)
+    parser.add_argument("--compensate", action="store_true")
+    parser.add_argument("--bit-flip-prob", type=float, default=0.0)
+    parser.add_argument("--stuck-at-prob", type=float, default=0.0)
+    parser.add_argument("--tile-rows", type=int, default=128)
+    parser.add_argument(
+        "--bpbs-implementation",
+        choices=["reference", "vectorized"],
+        default="vectorized",
+        help="Slow bit-true loop or tensorized CPU/CUDA BPBS operator.",
+    )
+    parser.add_argument(
+        "--bpbs-full-scale-rows",
+        type=int,
+        default=None,
+        help="Configured binary column count at ADC full scale; defaults to active rows per tile.",
+    )
+    parser.add_argument("--bpbs-max-plane-elements", type=int, default=33_554_432)
+    parser.add_argument("--adc-gain-mismatch-std", type=float, default=0.0)
+    parser.add_argument("--adc-offset-mismatch-std-lsb", type=float, default=0.0)
+    parser.add_argument("--adc-inl-std-lsb", type=float, default=0.0)
+    parser.add_argument(
+        "--adc-mismatch-sharing",
+        choices=["layer", "row_tile"],
+        default="layer",
+    )
+    parser.add_argument("--adc-read-noise-std-lsb", type=float, default=0.0)
+    parser.add_argument(
+        "--record-adc-metrics",
+        action="store_true",
+        help="Record per-layer statistics at physical ADC conversion nodes during evaluation.",
+    )
+    parser.add_argument("--adc-observer-max-samples", type=int, default=65_536)
+    parser.add_argument(
+        "--cubic-granularity",
+        choices=["tensor", "channel"],
+        default="tensor",
+        help="AIMC cubic calibration scale for Linear tile MVM. Use channel with --channel-axis -1 for hidden-state calibration.",
+    )
+    parser.add_argument("--channel-axis", type=int, default=1)
+    parser.add_argument("--no-fast-ops", action="store_true")
+    parser.add_argument(
+        "--protect-layer-patterns",
+        default="",
+        help="Comma-separated regex patterns for layers kept on a high-SNR/digital path.",
+    )
+    parser.add_argument("--epochs", type=int, default=1)
+    parser.add_argument("--train-limit", type=int, default=None)
+    parser.add_argument("--val-limit", type=int, default=None)
+    parser.add_argument("--formal-full-data", action="store_true")
+    parser.add_argument("--manifest-limit", type=int, default=128)
+    parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--num-workers", type=int, default=2)
+    parser.add_argument("--lr", type=float, default=5e-5)
+    parser.add_argument("--classifier-only", action="store_true")
+    parser.add_argument("--progressive-alpha", action="store_true")
+    parser.add_argument("--ce-weight", type=float, default=1.0)
+    parser.add_argument("--distill-weight", type=float, default=0.0)
+    parser.add_argument("--distill-temperature", type=float, default=2.0)
+    parser.add_argument(
+        "--adc-bitaug-bits",
+        default="",
+        help="Comma-separated auxiliary ADC bit precisions sampled during QAT, e.g. 5,7,8.",
+    )
+    parser.add_argument("--adc-bitaug-weight", type=float, default=0.0)
+    parser.add_argument(
+        "--adc-clipaug-factors",
+        default="",
+        help="Comma-separated fixed-ADC clip multipliers sampled during QAT, e.g. 0.9,1.1.",
+    )
+    parser.add_argument("--adc-clipaug-weight", type=float, default=0.0)
+    parser.add_argument("--w-reshape-weight", type=float, default=0.0)
+    parser.add_argument("--hardware-states-per-batch", type=int, default=1)
+    parser.add_argument("--cvar-weight", type=float, default=0.0)
+    parser.add_argument("--cvar-tau", type=float, default=0.9)
+    parser.add_argument("--hardware-state-range-jitter", type=float, default=0.0)
+    parser.add_argument(
+        "--static-hardware-seeds",
+        default="",
+        help="Comma-separated hardware-state seeds; ADC precision remains fixed.",
+    )
+    parser.add_argument("--calibrate-adc-gain-shifts", action="store_true")
+    parser.add_argument(
+        "--adc-gain-shift-candidates",
+        default="-2,-1,0,1,2",
+        help="Comma-separated power-of-two gain exponents for generic fixed-ADC calibration.",
+    )
+    parser.add_argument("--range-calibration-batches", type=int, default=4)
+    parser.add_argument("--range-saturation-weight", type=float, default=1.0)
+    parser.add_argument("--range-cost-weight", type=float, default=0.0)
+    parser.add_argument("--range-observer-max-samples", type=int, default=4096)
+    parser.add_argument("--device", default="auto")
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--results-dir", default="results/runs")
+    parser.add_argument("--save-checkpoint", action="store_true")
+    return parser
+
+
+def make_model(model_path: Path, init: str):
+    if init == "pretrained":
+        return AutoModelForImageClassification.from_pretrained(
+            model_path, local_files_only=True
+        )
+    config = AutoConfig.from_pretrained(model_path, local_files_only=True)
+    return AutoModelForImageClassification.from_config(config)
+
+
+def trainable_parameters(model: torch.nn.Module, classifier_only: bool):
+    if not classifier_only:
+        return model.parameters()
+    for param in model.parameters():
+        param.requires_grad = False
+    for name, param in model.named_parameters():
+        if "classifier" in name or "head" in name:
+            param.requires_grad = True
+    return [param for param in model.parameters() if param.requires_grad]
+
+
+def compute_qat_loss(
+    logits: torch.Tensor,
+    labels: torch.Tensor,
+    teacher_logits: torch.Tensor | None = None,
+    ce_weight: float = 1.0,
+    distill_weight: float = 0.0,
+    temperature: float = 2.0,
+) -> torch.Tensor:
+    loss = ce_weight * F.cross_entropy(logits, labels)
+    if teacher_logits is None or distill_weight == 0.0:
+        return loss
+    if temperature <= 0:
+        raise ValueError("temperature must be positive")
+    distill = F.kl_div(
+        F.log_softmax(logits / temperature, dim=-1),
+        F.softmax(teacher_logits / temperature, dim=-1),
+        reduction="batchmean",
+    ) * (temperature**2)
+    return loss + distill_weight * distill
+
+
+def make_qat_config(args, alpha: float) -> QATConfig:
+    return QATConfig(
+        input_bits=args.input_bits,
+        weight_bits=args.weight_bits,
+        adc_bits=args.adc_bits,
+        adc_mode=args.adc_mode,
+        adc_clip=args.adc_clip,
+        adc_step=args.adc_step,
+        backend=args.backend,
+        aimc_datapath=args.aimc_datapath,
+        generic_implementation=args.generic_implementation,
+        tile_rows=args.tile_rows,
+        alpha=alpha,
+        cubic_granularity=args.cubic_granularity,
+        channel_axis=args.channel_axis,
+        noise_std=args.noise_std,
+        ir_drop=args.ir_drop,
+        bit_flip_prob=args.bit_flip_prob,
+        stuck_at_prob=args.stuck_at_prob,
+        bpbs_implementation=args.bpbs_implementation,
+        bpbs_full_scale_rows=args.bpbs_full_scale_rows,
+        bpbs_max_plane_elements=args.bpbs_max_plane_elements,
+        adc_gain_mismatch_std=args.adc_gain_mismatch_std,
+        adc_offset_mismatch_std_lsb=args.adc_offset_mismatch_std_lsb,
+        adc_inl_std_lsb=args.adc_inl_std_lsb,
+        adc_mismatch_sharing=args.adc_mismatch_sharing,
+        adc_read_noise_std_lsb=args.adc_read_noise_std_lsb,
+        seed=args.seed,
+        fast_ops=not args.no_fast_ops,
+        compensate=args.compensate,
+    )
+
+
+def parse_patterns(value: str) -> tuple[str, ...]:
+    return tuple(item.strip() for item in value.split(",") if item.strip())
+
+
+def validate_data_protocol(args: argparse.Namespace) -> str:
+    if args.formal_full_data and (
+        args.train_limit is not None or args.val_limit is not None
+    ):
+        raise ValueError("--formal-full-data rejects --train-limit and --val-limit")
+    return "formal_full" if args.formal_full_data else "pilot_or_diagnostic"
+
+
+def parse_int_list(value: str) -> tuple[int, ...]:
+    return tuple(int(item.strip()) for item in value.split(",") if item.strip())
+
+
+def parse_float_list(value: str) -> tuple[float, ...]:
+    values = tuple(float(item.strip()) for item in value.split(",") if item.strip())
+    if any(item <= 0.0 for item in values):
+        raise ValueError("all float-list values must be positive")
+    return values
+
+
+def clean_qat_config(hardware: QATConfig) -> QATConfig:
+    return replace(
+        hardware,
+        backend="fake",
+        adc_bits=None,
+        alpha=0.0,
+        noise_std=0.0,
+        ir_drop=0.0,
+        bit_flip_prob=0.0,
+        stuck_at_prob=0.0,
+        adc_gain_mismatch_std=0.0,
+        adc_offset_mismatch_std_lsb=0.0,
+        adc_inl_std_lsb=0.0,
+        adc_read_noise_std_lsb=0.0,
+        compensate=False,
+    )
+
+
+def range_calibration_hardware_config(hardware: QATConfig) -> QATConfig:
+    """Keep deterministic hardware response while removing sampled error."""
+
+    return replace(
+        hardware,
+        noise_std=0.0,
+        bit_flip_prob=0.0,
+        stuck_at_prob=0.0,
+        adc_gain_mismatch_std=0.0,
+        adc_offset_mismatch_std_lsb=0.0,
+        adc_inl_std_lsb=0.0,
+        adc_read_noise_std_lsb=0.0,
+    )
+
+
+def build_hardware_state_configs(
+    primary: QATConfig,
+    *,
+    states_per_batch: int,
+    hardware_seeds: tuple[int, ...],
+    range_jitter: float,
+    global_step: int,
+) -> tuple[QATConfig, ...]:
+    if states_per_batch <= 0:
+        raise ValueError("states_per_batch must be positive")
+    if range_jitter < 0.0 or range_jitter >= 1.0:
+        raise ValueError("range_jitter must satisfy 0 <= jitter < 1")
+    if range_jitter and primary.aimc_datapath == "jia_bpbs":
+        raise ValueError(
+            "range jitter is not a Jia BPBS hardware knob; vary hardware seeds "
+            "or calibrate row partition instead"
+        )
+    if range_jitter and primary.adc_clip is None and primary.adc_step is None:
+        raise ValueError("range jitter requires a fixed ADC clip or step")
+    seeds = hardware_seeds or ((primary.seed if primary.seed is not None else 0),)
+    configs = []
+    for state_index in range(states_per_batch):
+        seed_index = global_step * states_per_batch + state_index
+        seed = seeds[seed_index % len(seeds)]
+        normalized = (
+            0.0
+            if states_per_batch == 1
+            else -1.0 + 2.0 * state_index / (states_per_batch - 1)
+        )
+        factor = 1.0 + range_jitter * normalized
+        configs.append(
+            replace(
+                primary,
+                seed=seed,
+                adc_clip=None
+                if primary.adc_clip is None
+                else primary.adc_clip * factor,
+                adc_step=None
+                if primary.adc_step is None
+                else primary.adc_step * factor,
+            )
+        )
+    if any(config.adc_bits != primary.adc_bits for config in configs):
+        raise AssertionError("hardware-state sampling changed ADC precision")
+    return tuple(configs)
+
+
+def compute_multi_state_qat_loss(
+    model: torch.nn.Module,
+    inputs: dict[str, torch.Tensor],
+    labels: torch.Tensor,
+    *,
+    primary_config: QATConfig,
+    hardware_configs: tuple[QATConfig, ...],
+    teacher_logits: torch.Tensor | None = None,
+    ce_weight: float = 1.0,
+    distill_weight: float = 0.0,
+    temperature: float = 2.0,
+    cvar_weight: float = 0.0,
+    cvar_tau: float = 0.9,
+) -> torch.Tensor:
+    if not hardware_configs:
+        raise ValueError("at least one hardware state is required")
+    if cvar_weight < 0.0:
+        raise ValueError("cvar_weight must be nonnegative")
+    if any(config.adc_bits != primary_config.adc_bits for config in hardware_configs):
+        raise ValueError("all hardware states must retain the target ADC precision")
+
+    cpu_rng_state = torch.get_rng_state()
+    cuda_devices = {
+        tensor.device
+        for tensor in inputs.values()
+        if torch.is_tensor(tensor) and tensor.is_cuda
+    }
+    cuda_rng_states = {
+        device: torch.cuda.get_rng_state(device) for device in cuda_devices
+    }
+
+    def restore_rng_state() -> None:
+        torch.set_rng_state(cpu_rng_state)
+        for device, state in cuda_rng_states.items():
+            torch.cuda.set_rng_state(state, device)
+
+    batch_norm_states = [
+        (module, module.training)
+        for module in model.modules()
+        if isinstance(module, torch.nn.modules.batchnorm._BatchNorm)
+    ]
+    for module, _ in batch_norm_states:
+        module.training = False
+    clean_losses = None
+    try:
+        if cvar_weight:
+            set_qat_config(model, clean_qat_config(primary_config))
+            restore_rng_state()
+            with torch.no_grad():
+                clean_logits = model(**inputs).logits
+                clean_losses = F.cross_entropy(clean_logits, labels, reduction="none")
+        task_losses = []
+        excess_losses = []
+        for hardware_config in hardware_configs:
+            set_qat_config(model, hardware_config)
+            restore_rng_state()
+            hardware_logits = model(**inputs).logits
+            task_losses.append(
+                compute_qat_loss(
+                    hardware_logits,
+                    labels,
+                    teacher_logits=teacher_logits,
+                    ce_weight=ce_weight,
+                    distill_weight=distill_weight,
+                    temperature=temperature,
+                )
+            )
+            if clean_losses is not None:
+                hardware_losses = F.cross_entropy(
+                    hardware_logits, labels, reduction="none"
+                )
+                excess_losses.append(hardware_excess(hardware_losses, clean_losses))
+        loss = torch.stack(task_losses).mean()
+        if excess_losses:
+            loss = loss + cvar_weight * empirical_cvar(
+                torch.cat(excess_losses), tau=cvar_tau
+            )
+        return loss
+    finally:
+        set_qat_config(model, primary_config)
+        for module, training in batch_norm_states:
+            module.training = training
+
+
+def weight_kurtosis_loss(model: torch.nn.Module) -> torch.Tensor:
+    from imc_challenge.qat import QATWrapper
+
+    losses = []
+    for module in model.modules():
+        if not isinstance(module, QATWrapper):
+            continue
+        weight = module.module.weight
+        centered = weight - weight.mean()
+        std = centered.detach().std().clamp_min(1e-6)
+        losses.append(torch.mean((centered / std).pow(4)))
+    if not losses:
+        return torch.zeros((), device=next(model.parameters()).device)
+    return torch.stack(losses).mean()
+
+
+def main() -> None:
+    args = build_argparser().parse_args()
+    data_protocol = validate_data_protocol(args)
+    torch.manual_seed(args.seed)
+    device = resolve_device(args.device)
+    model_path = resolve_path(args.model_path)
+    processor = AutoImageProcessor.from_pretrained(model_path, local_files_only=True)
+
+    def collate(raw_batch):
+        images, labels, paths = zip(*raw_batch)
+        inputs = processor(images=list(images), return_tensors="pt")
+        return (
+            inputs,
+            torch.tensor(labels, dtype=torch.long),
+            [str(path) for path in paths],
+        )
+
+    val_dataset = select_subset(
+        ImageNetTxtDataset(args.val_root, args.val_label_file),
+        args.val_limit,
+        args.seed,
+    )
+    val_loader = DataLoader(
+        val_dataset,
+        batch_size=args.batch_size,
+        shuffle=False,
+        num_workers=args.num_workers,
+        collate_fn=lambda batch: batch,
+        pin_memory=device.type == "cuda",
+    )
+    model = make_model(model_path, args.init).to(device)
+    teacher = None
+    if args.mode == "qat_finetune" and args.distill_weight > 0.0:
+        teacher = make_model(model_path, "pretrained").to(device).eval()
+        for param in teacher.parameters():
+            param.requires_grad = False
+    protected_patterns = parse_patterns(args.protect_layer_patterns)
+    wrap_qat_model(
+        model,
+        make_qat_config(args, args.alpha),
+        exclude_name_patterns=protected_patterns,
+    )
+    profile_raw_batch = next(iter(val_loader))[:1]
+    profile_inputs, _, _ = collate(profile_raw_batch)
+    profile_inputs = {
+        key: value.to(device, non_blocking=True)
+        for key, value in profile_inputs.items()
+    }
+    coverage_details = coverage_profile(
+        model,
+        example_kwargs=profile_inputs,
+        wrapper_types=(QATWrapper,),
+        target_types=DEFAULT_QAT_TARGET_TYPES,
+    )
+    reset_hardware_random_states(model)
+    coverage = {
+        key: value for key, value in coverage_details.items() if key != "layers"
+    }
+    adc_semantics = (
+        "bpbs_unsigned_count" if args.aimc_datapath == "jia_bpbs" else args.adc_mode
+    )
+    trace = RunTrace.create(
+        args.results_dir,
+        f"imagenet-qat-{args.mode}-{args.backend}",
+        vars(args)
+        | {"adc_semantics": adc_semantics, "data_protocol": data_protocol}
+        | coverage,
+    )
+    trace.write_csv("coverage_layers.csv", coverage_details["layers"])
+    trace.write_json("coverage_summary.json", coverage)
+    trace.write_dataset_manifest(
+        "imagenet-val",
+        args.val_root,
+        sample_records(val_dataset, max_samples=args.manifest_limit),
+    )
+
+    if args.calibrate_adc_gain_shifts:
+        if args.range_calibration_batches <= 0:
+            raise ValueError("range-calibration-batches must be positive")
+        if args.range_saturation_weight < 0.0 or args.range_cost_weight < 0.0:
+            raise ValueError("range calibration penalty weights must be nonnegative")
+        calibration_dataset = select_subset(
+            ImageNetTxtDataset(args.train_root, args.train_label_file),
+            args.train_limit,
+            args.seed,
+        )
+        calibration_loader = DataLoader(
+            calibration_dataset,
+            batch_size=args.batch_size,
+            shuffle=False,
+            num_workers=args.num_workers,
+            collate_fn=lambda batch: batch,
+            pin_memory=device.type == "cuda",
+        )
+        trace.write_json(
+            "range_calibration_dataset_manifest.json",
+            {
+                "name": "imagenet-train-range-calibration",
+                "root": args.train_root,
+                "num_samples": len(calibration_dataset),
+                "max_batches": args.range_calibration_batches,
+                "samples": sample_records(
+                    calibration_dataset, max_samples=args.manifest_limit
+                ),
+            },
+        )
+        primary_qat_config = make_qat_config(args, args.alpha)
+
+        def calibration_loss(active_model, raw_batch):
+            inputs, labels, _ = collate(raw_batch)
+            inputs = {
+                key: value.to(device, non_blocking=True)
+                for key, value in inputs.items()
+            }
+            labels = labels.to(device, non_blocking=True)
+            return F.cross_entropy(active_model(**inputs).logits, labels)
+
+        calibration_rows = calibrate_model_gain_shifts(
+            model,
+            islice(calibration_loader, args.range_calibration_batches),
+            loss_closure=calibration_loss,
+            clean_config=clean_qat_config(primary_qat_config),
+            hardware_config=range_calibration_hardware_config(primary_qat_config),
+            gain_shifts=parse_int_list(args.adc_gain_shift_candidates),
+            saturation_weight=args.range_saturation_weight,
+            cost_weight=args.range_cost_weight,
+            observer_max_samples=args.range_observer_max_samples,
+        )
+        trace.write_csv("range_calibration.csv", calibration_rows)
+        trace.write_json(
+            "adc_gain_shifts.json",
+            {
+                str(row["layer_name"]): int(row["gain_shift"])
+                for row in calibration_rows
+                if row["selected"]
+            },
+        )
+        set_qat_config(model, primary_qat_config)
+        reset_hardware_random_states(model)
+
+    if args.mode == "qat_finetune":
+        train_dataset = select_subset(
+            ImageNetTxtDataset(args.train_root, args.train_label_file),
+            args.train_limit,
+            args.seed,
+        )
+        trace.write_json(
+            "train_dataset_manifest.json",
+            {
+                "name": "imagenet-train",
+                "root": args.train_root,
+                "num_samples": len(train_dataset),
+                "samples": sample_records(
+                    train_dataset, max_samples=args.manifest_limit
+                ),
+            },
+        )
+        train_loader = DataLoader(
+            train_dataset,
+            batch_size=args.batch_size,
+            shuffle=True,
+            num_workers=args.num_workers,
+            collate_fn=lambda batch: batch,
+            pin_memory=device.type == "cuda",
+        )
+        optimizer = torch.optim.AdamW(
+            trainable_parameters(model, args.classifier_only), lr=args.lr
+        )
+        bitaug_bits = parse_int_list(args.adc_bitaug_bits)
+        clipaug_factors = parse_float_list(args.adc_clipaug_factors)
+        hardware_seeds = parse_int_list(args.static_hardware_seeds)
+        if args.hardware_states_per_batch <= 0:
+            raise ValueError("hardware-states-per-batch must be positive")
+        if args.cvar_weight < 0.0:
+            raise ValueError("cvar-weight must be nonnegative")
+        if args.backend != "aimc" and (
+            args.hardware_states_per_batch > 1 or args.cvar_weight
+        ):
+            raise ValueError("multi-state CVaR QAT currently requires backend=aimc")
+        for epoch in range(args.epochs):
+            alpha = (
+                args.alpha * float(epoch + 1) / max(args.epochs, 1)
+                if args.progressive_alpha
+                else args.alpha
+            )
+            primary_qat_config = make_qat_config(args, alpha)
+            set_qat_config(model, primary_qat_config)
+            model.train()
+            total_loss = 0.0
+            total = 0
+            for step, raw_batch in enumerate(train_loader):
+                inputs, labels, _ = collate(raw_batch)
+                inputs = {
+                    key: value.to(device, non_blocking=True)
+                    for key, value in inputs.items()
+                }
+                labels = labels.to(device, non_blocking=True)
+                optimizer.zero_grad(set_to_none=True)
+                teacher_logits = None
+                if teacher is not None:
+                    with torch.no_grad():
+                        teacher_logits = teacher(**inputs).logits
+                global_step = epoch * len(train_loader) + step
+                use_multi_state = (
+                    args.hardware_states_per_batch > 1 or args.cvar_weight > 0.0
+                )
+                if use_multi_state:
+                    hardware_configs = build_hardware_state_configs(
+                        primary_qat_config,
+                        states_per_batch=args.hardware_states_per_batch,
+                        hardware_seeds=hardware_seeds,
+                        range_jitter=args.hardware_state_range_jitter,
+                        global_step=global_step,
+                    )
+                    loss = compute_multi_state_qat_loss(
+                        model,
+                        inputs,
+                        labels,
+                        primary_config=primary_qat_config,
+                        hardware_configs=hardware_configs,
+                        teacher_logits=teacher_logits,
+                        ce_weight=args.ce_weight,
+                        distill_weight=args.distill_weight,
+                        temperature=args.distill_temperature,
+                        cvar_weight=args.cvar_weight,
+                        cvar_tau=args.cvar_tau,
+                    )
+                else:
+                    logits = model(**inputs).logits
+                    loss = compute_qat_loss(
+                        logits,
+                        labels,
+                        teacher_logits=teacher_logits,
+                        ce_weight=args.ce_weight,
+                        distill_weight=args.distill_weight,
+                        temperature=args.distill_temperature,
+                    )
+                if args.w_reshape_weight:
+                    loss = loss + args.w_reshape_weight * weight_kurtosis_loss(model)
+                if args.adc_bitaug_weight and bitaug_bits:
+                    bit = bitaug_bits[
+                        (epoch * len(train_loader) + step) % len(bitaug_bits)
+                    ]
+                    set_qat_config(model, replace(primary_qat_config, adc_bits=bit))
+                    aug_logits = model(**inputs).logits
+                    aug_loss = compute_qat_loss(
+                        aug_logits,
+                        labels,
+                        teacher_logits=teacher_logits,
+                        ce_weight=args.ce_weight,
+                        distill_weight=args.distill_weight,
+                        temperature=args.distill_temperature,
+                    )
+                    loss = loss + args.adc_bitaug_weight * aug_loss
+                    set_qat_config(model, primary_qat_config)
+                if (
+                    args.adc_clipaug_weight
+                    and clipaug_factors
+                    and primary_qat_config.adc_clip is not None
+                ):
+                    factor = clipaug_factors[
+                        (epoch * len(train_loader) + step) % len(clipaug_factors)
+                    ]
+                    set_qat_config(
+                        model,
+                        replace(
+                            primary_qat_config,
+                            adc_clip=primary_qat_config.adc_clip * factor,
+                        ),
+                    )
+                    aug_logits = model(**inputs).logits
+                    aug_loss = compute_qat_loss(
+                        aug_logits,
+                        labels,
+                        teacher_logits=teacher_logits,
+                        ce_weight=args.ce_weight,
+                        distill_weight=args.distill_weight,
+                        temperature=args.distill_temperature,
+                    )
+                    loss = loss + args.adc_clipaug_weight * aug_loss
+                    set_qat_config(model, primary_qat_config)
+                loss.backward()
+                optimizer.step()
+                total_loss += float(loss.item()) * labels.numel()
+                total += labels.numel()
+            set_qat_config(model, primary_qat_config)
+            if args.record_adc_metrics and args.backend == "aimc":
+                enable_adc_observers(model, max_samples=args.adc_observer_max_samples)
+            metrics = evaluate_classifier(model, val_loader, device, collate)
+            if args.record_adc_metrics and args.backend == "aimc":
+                adc_rows = adc_observer_summaries(model)
+                trace.write_csv(f"adc_layer_metrics_epoch_{epoch}.csv", adc_rows)
+                trace.write_csv("adc_layer_metrics.csv", adc_rows)
+            trace.append_metric(
+                {
+                    "epoch": epoch,
+                    "alpha": alpha,
+                    "train_loss": total_loss / max(total, 1),
+                    **coverage,
+                    **metrics,
+                }
+            )
+            print({"epoch": epoch, "alpha": alpha, **metrics})
+    else:
+        if args.record_adc_metrics and args.backend == "aimc":
+            enable_adc_observers(model, max_samples=args.adc_observer_max_samples)
+        metrics = evaluate_classifier(model, val_loader, device, collate)
+        if args.record_adc_metrics and args.backend == "aimc":
+            trace.write_csv("adc_layer_metrics.csv", adc_observer_summaries(model))
+        trace.append_metric(
+            {"epoch": -1, "alpha": args.alpha, "train_loss": 0.0, **coverage, **metrics}
+        )
+        print(metrics)
+
+    if args.save_checkpoint:
+        torch.save(model.state_dict(), trace.run_dir / "model_state.pt")
+    trace.finalize()
+    print(f"run_dir={trace.run_dir}")
+
+
+if __name__ == "__main__":
+    main()

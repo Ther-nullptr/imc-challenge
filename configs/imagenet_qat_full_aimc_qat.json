@@ -1,0 +1,20 @@
+{
+  "script": "scripts/run_imagenet_qat.py",
+  "mode": "qat_finetune",
+  "backend": "aimc",
+  "model_path": "~/models/deit-tiny-patch16-224",
+  "train_root": "/data/ImageNet/train",
+  "train_label_file": "/data/ImageNet/train.txt",
+  "val_root": "/data/ImageNet/ILSVRC2012_img_val",
+  "val_label_file": "/data/ImageNet/val.txt",
+  "input_bits": 8,
+  "weight_bits": 8,
+  "alpha": 0.1,
+  "tile_rows": 128,
+  "train_limit": 2048,
+  "val_limit": null,
+  "epochs": 1,
+  "batch_size": 32,
+  "lr": 0.00005,
+  "device": "cuda"
+}

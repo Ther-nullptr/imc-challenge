@@ -1,0 +1,68 @@
+\section{Experiments}
+
+\subsection{Protocol and Claim Gates}
+
+The primary visual suite contains DeiT-Tiny, ResNet-50, DeiT-Small, and Swin-Tiny on ImageNet-1k. The language suite starts with TinyLlama and a base 7B model on a declared training corpus and WikiText-2 test \cite{touvron2021deit,he2016resnet,liu2021swin,merity2017wikitext}. Pilot experiments use fixed, disjoint subsets only to reject configurations. Formal visual QAT uses the complete ImageNet training split and all 50,000 validation images; formal language evaluation aggregates NLL over every valid test token under one locked sliding-window protocol. No hyperparameter is selected on the final validation or test labels.
+
+We use W8A8 to isolate ADC effects, W6A6 as a more aggressive setting, and W4A4 as a failure boundary. Each run uses one uniform ADC precision; the main sweep covers 4, 6, and 8 bits. The generic tiled graph is the primary hardware-general instance. Jia-style BPBS is reported in a separate case-study table with row count, $N_{\mathrm{FS}}$, tile count, and ADC conversions per logical output. The published prototype is evaluated at its physical 8-bit ADC setting; lower widths are labeled counterfactual. Generic and BPBS task metrics are never pooled as if they shared one noise model.
+
+Every formal checkpoint is trained with three software seeds and evaluated under at least five hardware seeds when noise is stochastic. We report task mean, standard deviation, and worst hardware seed; ADC saturation, code utilization, SQNR, and high conversion-input quantiles; module, parameter, and profiled-MAC coverage; and end-to-end throughput and peak memory. Raw PPL is always computed from total NLL and token count. Trimmed or finite-only PPL and IQR outlier counts are diagnostics and never replace a diverged headline run.
+
+The baselines are full precision, clean W/A quantization with ADC disabled, naive fixed-range ADC, local-MSE or percentile calibration, mean hardware QAT, progressive or clip-augmented QAT, and RAOQ components \cite{zhang2024raoq}. SmoothQuant, OmniQuant, and QuaRot are language-model outlier baselines \cite{xiao2023smoothquant,shao2024omniquant,ashkboos2024quarot}. Ablations isolate downstream range selection, saturation and cost penalties, raw-loss versus hardware-excess CVaR, $K$ and $\tau$, static versus dynamic errors, tile rows, operand precision, and each execution graph. Dynamic-range ADC, inverse response, mixed precision, and clean-layer protection are reported only as diagnostic oracles.
+
+We label a visual setting near baseline only if W8A8 with a 6- or 8-bit ADC is within 0.5 top-1 percentage points of full precision on at least two architectures and its worst hardware seed is within 1.0 point, under near-complete eligible-MAC coverage. For language models, the candidate gate is $\Delta\mathrm{NLL}\leq0.02$ or PPL ratio at most 1.02 relative to the same merged adapted weights with quantization wrappers removed, with the unadapted base checkpoint reported separately. Runs that improve a naive ADC but miss these gates are described only as reducing the gap.
+
+\subsection{Verified Simulator and CUDA Evidence}
+
+Small-matrix tests cover one and multiple tiles, saturation, bias placement, grouped convolution lowering, two's-complement decomposition, unsigned population-count conversion, static-state replay, dynamic-state advance, and CPU/CUDA parity. At the model level, a diagnostic DeiT-Tiny run routes all 74 eligible modules and 100\% of profiled eligible MACs through the generic graph while jointly executing two-state tail QAT and conversion telemetry. This verifies wiring and coverage, not accuracy.
+
+On an RTX 6000 Ada, a generic W8A8 tiled linear operator with input shape $[8,128,768]$, weight shape $[768,768]$, 128-row tiles, and a 6-bit ADC runs in 0.358 ms versus 1.983 ms for the reference path, a 5.54$\times$ operator-forward speedup with zero numerical difference. A forward--backward benchmark on shape $[2,128,5632]\times[2048,5632]$ detaches the expensive hardware replay and merges it with a linear STE surrogate. It runs in 1.347 ms versus 1.487 ms for retaining the full hardware graph, a 1.10$\times$ training-step speedup and 0.85\% peak-memory reduction; BF16 output and replay errors are zero, with input and weight gradient errors below $2.5\times10^{-4}$. A separate Jia-style W8A8 BPBS benchmark uses shape $[8,16,128]\times[128,128]$, 63-row tiles, $N_{\mathrm{FS}}=63$, and a counterfactual 6-bit ADC.  The exact-count condition in Eq.~\eqref{eq:bpbs-exact} permits a CUDA integer-matrix-multiply path that runs in 0.0668 ms versus 25.492 ms for the bit-plane reference, a 381.62$\times$ speedup with zero numerical difference.  Enabling transfer error, read noise, or conversion telemetry automatically restores the explicit bit-plane path. These are shape-specific software-operator microbenchmarks, not end-to-end QAT speedups, and the two hardware instances are not pooled.  The algebraic CUDA shortcut also does not imply that physical BPBS hardware can omit its $Tb_xb_w$ conversions.
+
+The BPBS CUDA sweep covers ADC4/6/8, four row partitions, and five hardware seeds. For independent read noise, observed integer-MVM ADC SQNR differs from Eq.~\eqref{eq:bpbs-var} by at most 0.743 dB across the tested configurations. The scenario using 0.68-LSB noise borrows only the measured noise scale from the JSSC prototype, while residual INL is synthetic; neither sweep is a measured low-bit chip result.  An independent observer run over all 155 mapped TinyLlama linear operators records 36.20 billion population-count conversions with zero saturation and zero ADC NMSE under the ideal 63-row/6-bit codebook.  This validates Eq.~\eqref{eq:bpbs-exact}; it does not validate unmodeled silicon effects.
+
+\subsection{Full-Data BPBS Case Study}
+
+Table~\ref{tab:llm-formal} reports corrected direct-hardware reevaluation on the complete declared WikiText-2 splits. ``CQ'' is the same merged W8A8 model with ADC and device effects disabled; ``Adapt-FP'' unwraps quantization after merging the same low-rank update; ``Base-FP'' is the unadapted checkpoint. All eligible layers and 100\% of profiled eligible MACs are mapped. The candidate gate compares HW against Adapt-FP and separately rejects loss of the original Base-FP model.
+
+\begin{table}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{2pt}
+\caption{Full-data Jia-style BPBS W8A8 results with a counterfactual 6-bit ADC and $N_{\mathrm{FS}}=63$. Standard deviation is across three software seeds; one-seed rows are diagnostics.}
+\label{tab:llm-formal}
+\begin{tabular}{lrrrrrr}
+\toprule
+Model & Seeds & HW PPL & CQ & Adapt-FP & Base-FP & Gate \\
+\midrule
+TinyLlama & 3 & $8.268{\pm}0.007$ & 8.274 & 8.257 & 12.626 & pass \\
+Gemma-2B & 1 & 11.298 & 11.318 & 10.981 & 140.267 & fail \\
+Qwen2.5-3B & 1 & 1208.29 & 1209.49 & 1201.62 & 14.166 & fail \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+TinyLlama uses 2,837,841 training, 296,204 validation, and 337,111 test targets. Its mean HW/Adapt-FP PPL ratio is 1.00126 and the worst seed is 1.00174, passing the predefined 1.02 gate. The result is deliberately narrow: Eq.~\eqref{eq:bpbs-exact} makes the ideal count conversion exact, so it validates the counterfactual architecture/codebook path rather than generic AIMC nonidealities or measured low-bit silicon. Gemma misses the matched gate with ratio 1.0289 and has an anomalous base checkpoint. Qwen's source task-loss run destroys the adapted full-precision control despite matching its already-degraded hardware path; the base-preservation gate correctly rejects it and motivates original-model distillation. Neither one-seed failure supports a multi-model success claim.
+
+\subsection{Generic Mapped-ADC Pilots}
+
+Table~\ref{tab:generic-pilot} reports one-seed screening runs with 8,191 training and 2,047 test targets; they are not full-data evidence. Literal transfer of an 8-bit completed-MVM range multiplier to 6-bit tile conversions fails catastrophically. Training-only SmoothQuant and calibration over the entire pilot subset recover the static W8A8 path. Original-model distillation plus the full-precision preservation term prevents the adapter from buying hardware accuracy by damaging the merged model. Finally, hardware-supported per-layer power-of-two reference shifts and smaller row tiles reduce ADC error, but the best pilot still misses the 1.02 gate.
+
+\begin{table}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\caption{TinyLlama generic mapped-ADC pilots with W8A8 operands and one uniform 6-bit ADC precision. ``Rows'' is the row-tile size.}
+\label{tab:generic-pilot}
+\begin{tabular}{lrrrrr}
+\toprule
+Configuration & Rows & HW & CQ & Adapt-FP & HW/Adapt-FP \\
+\midrule
+Literal $\lambda_{\mathrm{ADC}}=12$ & 128 & 51535.41 & 79.31 & 11.31 & 4557.47 \\
+Static+SQ, global range & 128 & 18.64 & 11.94 & 11.33 & 1.645 \\
++ discrete ranges & 64 & 12.64 & 11.43 & 10.83 & 1.167 \\
++ row partition & 32 & 12.52 & 11.56 & 10.81 & 1.159 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+These pilots demonstrate why the mapped-range invariance in Eq.~\eqref{eq:mapped-invariance} is necessary but not sufficient: normalized partial-sum statistics still change with converter precision and row count. They also show that downstream projected error alone is unstable on a small calibration set; adding local NMSE and saturation penalties gives lower test PPL. The generic result is therefore reported as gap reduction, not as reaching the full-precision baseline.

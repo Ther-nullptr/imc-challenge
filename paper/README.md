@@ -1,0 +1,35 @@
+# AAAI-27 Draft
+
+This directory is an anonymous, hardware-general manuscript draft. The challenge report remains in `report/` as an evidence archive. Small-data diagnostics may appear only when explicitly labeled as pilots and are excluded from model-quality claims; quantitative prose must have a scoped row in `claim_evidence_matrix.csv`.
+
+## Official Template
+
+- Conference page: `https://aaai.org/conference/aaai/aaai-27/`
+- Official author kit redirect: `https://aaai.org/authorkit27/`
+- Resolved archive: `https://aaai.org/wp-content/uploads/2026/05/AuthorKit27.zip`
+- Download date: `2026-07-22`
+- `AuthorKit27.zip` SHA-256: `e28c6ac9bc6eb3b4e2d849547d2cefb5162610ee39d0a12e0dc62d1126b44a7d`
+- `aaai2027.sty` SHA-256: `391bce82815bf698b8e382dd3ae7e30c75d7ab46df140cb295b1266016bc8623`
+- `aaai2027.bst` SHA-256: `5db7765ba99de5c1e4686f9b3940a0add9c5e702f2164514462bec130ccb6e3c`
+
+The style and bibliography files are extracted verbatim from the official kit. Do not modify them. AAAI-27 permits seven pages of technical content plus references and the reproducibility checklist for the main technical track. The official single-source restriction means the section files are a development convenience and must be flattened before submission.
+
+## Build
+
+```bash
+cd paper
+latexmk -pdf -interaction=nonstopmode -halt-on-error main.tex
+```
+
+On the current host, the system TeX Live 2019 installation needs the local
+`newtx` package and the compatibility shim already present in `main.tex`:
+
+```bash
+cd paper
+TEXMFHOME=/home/wyj24/.texmf /usr/bin/pdflatex -interaction=nonstopmode -halt-on-error main.tex
+TEXMFHOME=/home/wyj24/.texmf /usr/bin/bibtex main
+TEXMFHOME=/home/wyj24/.texmf /usr/bin/pdflatex -interaction=nonstopmode -halt-on-error main.tex
+TEXMFHOME=/home/wyj24/.texmf /usr/bin/pdflatex -interaction=nonstopmode -halt-on-error main.tex
+```
+
+The main paper intentionally omits local filesystem paths, team identity, and unverified near-baseline language. Any pilot table must state its token/sample budget and may support implementation diagnostics only. The JSSC BPBS study is a separate hardware case study; its lower ADC widths are counterfactual and must never be described as measurements from the physical 8-bit prototype.

@@ -1,0 +1,12 @@
+{
+  "script": "scripts/run_imagenet_sensitivity.py",
+  "backend": "dimc",
+  "model_path": "~/models/deit-tiny-patch16-224",
+  "image_root": "/data/ImageNet/ILSVRC2012_img_val",
+  "label_file": "/data/ImageNet/val.txt",
+  "activation_bits": 6,
+  "bit_flip_prob": 0.001,
+  "limit": 1024,
+  "batch_size": 32,
+  "device": "cuda"
+}

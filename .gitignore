@@ -1,0 +1,49 @@
+# Python caches and local environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+*.egg-info/
+
+# Local datasets and large experiment runs
+/data/
+/results/runs*/
+*.ckpt
+*.pt
+*.pth
+*.safetensors
+
+# TeX build products
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.synctex.gz
+*.xdv
+/paper/main.pdf
+/paper/pdflatex*.fls
+
+# Generated reports and presentation QA artifacts
+*.docx
+*.odt
+*.pptx
+*.mp4
+/report/docx_qa/
+/report/pptx_qa/
+/report/video_frames/
+/report/main.pdf
+
+# Local copies of papers
+/*.pdf
+
+# Editor and OS state
+.DS_Store
+.idea/
+.vscode/
+*~

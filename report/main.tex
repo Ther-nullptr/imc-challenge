@@ -1,0 +1,214 @@
+\documentclass[UTF8,a4paper,11pt]{ctexart}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.16}
+\hypersetup{colorlinks=true,linkcolor=blue,citecolor=blue,urlcolor=blue}
+\setlength{\parskip}{0.45em}
+\setlength{\parindent}{2em}
+\sloppy
+
+\title{面向低比特 ADC 的硬件通用存算误差建模与鲁棒 QAT}
+\author{IMC Challenge 实验框架}
+\date{2026年7月22日}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+本报告面向赛题“存算一体芯片中非线性误差对推理精度的影响研究”，提出一个以 ADC execution graph 为核心的硬件通用 PyTorch 框架。方法不把 AIMC 简化为层输出上的一次 fake quant，而是在实际转换节点统一描述低比特 ADC 量化、静态 gain/offset/INL、动态读噪声及其随机生命周期，并以 matched clean/hardware forward 和 hardware-excess CVaR 优化长尾硬件状态。框架包含两个不能互相替代的 AIMC 实例：\texttt{generic\_tile} 对每个多比特 tile partial sum 读出一次，\texttt{jia\_bpbs} 按 Jia JSSC 数据流对二补码输入/权重逐 bit-plane 形成无符号 population count、执行 ADC，再在数字域 shift-add 重构；DIMC 使用独立的 bit-slice 故障模型。通用 tile 向量化 CUDA 算子在受控 W8A8、low-bit ADC 工作点上相对参考实现加速 5.54 倍；Jia 风格 BPBS 案例算子加速 24.79 倍，两者均保持数值一致。Jia 原型的物理 ADC 为 8 bit，文中更低位宽仅是同一数据流上的反事实配置。当前完整数据历史结果只作为研究假设和基线证据；“全覆盖、无补偿、low-bit ADCs 达到全精度 baseline”的最终主张仍需由新执行图上的多模型正式 QAT 与完整数据评估验证。
+\end{abstract}
+
+\section{引言}
+存算一体技术通过在存储阵列内部或近存储位置完成矩阵向量乘累加，减少冯诺依曼架构中的数据搬运开销。参考电路论文展示了高 SNR 电容式 IMC 可以形成较稳定的计算抽象，但仍需要建模 ADC 量化、INL、阵列映射和状态写入开销。参考算法论文进一步指出，低 SNR IMC 主要受模拟噪声影响，而高 SNR IMC 往往转化为输出 ADC 量化问题，训练阶段应纳入硬件统计模型，而不是只在部署后做一次扰动评估。
+
+本赛题给出了输入相关的三次非线性模型，并要求分析该误差对视觉或语音模型推理精度的影响，进一步研究非线性感知训练和鲁棒增强方法。模拟存算需要合理的连续非理想模型，数字存算需要 bit 级模型，但 Jia JSSC 2022 进一步说明 AIMC 本身也同时包含 BPBS 编码、SRAM bit-cell 状态、ADC code 和数字重构等离散环节。因此本文采用通用 ADC execution graph 作为论文抽象，并把 generic tile 与 Jia BPBS 作为两个具体实例；完整数据历史评估和新增 BPBS case study 分别报告，不以一种实例的结果证明另一种实例。
+
+\section{工作原理与技术原理}
+赛题的核心非线性响应可写为
+\begin{equation}
+    y = s \left[ \alpha \left(\frac{x}{s}\right)^3 + (1-\alpha)\frac{x}{s} \right],
+    \quad s=\max |x|.
+\end{equation}
+其中 $x$ 是理想激活输入，$y$ 是模拟输入通路后的实际响应，$\alpha$ 控制非线性强度和方向。相比 README 中的全张量最大值归一化，本实现还支持按通道归一化，因为真实阵列/列读出通常以列、通道或 tile 为单位校准。
+
+AIMC 的 generic tile 实例将赛题三次响应放在 tile 输入通路，再形成模拟 partial sum；ADC 位于每个 tile partial sum 上，而不是层输入或所有 tile 的最终数字和上。其路径为
+\begin{equation}
+    p_t=H_t(\phi_\alpha(x_t),W_t;\xi_s,\xi_d),\qquad
+    \hat y=b+\sum_t Q_{\mathrm{ADC}}(p_t).
+\end{equation}
+其中 $\xi_s$ 与 $\xi_d$ 分别表示静态器件状态和动态读噪声，$Q_{\mathrm{ADC}}$ 表示部署前锁定码本的均匀 ADC。该公式只描述 generic tile，不用于声称复现 Jia BPBS。
+
+\subsection{AIMC 的 bit/code 级与连续模拟级}
+Jia JSSC 2022 的 CIMU 使用 1152 行、256 列电容式 IMC bit-cell array，并在每条 column compute line 后接 8-bit SAR ADC。多 bit 运算不是一次性连续模拟乘法，而是 BPBS：权重 bit 存在并行列，输入 bit 串行施加，每个 bit-cell 先做 XNOR/AND 级 1-bit 乘法，再用电容进行列累加，最后由 ADC 数字化并由 BPBS SIMD 做 shift、scale 和 two's-complement accumulation。论文测得 CIMA 输出重复测量噪声约 0.68 LSB，整体 INL 小于 1 LSB，周期性 INL step 来自 SAR-ADC 电容 mismatch；多 bit MVM 的 measured SNR 与 bit-true SQNR 接近，并且 measured pre-activation 与 bit-true simulation 匹配。
+
+因此 AIMC 建模需要拆成两层。可 bit/code 级建模的部分包括权重 SRAM 状态、输入 bit stream、原始 ADC code、BPBS shift-add 和定点 gain/offset 校正；非 bit 级部分包括电容 mismatch、读噪声、比较器不确定性和 INL/DNL。新增 \texttt{jia\_bpbs} 已实现 AND/two's-complement bit-plane、逐 plane 无符号 ADC、整数 shift-add、row partition、码字故障和 LSB 单位读噪声；generic 的 \texttt{alpha/noise/ir\_drop} 不会被静默带入 Jia 路径。ADC code-domain transfer 进一步显式区分跨 batch 固定的 gain/offset/residual-INL 与逐 forward 推进的读噪声；不同层使用稳定哈希派生的独立随机流。合成 residual-INL 只作为 stress test，模型级完整数据验证仍属于待完成项。
+
+DIMC 后端不使用模拟三次响应，而是把激活映射到 $b$ 位整数码：
+\begin{equation}
+    q=\mathrm{round}\left(\frac{\mathrm{clip}(x,-c,c)+c}{2c}(2^b-1)\right).
+\end{equation}
+随后在每个 bit slice 上注入 bit flip 或 stuck-at，再反量化回浮点激活。这样可以模拟数字存算中的 bit-line 逻辑错误、阵列 bit 故障和低比特激活路径。与 AIMC 不同，DIMC 没有 charge-domain 连续模拟核心，但两者在 bit/code 级前后端上存在重叠，不能简单写成“AIMC 只有模拟噪声、DIMC 才有 bit 噪声”。
+
+\section{详细设计与实现}
+代码位于 \texttt{src/imc\_challenge}。其中 \texttt{nonlinearity.py} 实现通用三次响应；\texttt{quantization.py} 实现通用有符号量化；\texttt{cim\_simulator.py} 实现 generic tile MVM 和 DIMC bit-slice；\texttt{bpbs.py} 独立实现 Jia AND/BPBS 的二补码 bit-plane、无符号 count ADC、整数数字重构以及 Linear/Conv STE；\texttt{adc\_transfer.py} 和 \texttt{random\_state.py} 分别实现 code-domain transfer 与静态/动态生命周期；\texttt{adc\_observer.py} 在真实 ADC 节点累计饱和率、码字利用率和 SQNR；\texttt{qat.py} 根据 \texttt{aimc\_datapath} 显式分发，避免混用码本。
+
+实验脚本位于 \texttt{scripts}。\texttt{run\_imagenet\_qat.py} 与 \texttt{run\_llm\_ppl.py} 都可显式选择 \texttt{generic\_tile} 或 \texttt{jia\_bpbs}，并配置 BPBS row/full-scale、静态 ADC transfer、LSB 读噪声和逐层观测；legacy LLM activation backend 仅用于解释旧结果。\texttt{benchmark\_generic\_tile.py} 验证通用 tile 的张量化 CUDA 路径，\texttt{benchmark\_bpbs.py} 独立验证 Jia 风格参考循环与向量化 CPU/CUDA 算子；两类结果不交叉外推。
+
+项目同时实现了精确逆补偿作为理论上限和消融工具。对于目标激活 $x$，先求解
+\begin{equation}
+    \alpha u^3+(1-\alpha)u=\frac{x}{s},
+\end{equation}
+再把 $su$ 送入模拟非线性路径。实现使用 Newton 迭代并约束在 $[-1,1]$，因此补偿直接由赛题物理方程得到，比查找表或只加高斯噪声的方式更精确。但最终主结果遵循“不使用推理补偿、同一次运行统一 ADC 位宽、绝大多数 eligible 层走 IMC”的约束；逆响应与 clean-block protection 只保留为 oracle/legacy diagnostic。
+
+\section{理论分析：无补偿恢复精度的依据}
+两篇参考文献给出的共同启发是，IMC 精度恢复不应只依靠部署后修正。Jia 等人的电路工作把高 SNR 电容式 IMC、8-bit ADC、INL 测量和阵列映射作为系统设计变量；Zhang 的硬件感知训练工作则把模拟噪声和 ADC 量化作为训练时统计模型，并使用 progressive/contrastive 训练提高非理想硬件上的模型鲁棒性。本项目据此采用通用 ADC execution graph、硬件允许的离散量程/分块配置和 hardware-excess tail QAT。历史 protected+distill 结果仅证明层敏感性与训练可恢复性，不再作为满足高覆盖约束的主方法。
+
+对同一 mini-batch，先在相同 W/A 量化但关闭 ADC 非理想的 clean-Q 路径得到 $\ell_i^{\rm cq}$，再在 $K$ 个保持统一 ADC 位宽的静态/动态硬件状态上得到 $\ell_{i,k}^{\rm hw}$。本文只对硬件新增损失
+\begin{equation}
+    d_{i,k}=\ell_{i,k}^{\rm hw}-\operatorname{stopgrad}(\ell_i^{\rm cq})
+\end{equation}
+做尾部优化，并使用
+\begin{equation}
+    \mathcal{L}_{\rm robust}=\frac{1}{K}\sum_{k=1}^{K}\mathbb{E}_i[\ell_{i,k}^{\rm hw}]
+    +\lambda\operatorname{CVaR}_{\tau}\!\left(\{d_{i,k}\}_{i,k}\right).
+\end{equation}
+这样自然困难样本在 clean-Q 和硬件路径上共同出现时不会被误判为 ADC 异常值，而少数因 clipping、INL 或噪声造成的大额外损失仍会获得更高梯度权重。训练在多个 hardware seed 上共享参数，但静态 mismatch 跨 batch 固定、动态读噪声逐 forward 推进；该目标不需要推理时补偿，也不改变一次运行内的 ADC precision。
+
+Jia BPBS 还给出一个架构特定但可验证的推论。若输入和权重采用 $b_x,b_w$ 位二补码，独立 ADC code 读噪声方差为 $\sigma_{\rm code}^2$，第 $t$ 个 row tile 的 count step 为 $\Delta_t$，则二补码位权平方和为
+\begin{equation}
+    S_b=\sum_i\gamma_i^2=\frac{4^b-1}{3},
+\end{equation}
+并有
+\begin{equation}
+    \mathrm{Var}(e_{\rm read})=(s_xs_w)^2\sigma_{\rm code}^2
+    S_{b_x}S_{b_w}\sum_t\Delta_t^2.
+\end{equation}
+因此 count-level SQNR 不能直接当作最终 MVM SQNR；高位 shift-add 会按 $S_{b_x}S_{b_w}$ 放大独立误差。若总行数均匀分成 $T$ 个 tile，方差近似按 $1/T$ 下降，而 ADC 转换数按 $T b_x b_w$ 线性上升。本轮 W8A8 CUDA 合成 sweep 在 ADC4/6/8、四种 row partition 和五个 hardware seed 上，read-noise-only 的 integer-MVM ADC SQNR 与该闭式近似最大相差 0.743 dB。该对照验证的是模拟算子与推导的一致性，不是芯片测量或模型精度结论。
+
+该方法的有效性可以从误差传播解释。令标准化输入 $z=x/s\in[-1,1]$，赛题 cubic 响应相对理想输入的偏差为
+\begin{equation}
+    \phi_\alpha(x)-x=\alpha s(z^3-z).
+\end{equation}
+由于 $\max_{|z|\le 1}|z^3-z|=2/(3\sqrt{3})$，任一线性或卷积算子 $W_l$ 的单层输入非线性误差满足
+\begin{equation}
+    \|\Delta_l\| \le \|W_l\| \frac{2|\alpha|}{3\sqrt{3}} s_l.
+\end{equation}
+对由多个 block 复合而成的网络，若第 $l$ 层之后的子网络 Lipschitz 常数为 $L_{>l}$，则 logits 扰动可被上界为
+\begin{equation}
+    \|\Delta z_{\mathrm{logit}}\| \lesssim \sum_{l\in\mathcal{U}} L_{>l}\|W_l\| \frac{2|\alpha|}{3\sqrt{3}} s_l,
+\end{equation}
+其中 $\mathcal{U}$ 是仍映射到 AIMC 非线性路径的层集合。这个式子解释了为什么只保护 patch embedding 和 classifier 收益很小，而保护前 8 个 encoder block 收益显著：前级误差会被后续注意力和 MLP 反复放大，$L_{>l}$ 更大，因此更值得分配高 SNR/高精度资源。
+
+QAT 阶段采用 clean teacher 约束学生模型在 AIMC 路径上的 logits：
+\begin{equation}
+    \mathcal{L}=\mathcal{L}_{\mathrm{CE}}(z_s,y)+
+    \lambda T^2\mathrm{KL}\left(\mathrm{softmax}(z_t/T)\,\|\,\mathrm{softmax}(z_s/T)\right).
+\end{equation}
+当 teacher 的分类 margin 大于学生 logits 扰动的两倍无穷范数时，预测类别保持不变。因此，该损失不是简单提高训练集拟合，而是直接压低非理想硬件路径与全精度路径之间的 logits 漂移。完整实验中，前 8 个 block 保护已经把 PTQ top-1 从 57.80\% 提到 65.81\%，teacher-KL QAT 进一步提升到 66.04\%，与上述误差传播分析一致。
+
+\section{ADC 建模与 RAOQ 启发}
+RAOQ 指出，IMC 中 ADC 量化不是普通数字 fake quant。普通激活/权重量化可以在训练时学习 scale 或 clipping，而 ADC 对模拟 partial-sum 的量化步长和量程由硬件预先决定。对 generic tile 的列 partial sum $y=\langle x,w\rangle$，RAOQ 风格的硬件静态 ADC 模型可写为
+\begin{equation}
+    q=\mathrm{clip}\left(\left\lfloor\frac{y}{\Delta_a}\right\rfloor,-2^{b_a-1},2^{b_a-1}-1\right),
+    \quad
+    \Delta_a=\frac{2M(2^{b_x}-1)(2^{b_w-1}-1)}{2^{b_a}k},
+\end{equation}
+其中 $M$ 是并行累加行数，$b_x,b_w,b_a$ 分别是激活、权重和 ADC 位宽，$k$ 是硬件 clipping 设计参数。$k$ 越大，步长越细但 clipping 风险越高；$k$ 越小，量程更安全但量化噪声更大。因此，动态按 batch absmax 设定 ADC range 只能作为诊断上限，不能作为硬件可信结论。
+
+根据 RAOQ，generic 路径将 ADC 仿真拆成 dynamic oracle 和 hardware-static codebook 两种模式；只有后者可进入正式硬件结果。Jia BPBS 不复用上述有符号码本，而是把 $[0,N_{\rm FS}]$ 的二进制 count 映射到 $[0,2^{b_a}-1]$，再由 BPBS SIMD 校准和重构。A-shift、W-reshape、BitAug 和 ADC-LoRA 均作为 prior/baseline，不作为本文创新；本文方法保持一次运行内统一 low-bit ADC precision，并在硬件支持的 range/row-partition 集合内优化。
+
+\section{程序运行数据、精度与工程模型}
+本轮正式视觉评估使用 GPU 0/1/3（NVIDIA RTX 6000 Ada）运行，数据集为 \texttt{/data/ImageNet/ILSVRC2012\_img\_val} 完整 validation split，共 50,000 张图像。QAT 微调用 2,048 张 ImageNet train 子集进行 1 个 epoch 快速适配，最终指标仍在完整 validation set 上统计。无补偿 baseline-level 路径保护 \texttt{vit.encoder.layer.0} 到 \texttt{vit.encoder.layer.7} 和 \texttt{classifier}，其余后 4 个 encoder block 保持 AIMC $\alpha=0.1$ 非线性、8-bit 权重/激活和 tile MVM 仿真；训练使用 clean teacher KL，温度 $T=2$，$\lambda=1$，学习率 $10^{-5}$。但该高保护路径只覆盖 25/74 个 DeiT-Tiny eligible 模块，因此在“绝大部分层走量化”约束下只作为敏感层定位和无补偿上界证据。严格高覆盖路径要求所有 74/74 个 eligible Conv/Linear/Linear-like 模块都走 QAT/AIMC wrapper，并用 hidden-channel scale 或已标定逆响应补偿降低误差。为回应赛题对 fine-tuning 与 training from scratch 的对比要求，报告同时给出预训练模型 QAT 微调和随机初始化 QAT 1 epoch 的完整 validation 结果。LLM PPL 使用本地 TinyLlama、Qwen2.5-3B-Instruct、Gemma-2B 和 WikiText-2 raw test 文本，文本文件保存于 \texttt{data/llm/wikitext2\_test.txt}，SHA-256 为 \texttt{aca2f46735043bcfd0a44eca981d04627b9cdf74c4c9a04bf0856d04066f58fc}。修正后的 one-token-overlap evaluator 对三个 tokenizer 分别覆盖 337,111、298,938 和 288,894 个预测 token；旧表只覆盖 336,453、298,355 和 288,330 个，因此旧 PPL 全部降级为 legacy 诊断，正式主表必须重跑。
+
+\input{generated_results.tex}
+\input{llm_outlier_summary.tex}
+\input{multimodel_results.tex}
+\input{aggressive_results.tex}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    width=0.78\linewidth,
+    height=6cm,
+    xlabel={三次非线性强度 $\alpha$},
+    ylabel={Top-1 accuracy (\%)},
+    ymin=0,ymax=100,
+    grid=both,
+    legend pos=south west
+]
+\addplot+[mark=o,thick] coordinates {(0.00,66.52) (0.10,57.80) (0.11,65.81)};
+\addlegendentry{AIMC PTQ / protected PTQ}
+\addplot+[mark=square*,thick] coordinates {(0.10,61.48) (0.11,66.04)};
+\addlegendentry{Vanilla QAT / protected distill QAT}
+\end{axis}
+\end{tikzpicture}
+\caption{完整 ImageNet validation set 上的 AIMC PTQ 与 QAT 对比。}
+\end{figure}
+
+完整 ImageNet 上，DeiT-Tiny 的理想 AIMC 路径 top-1 为 66.52\%，top-5 为 87.81\%。加入 8-bit 权重/激活 QAT wrapper、AIMC tile MVM 和 $\alpha=0.1$ 非线性后，裸 PTQ top-1 下降到 57.80\%。普通 2,048 张、1 epoch QAT 只能恢复到 61.48\%，说明仅靠小数据硬标签微调不足以达到 baseline。借鉴电路论文的高 SNR 映射思想，保护前 8 个 encoder block 和 classifier 后，无补偿 PTQ 达到 65.81\%。在该映射上加入 clean-teacher KL 的硬件感知 QAT 后，完整 validation top-1 达到 66.04\%，top-5 达到 87.60\%，距离全精度 baseline 仅 0.48 个百分点。
+
+覆盖率约束改变了主结论的表达。DeiT-Tiny 一共有 74 个 eligible QAT 模块；前 8 block 保护只让 25/74=33.8\% 模块走 AIMC/QAT，前 11 block 保护只剩 7/74=9.5\%，因此它们不能作为“绝大部分层量化”的主方案。严格全覆盖实验显示，74/74 个模块全部走 QAT/AIMC、hidden-channel scale、无逆响应补偿时，完整 ImageNet top-1 为 60.17\%，比 tensor-scale 裸 PTQ 好但仍低于 baseline 6.35 个百分点；若允许使用已标定传输函数的 Newton 逆响应补偿，同样 74/74 全覆盖达到 66.17\% top-1 和 87.45\% top-5，距离 clean baseline 0.35 个百分点。这说明：若明确禁止补偿和高 SNR 层保护，仅靠高覆盖 PTQ 不能达到 baseline；若硬件传输函数可标定，则绝大部分甚至全部 eligible 层仍可留在量化/IMC 路径上。
+
+为检验该结论是否只对单一模型成立，进一步在 DeiT-Small、DeiT-Base 和 Swin-Tiny 上完成完整 50,000 张 ImageNet validation 评估。结果显示，DeiT-Small 的 protected PTQ 为 76.78\%，相对 clean 77.14\% 仅低 0.35 个百分点；DeiT-Base 的 protected PTQ 为 80.33\%，与 clean 80.20\% 基本持平；Swin-Tiny 的 protected PTQ 为 80.50\%，相对 clean 80.61\% 仅低 0.11 个百分点。四个模型的最佳无补偿 AIMC 结果均落在全精度 baseline 的 0.5 个百分点范围内，说明层敏感度保护不是 DeiT-Tiny 上的偶然现象。DIMC two's-complement bit-level 评估在 8-bit、bit flip 概率 $10^{-4}$ 下 top-1 为 46.69\%。这一路径与 AIMC 的连续非线性不同，但与 AIMC 的 BPBS/ADC code 前后端同属 bit/code 级误差，应作为独立粒度而不是按后端简单割裂。Triton fused fake-quant+cubic 算子在形状 $64\times197\times768$ 的 ViT 激活上，PyTorch fallback 为 0.740 ms，fused kernel 为 0.102 ms，前向加速 7.28 倍；channel-aware Conv 路径在 $64\times3\times224\times224$ 上加速 2.59 倍；DIMC/AIMC code 扰动通过 int32 mask 避免旧 int64 循环。
+
+ResNet/CNN 并不是空白方向。Jia JSSC 2022 的芯片论文在 ImageNet 上演示了 ResNet-50，RAOQ/硬件感知训练文本也系统报告了 ResNet18、ResNet50、MobileNetV2、EfficientNet-lite0、YOLOv5s 与 BERT/OPT/BLOOM 的 IMC 量化结果，其中 ResNet50 在 7--9 bit ADC 下经 RAOQ 可回到约 76\% baseline-level。本文框架新增 torchvision 路径后，ResNet-50 2,048 张 ImageNet 子集评估显示 54/54 个 Conv/Linear 全部走 AIMC wrapper，clean top-1 为 80.32\%，$\alpha=0.1$ 降到 67.48\%，$\alpha=0.2$ 进一步降到 3.91\%。这说明 CNN 也会受到输入非线性显著影响，只是误差传播形态不同：卷积噪声首先表现为局部空间/通道特征失真，weight sharing 会把同一 noisy kernel 的偏差复制到所有空间位置，残差和 BatchNorm 可缓冲一部分尺度漂移；Transformer 的 Q/K/V 和 MLP 噪声会直接扰动 token 表示、attention logits 和 value mixing，softmax、LayerNorm、残差堆叠会把局部 token 误差快速扩散到全局。公开鲁棒性文献中 ViT 常在 ImageNet-C 等输入 corruption 上优于旧 ConvNet，但公平比较显示现代 CNN、训练 recipe 和模型规模会改变结论\cite{zhou2022,bai2021,pinto2022}；硬件内部 AIMC/DIMC 噪声不能简单等同于输入高斯噪声，因此本文用同一 wrapper 做架构对照，而不声称“Transformer 必然比 CNN 更鲁棒”。
+
+Legacy generic LLM PPL 结果显示出和视觉模型不同的误差形态。TinyLlama clean PPL 为 10.22，AIMC $\alpha=0.1$ 后为 12.04，$\alpha=0.2$ 后升至 57.67；若再加入按 batch 自适应量程的 6-bit ADC oracle，PPL 升至 16603.01。Qwen2.5-3B clean PPL 为 11.36，$\alpha=0.1$ 后为 12.53，$\alpha=0.2$ 后为 37.50。Gemma-2B 出现非单调 PPL，只作为协议异常记录。上述数字来自会漏掉 chunk 边界目标的旧 evaluator，只用于配置筛选，不能进入正式主张；它们还只代表 legacy generic 路径，不代表 BPBS low-bit ADCs。
+
+DIMC 对 LLM 更苛刻。TinyLlama 全网络 activation bit flip 即使降到 $10^{-7}$，PPL 仍为 $2.18\times10^6$；Qwen2.5-3B 在 $10^{-7}$ 下 PPL 为 $2.52\times10^9$，$10^{-6}$ 和 $10^{-5}$ 直接发散为 NaN。相反，只在 \texttt{lm\_head} 输入端注入 $10^{-5}$ bit flip 时，TinyLlama PPL 为 12.69，Qwen2.5-3B 为 157.71，Gemma-2B 为 $2.06\times10^5$。这说明 LLM 的 bit-level 故障不是最后输出投影单点问题，而是多层 hidden-state 传播中的累积污染；部署时需要对 attention/MLP 主干、KV cache 相关路径和输出投影分别设定可靠度，而不能只用一个全局 bit flip 概率描述。
+
+针对 LLM PPL 的异常值，本项目保留 raw PPL 作为正式指标，不用裁剪结果替代硬件路径真实表现。脚本会为每次 LLM run 额外保存 \texttt{llm\_chunk\_metrics.csv}，记录每个 chunk 的 NLL、PPL、finite 标记、IQR outlier 标记和 trimmed 标记；若任一 chunk 出现 NaN/inf，则 \texttt{eval\_status=diverged} 且 raw PPL 保持 NaN。新增的 \texttt{finite\_ppl} 与 \texttt{trimmed\_ppl} 只作为诊断指标，用于区分“全局退化”与“少数 chunk 长尾异常”，不作为 headline 结果。
+
+旧协议在完整 WikiText-2 文本上保存了逐 chunk 诊断。TinyLlama 的全网络 DIMC bit flip 会产生 3--10 个 IQR 高损失 chunk，Gemma 的 \texttt{lm\_head}-only DIMC 有 15 个 outlier chunk，占旧协议计数的 2.66\% tokens；但 Gemma clean baseline 也有 2 个自然 outlier chunk，因此 outlier 只能和同模型、同协议 clean 分布对照解释。Qwen2.5-3B 的 DIMC $p=10^{-5}$ 有 68 个非有限 chunk，$p=10^{-6}$ 有 1 个非有限 chunk，二者均保留为 \texttt{diverged}。这些诊断不会替代 raw PPL，也不会绕过新协议重跑门槛。
+
+为了降低 PPL，同时满足绝大部分层仍走量化/IMC 路径的约束，本项目进一步按 wrapped module 数做层保护 sweep。TinyLlama 在 $\alpha=0.2$ 下全 155 个 Linear 走 AIMC 时 PPL 为 57.67；只保护 \texttt{lm\_head} 基本无效，PPL 仍为 48.77。保护 \texttt{lm\_head} 和前 4 个 transformer block 后，仍有 126/155=81.3\% modules 走 AIMC，完整 PPL 降到 20.68；保护前 8 个 block 后，98/155=63.2\% modules 走 AIMC，PPL 进一步降到 16.20。Qwen2.5-3B 的敏感层分布不同：保护最后 4 个 block 和 \texttt{lm\_head} 后，224/253=88.5\% modules 仍走 AIMC，PPL 从 37.50 降到 30.50；保护最后 8 个 block 后，196/253=77.5\% modules 走 AIMC，PPL 降到 26.53。因此，降低 LLM PPL 的有效方法是保留多数矩阵算子在量化路径上，同时把少数高敏感 block 分配到高 SNR/数字保护路径，而不是依赖 outlier trimming。表中 \texttt{diagnostic-trunk-clean} 只表示几乎整个 transformer trunk 不走 AIMC 的下界诊断，不作为主方案。
+
+如果约束进一步收紧为“除 \texttt{lm\_head} 等边界模块外，transformer trunk 的 Linear 都必须量化/映射到 IMC”，则不能再把 block 置 clean。此时可用的手段应转为量化路径内校准：调整模拟传输函数的 scale granularity、降低硬件非线性强度、或做全量化路径上的 QAT/LoRA 适配。本文先验证无需训练的 scale granularity：TinyLlama 在只排除 \texttt{lm\_head} 时有 154/155=99.4\% modules 仍走 AIMC，tensor-scale PPL 为 48.77；改为 hidden-channel scale（\texttt{scale=channel, axis=-1}）后，完整 PPL 降到 16.48，且没有非有限 chunk 或 IQR outlier。Qwen2.5-3B 在同样只排除 \texttt{lm\_head} 时有 252/253=99.6\% modules 走 AIMC，tensor-scale PPL 为 38.20；hidden-channel scale 在小样本中会发散，但 token-axis scale（\texttt{axis=1}）完整 PPL 为 33.02。严格全主干量化下，$\alpha=0.1$ 的全 AIMC 结果仍接近 clean（TinyLlama 12.04，Qwen2.5-3B 12.53）。若允许对已标定的 AIMC 传输函数做 Newton 逆响应补偿，$\alpha=0.2$ 也能在不解量化主干的情况下达到 baseline-level PPL：TinyLlama 为 10.2243，对应 clean 10.2242，154/155 modules wrapped；Qwen2.5-3B 为 11.3627，对应 clean 11.3620，252/253 modules wrapped；Gemma-2B 为 44.8810，对应 clean 44.9037，126/127 modules wrapped。该结果是“传输函数已知且可校正”的上界，不代表未补偿 $\alpha=0.2$ 本身足够鲁棒；若不能使用逆补偿，则需要在同一 wrapped 路径上训练 QAT/adapter/ADC-LoRA，而不是减少量化层数。
+
+Legacy generic 配置显示了方法边界：当 W/A 和 ADC 进入更低位宽时，多模型精度明显下降；2,048 张高覆盖诊断中，dynamic range oracle 明显好于单一全局 hardware-static range，说明量程失配是主要问题之一。论文将其统一表述为 low-bit ADCs，不把某个 6-bit 工作点写成方法名称，也不采用 mixed-ADC。由于这些实验使用的是旧 generic 模型且部分只覆盖小数据，它们只负责提出研究假设；正式结论必须由修正后的 generic execution graph 和独立 BPBS case study 在完整数据上重新验证。
+
+高 ADC 位宽与低 W/A 位宽的 legacy sweep 仍保留为失败边界，但不再作为本文推荐方案。论文中心问题固定为统一 low-bit ADC precision 下的全覆盖部署；W/A 位宽只作为控制变量。任何新的推荐配置必须同时通过完整训练、完整验证、多个硬件 seed、MAC-weighted coverage 和正确硬件数据流五项门槛。
+
+\section{赛题任务对应关系}
+任务一的敏感性分析由 \texttt{run\_imagenet\_sensitivity.py} 完成。它扫描不同 $\alpha$、ADC 位宽、噪声强度和 DIMC bit flip 参数，记录整网 top-k/loss、单层输出均值/方差漂移、MAE/MSE/cosine 以及逐层累计 MSE。
+
+任务二的非线性感知训练和 QAT 由 \texttt{run\_imagenet\_aware\_finetune.py} 与 \texttt{run\_imagenet\_qat.py} 完成。后者现在可显式选择 generic tile 或 Jia BPBS；历史完整 validation 数字全部标为 generic，BPBS 模型级 QAT 尚待重跑。层保护和逆响应结果只作为诊断/oracle，不满足 AAAI 主结果的 full-coverage、no-compensation 约束。
+
+任务三的鲁棒增强方法包括三条路径。第一条是无补偿路径，即层敏感度驱动的高 SNR 映射保护和 teacher-KL QAT，不需要在推理时对输入施加逆补偿，但其覆盖率较低，适合作为敏感层定位和资源分配依据。第二条是严格高覆盖路径，即绝大部分或全部 eligible 层仍走量化/IMC，通过 channel scale、QAT/adapter、BitAug/ADC-LoRA 或已标定传输函数补偿降低误差。第三条是 Newton 精确逆补偿，它作为“传输函数已知且可校正”的上界保留；若用户明确禁止补偿，则应转向同一 wrapped 路径上的 QAT/LoRA/RAOQ 式训练，而不是减少量化层数。
+
+\section{数据整理与可追溯性}
+每次运行在 \texttt{results/runs/<timestamp>-<experiment>-<hash>} 下保存 \texttt{config.json}、\texttt{env.json}、\texttt{dataset\_manifest.json} 和 \texttt{metrics.csv}。ImageNet manifest 记录样本路径、标签、文件字节数和 SHA-256；完整评估样本数以 \texttt{metrics.csv} 的 \texttt{num\_samples} 为准，manifest 默认记录前 128 个样本作为可追溯抽样。新版本 metrics 额外记录 \texttt{quantizable\_modules}、\texttt{wrapped\_modules}、\texttt{unwrapped\_modules} 和 \texttt{wrapped\_module\_ratio}，用于约束“绝大部分层走量化”。LLM PPL manifest 记录 WikiText-2 文件哈希，数据集总行数、非空行数和 tokenizer token 数保存在 \texttt{data/llm/wikitext2\_test\_manifest.json}。参考 README、PDF 和抽取文本的哈希保存在 \texttt{data/literature/source\_hashes.sha256}，PDF 文本抽取结果保存在 \texttt{data/literature/*.txt}，人工阅读要点保存在 \texttt{data/literature/literature\_notes.md}。
+
+\section{总结}
+本项目目前形成了硬件通用的双实例 AIMC 框架：generic tile 用于赛题连续非理想和一般输出量化研究，Jia BPBS 用于逐 bit-plane、无符号 ADC code 和数字重构实验；DIMC 继续作为独立 bit-slice 后端。框架已经实现静态/动态噪声生命周期、真实 ADC 节点 telemetry、MAC 加权覆盖率、LLM operator 接入、hardware-excess CVaR QAT，以及 generic/BPBS 两条数值等价的 CUDA 向量化路径。现有完整 ImageNet/LLM 数字仍属于 legacy generic 证据，不能证明 BPBS 性能，也尚不足以支持“全覆盖、无补偿、low-bit ADCs 达到全精度 baseline”的最终主张。下一阶段只把小数据用于配置筛选，并在锁定配置后对多个视觉模型和 LLM 完成全量训练或适配、完整 validation/test、多个硬件 seed 及消融；最终论文只报告通过 claim-evidence gate 的结果。
+
+\begin{thebibliography}{9}
+\bibitem{jia2022}
+H. Jia, M. Ozatay, Y. Tang, H. Valavi, R. Pathak, J. Lee, and N. Verma, ``Scalable and Programmable Neural Network Inference Accelerator Based on In-Memory Computing,'' \emph{IEEE Journal of Solid-State Circuits}, vol. 57, no. 1, pp. 198--211, 2022.
+
+\bibitem{zhang2025}
+B. Zhang, \emph{Hardware-aware Training for In-memory Computing Systems}. Ph.D. dissertation, Princeton University, 2025.
+
+\bibitem{raoq2024}
+B. Zhang, C.-Y. Chen, and N. Verma, ``Reshape and Adapt for Output Quantization (RAOQ): Quantization-aware Training for In-memory Computing Systems,'' \emph{Proceedings of the 41st International Conference on Machine Learning}, PMLR 235, 2024.
+
+\bibitem{zhou2022}
+D. Zhou, Z. Yu, E. Xie, C. Xiao, A. Anandkumar, J. Feng, and J. M. Alvarez, ``Understanding the Robustness in Vision Transformers,'' \emph{International Conference on Machine Learning}, PMLR 162, 2022.
+
+\bibitem{bai2021}
+Y. Bai, J. Mei, A. L. Yuille, and C. Xie, ``Are Transformers More Robust Than CNNs?,'' \emph{Advances in Neural Information Processing Systems}, 2021.
+
+\bibitem{pinto2022}
+F. Pinto, H. Torr, and P. K. Dokania, ``An Impartial Take to the CNN vs Transformer Robustness Contest,'' \emph{European Conference on Computer Vision}, 2022.
+\end{thebibliography}
+
+\section*{团队介绍}
+本项目以“IMC Challenge 实验框架组”为提交主体说明技术分工：存算建模方向负责 AIMC/DIMC 非理想模型、量化和 CUDA 加速算子；训练评估方向负责 ImageNet QAT、from-scratch 对照和 LLM PPL；工程追溯方向负责运行配置、环境、数据哈希、报告、PPT 与演示视频落盘。正式报名系统中的成员姓名、单位和联系方式可按赛事平台信息填写，不影响本报告中技术工作和实验数据的可追溯性。
+
+\end{document}

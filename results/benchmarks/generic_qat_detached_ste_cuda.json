@@ -1,0 +1,28 @@
+{
+  "adc_bits": 6,
+  "adc_clip": 4.0,
+  "benchmark_scope": "operator_forward_backward",
+  "detached_ste_ms": 1.346834097057581,
+  "detached_ste_peak_bytes": 441189888,
+  "device": "cuda",
+  "device_name": "NVIDIA RTX 6000 Ada Generation",
+  "dtype": "bfloat16",
+  "full_graph_ms": 1.4865219593048096,
+  "full_graph_peak_bytes": 444991488,
+  "gradient_atol": 0.02,
+  "gradient_semantics": "fixed_adc_ste_alpha0_ir0",
+  "hardware_instance": "generic_tile",
+  "hardware_replay_max_abs_error": 0.0,
+  "max_input_grad_error": 0.000244140625,
+  "max_output_error": 0.0,
+  "max_weight_grad_error": 3.0517578125e-05,
+  "peak_memory_reduction_ratio": 0.008543084761207798,
+  "shape": [
+    2,
+    128,
+    5632,
+    2048
+  ],
+  "tile_rows": 128,
+  "training_step_speedup": 1.1037157156567419
+}

@@ -1,0 +1,16 @@
+\section{Related Work}
+
+\paragraph{Quantization-aware training.}
+Integer QAT commonly inserts differentiable surrogates for weight and activation quantizers and uses straight-through gradients to adapt model parameters \cite{jacob2018quantization}. This abstraction is appropriate when the quantized tensor is also the deployed interface. AIMC adds output quantization inside a mapped matrix operator, so its range depends on array parallelism and its errors are reconstructed across tiles or bit planes. Treating the ADC as another learned activation quantizer introduces degrees of freedom that a fixed converter may not provide.
+
+\paragraph{Output quantization for IMC.}
+RAOQ explicitly models hardware-static ADC clipping and step size and proposes A-shift, W-reshape, BitAug, and ADC-LoRA to reshape or adapt the model \cite{zhang2024raoq}. Our method adopts the fixed-codebook premise and uses RAOQ components as named baselines. It differs in optimizing only the hardware-induced excess-loss tail across persistent static states and dynamic reads, and in allowing each supported dataflow to define different ADC nodes and codebooks. The proposed configuration never samples neighboring ADC precisions during training; one deployment uses one ADC bit width.
+
+\paragraph{Activation outliers in language models.}
+SmoothQuant migrates activation difficulty into weights through an equivalent scaling transformation \cite{xiao2023smoothquant}, while OmniQuant learns weight clipping and equivalent transformations \cite{shao2024omniquant}. QuaRot applies computational invariance to rotate hidden representations and suppress outliers \cite{ashkboos2024quarot}. These methods target operand quantization and are complementary initialization or comparison points. Our tail variable instead subtracts the loss of a matched path with the same weight and activation quantization, isolating degradation added at ADC and nonideality nodes.
+
+\paragraph{Analog foundation-model adaptation.}
+Analog Foundation Models combines static per-layer input ranges, output ranges normalized by the input and weight-mapping scales, distillation from the original model, forward-only weight noise, and channel-wise weight clipping \cite{buchel2025analog}. These components motivate our static-DAC, mapped-range, original-teacher, programming-noise, and clipping ablations. Its released language-model configuration uses 8-bit output quantization without input-dimension tiling, however, so a completed-MVM quantizer and its calibrated range multiplier cannot be transferred unchanged to a low-bit tile partial sum or a BPBS count conversion.
+
+\paragraph{Architecture-faithful AIMC.}
+The programmable accelerator of Jia et al. combines capacitor-based binary accumulation, 8-bit SAR conversion, and digital BPBS reconstruction \cite{jia2022scalable}. Its measured repeatability and integral nonlinearity motivate code-domain transfer modeling, but its ADC placement does not describe all AIMC arrays. We therefore use that dataflow as a hardware case study, not as the definition of the general method. Lower ADC widths on this path are explicitly counterfactual simulations because the published prototype physically uses 8-bit ADCs.

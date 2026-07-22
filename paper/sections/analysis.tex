@@ -1,0 +1,55 @@
+\section{Analysis}
+
+For a normalized cubic AIMC transfer model $\phi_\alpha(x)=s[\alpha(x/s)^3+(1-\alpha)x/s]$ with $|x/s|\leq 1$, the pointwise deviation satisfies
+\begin{equation}
+|\phi_\alpha(x)-x|=|\alpha|s|z^3-z|
+\leq \frac{2|\alpha|s}{3\sqrt{3}}.
+\label{eq:cubic-bound}
+\end{equation}
+For a signed uniform ADC, rounding and clipping decompose as
+\begin{equation}
+|Q_{b,\Delta}(p)-p|\leq \frac{\Delta}{2}
++(p-R_+)_{+}+(-R_- -p)_{+}.
+\label{eq:adc-bound}
+\end{equation}
+Equation~\eqref{eq:adc-bound} exposes the central range trade-off: reducing $\Delta$ improves unsaturated resolution but can enlarge the clipping tail. The saturation term in Eq.~\eqref{eq:range-score} prevents a downstream gradient estimate from selecting a deceptively narrow range on a small calibration set.
+
+Equation~\eqref{eq:mapped-range} gives a useful invariance. Write one tile/channel partial sum as $p=\beta_l s_{lto}z$, where $s_{lto}=\max_{r\in t}|Q_w(W_{l,or})|$. Away from clipping, its ADC code and physical-domain rounding bound are
+\begin{equation}
+c=\mathrm{round}\!\left(\frac{q_{\max}z}{\lambda_{\mathrm{ADC}}}\right),
+\qquad |\hat p-p|\leq
+\frac{\lambda_{\mathrm{ADC}}\beta_ls_{lto}}{2q_{\max}}.
+\label{eq:mapped-invariance}
+\end{equation}
+Thus remapping a weight channel by a positive factor changes its physical error scale but not its ideal code assignment. The normalized variable $z$ still depends on tile rows, input statistics, and dataflow, so a range multiplier calibrated for an 8-bit completed MVM cannot be copied directly to a low-bit tile conversion or to BPBS.
+
+For BPBS, let $\epsilon_{tij}$ be the reconstructed count error at one ADC node. The output error is
+\begin{equation}
+e_{\mathrm{BPBS}}=s_xs_w\sum_{t,i,j}\gamma_i^x\gamma_j^w\epsilon_{tij}.
+\end{equation}
+This architecture also exposes a discrete exactness condition that does not
+hold for a generic multi-bit partial sum.  Let $q_{\max}=2^{b_{\mathrm{adc}}}-1$
+and let every tile activate at most $R\leq N_{\mathrm{FS}}$ rows.  If
+$q_{\max}/N_{\mathrm{FS}}\in\mathbb{N}$, then for every integer population
+count $c\in\{0,\ldots,R\}$,
+\begin{equation}
+\hat c=\frac{N_{\mathrm{FS}}}{q_{\max}}
+\operatorname{round}\!\left(\frac{q_{\max}}{N_{\mathrm{FS}}}c\right)=c.
+\label{eq:bpbs-exact}
+\end{equation}
+Thus choosing $N_{\mathrm{FS}}=q_{\max}$ removes deterministic ADC rounding
+and clipping from an ideal BPBS count conversion.  It does not remove gain,
+offset, INL, or read noise, and it generally increases the number of row tiles.
+In particular, a 63-row partition is an exact-count configuration for a
+counterfactual 6-bit ADC on the Jia-style dataflow; it is not a claim that the
+published 8-bit prototype operated with a 6-bit converter.
+
+Under independent zero-mean code read noise with variance $\sigma_{\mathrm{code}}^2$, the squared sum of $b$-bit two's-complement coefficients is $S_b=(4^b-1)/3$, yielding
+\begin{equation}
+\mathrm{Var}(e_{\mathrm{read}})=(s_xs_w)^2\sigma_{\mathrm{code}}^2
+S_{b_x}S_{b_w}\sum_t\Delta_t^2.
+\label{eq:bpbs-var}
+\end{equation}
+If $K_r$ rows are split uniformly into $T$ tiles with $N_{\mathrm{FS}}=K_r/T$, Eq.~\eqref{eq:bpbs-var} scales approximately as $1/T$, while conversions scale as $Tb_xb_w$. This result explains both why count-level SQNR is not final MVM SQNR and why row partition is an accuracy--cost trade-off rather than free precision.
+
+Finally, a first-order network expansion gives logit error $\delta z\approx\sum_l J_{>l}e_l$, which motivates the gradient projection in Eq.~\eqref{eq:range-score}. For cross-entropy, $\|\nabla_z\ell\|_1\leq 2$, so $|\ell(z+\delta z,y)-\ell(z,y)|\leq2\|\delta z\|_\infty$. Tail control of hardware excess therefore targets the token-level mechanism that can inflate average NLL and perplexity. These bounds motivate the method but do not prove baseline task performance; that remains an empirical question under the formal protocol.

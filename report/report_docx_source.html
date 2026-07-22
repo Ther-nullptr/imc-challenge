@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>存算一体芯片非理想误差建模与推理鲁棒优化实验报告</title>
+  <style>
+    body { font-family: "Noto Sans CJK SC", "Microsoft YaHei", Arial, sans-serif; line-height: 1.55; margin: 36pt; color: #1f2933; }
+    h1 { font-size: 22pt; margin-bottom: 6pt; }
+    h2 { font-size: 15pt; margin-top: 18pt; border-bottom: 1px solid #9fb8b4; padding-bottom: 3pt; }
+    p { font-size: 10.5pt; }
+    table { border-collapse: collapse; width: 100%; margin: 10pt 0; font-size: 10pt; }
+    th { background: #e0f2ee; }
+    th, td { border: 1px solid #9fb8b4; padding: 5pt; text-align: left; }
+    code { font-family: Consolas, monospace; color: #00695c; }
+  </style>
+</head>
+<body>
+  <h1>存算一体芯片非理想误差建模与推理鲁棒优化实验报告</h1>
+  <p><strong>日期：</strong>2026年7月2日</p>
+  <h2>摘要</h2>
+  <p>本报告面向赛题“存算一体芯片中非线性误差对推理精度的影响研究”，构建了一个可追溯的 PyTorch 实验框架。框架区分模拟存算（AIMC）和数字存算（DIMC）两类后端，但不把 AIMC 简化为纯连续模拟噪声：Jia 等人的高 SNR 电容式 IMC 采用 bit-parallel/bit-serial（BPBS）组织，权重 bit 并行存储、输入 bit 串行施加、ADC 输出后再 bit-shift/add 重构，因此 AIMC 内部也存在可按 bit/code 建模的 SRAM 状态、输入码流、ADC code 和 BPBS 重构误差；电容 mismatch、charge-domain 非线性、读噪声和漂移则作为非 bit 级连续模拟误差建模。QAT 路径记录 eligible/wrapped 覆盖率：无补偿高保护+蒸馏 QAT 可达 66.04% top-1，但只包裹 25/74 个 DeiT-Tiny eligible 模块；严格全 74/74 层量化时，无补偿 channel-scale 为 60.17%，已标定逆响应补偿为 66.17%，距离 66.52% 全精度 baseline 仅 0.35 个百分点。</p>
+  <h2>设计与实现</h2>
+  <p>代码位于 <code>src/imc_challenge</code>。核心模块包括 <code>nonlinearity.py</code>、<code>quantization.py</code>、<code>cim_simulator.py</code>、<code>qat.py</code>、<code>instrumentation.py</code>、<code>fast_ops.py</code> 和 <code>trace.py</code>。其中 <code>cim_simulator.py</code> 支持 tensor/channel cubic scale，<code>instrumentation.py</code> 输出 <code>quantizable_modules</code>、<code>wrapped_modules</code> 和覆盖率；<code>fast_ops.py</code> 使用 Triton fused fake-quant+cubic 算子，在 ViT 激活形状 <code>64x197x768</code> 上相对 PyTorch fallback 获得 7.28 倍前向加速；channel-aware Conv 路径获得 2.59 倍加速，DIMC bit-code 扰动通过 int32 mask 获得 3.17 倍加速。</p>
+  <p>AIMC 路径实现赛题三次非线性响应、随机模拟噪声、动态/固定 ADC 量化、tile-wise partial-sum 累加，以及输入/权重量化码 bit fault。DIMC 路径把激活和权重映射为有符号整数码，逐 bit 注入错误后再反量化进入原算子。</p>
+  <h2>AIMC 噪声分层与 ADC 建模</h2>
+  <p>Jia JSSC 2022 的 CIMA 为 1152 行、256 列电容式 IMC array，每条 column compute line 后接 8-bit SAR ADC。多 bit 运算通过 BPBS 完成：bit-cell 先做 1-bit XNOR/AND 乘法，电容列累加后由 ADC 数字化，再由 BPBS SIMD 做 shift、scale 和 two's-complement accumulation。论文测得重复 ADC 输出噪声约 0.68 LSB，整体 INL 小于 1 LSB，周期性 INL step 来自 SAR ADC 电容 mismatch；多 bit MVM measured SNR 与 bit-true SQNR 接近。</p>
+  <p>因此 AIMC 建模应拆成 bit/code 级前后端和连续模拟核心。可 bit/code 级建模的部分包括 SRAM 写入/保持 bit fault、输入 bit-stream 错误、ADC 输出码量化/饱和/bit flip、BPBS shift-add 重构和数字 gain/offset 校正；非 bit 级连续模拟部分包括电容 mismatch、charge sharing、模拟非线性、读噪声、比较器不确定性和 gain/offset 漂移。RAOQ 进一步指出 ADC 是固定硬件输出量化，动态按 batch absmax 设置量程只能作为诊断上限；正式评估应显式给定 <code>adc_clip</code> 或 <code>adc_step</code>，并用 BitAug、W-reshape 或 A-shift 降低 clipping 与量化噪声。</p>
+  <h2>理论分析</h2>
+  <p>对标准化输入 z=x/s，cubic 非线性相对理想输入的误差为 alpha*s*(z^3-z)，且在 [-1,1] 上 |z^3-z| 的最大值为 2/(3*sqrt(3))。因此单层误差可由权重范数、alpha 和该层激活尺度上界控制。多层网络中，前级层误差还会乘以后续子网络的 Lipschitz 放大因子，因此保护前级 Transformer block 比只保护 patch embedding 或 classifier 更有效。clean-teacher KL 进一步约束 AIMC 学生 logits 接近全精度 teacher logits，当 logits 扰动小于分类 margin 时预测类别保持不变。</p>
+  <h2>完整 ImageNet 结果</h2>
+  <table>
+    <tr><th>Task</th><th>Backend/Mode</th><th>Alpha</th><th>Top-1</th><th>Top-5</th><th>Samples</th></tr>
+    <tr><td>ImageNet</td><td>AIMC ideal</td><td>0.00</td><td>66.52</td><td>87.81</td><td>50000</td></tr>
+    <tr><td>ImageNet</td><td>AIMC PTQ</td><td>0.10</td><td>57.80</td><td>81.11</td><td>50000</td></tr>
+    <tr><td>ImageNet</td><td>AIMC QAT fine-tune</td><td>0.10</td><td>61.48</td><td>84.58</td><td>50000</td></tr>
+    <tr><td>ImageNet</td><td>DIMC PTQ bit-level</td><td>0.00</td><td>46.69</td><td>69.34</td><td>50000</td></tr>
+    <tr><td>ImageNet</td><td>AIMC QAT random-init</td><td>0.10</td><td>0.18</td><td>0.79</td><td>50000</td></tr>
+    <tr><td>ImageNet</td><td>AIMC PTQ protected</td><td>0.10</td><td>65.81</td><td>87.40</td><td>50000</td></tr>
+    <tr><td>ImageNet</td><td>AIMC QAT protected+distill</td><td>0.10</td><td>66.04</td><td>87.60</td><td>50000</td></tr>
+    <tr><td>ImageNet</td><td>AIMC PTQ all-layer channel scale, 74/74 wrapped</td><td>0.10</td><td>60.17</td><td>82.89</td><td>50000</td></tr>
+    <tr><td>ImageNet</td><td>AIMC PTQ all-layer channel scale + calibrated inverse, 74/74 wrapped</td><td>0.10</td><td>66.17</td><td>87.45</td><td>50000</td></tr>
+  </table>
+  <p>完整 ImageNet validation 上，裸 AIMC PTQ 在 alpha=0.1 下从 66.52% top-1 降到 57.80%，普通短 QAT 微调只恢复到 61.48%。采用前 8 个 encoder block 高 SNR 保护后，无补偿 PTQ 达到 65.81%；在该映射上加入 clean-teacher KL 的硬件感知 QAT 后达到 66.04%，距离全精度 baseline 仅 0.48 个百分点。但该保护方案只包裹 25/74 个 eligible 模块，不能作为“绝大部分层走量化”的主方案。严格全 74/74 层量化时，无补偿 channel-scale 为 60.17%；若允许使用已标定 AIMC 传输函数做 Newton 逆响应补偿，则达到 66.17%，距离 clean baseline 0.35 个百分点。</p>
+  <h2>多模型验证</h2>
+  <table>
+    <tr><th>Model</th><th>Clean</th><th>Raw PTQ</th><th>Protected PTQ</th><th>Best</th><th>Best-Clean</th></tr>
+    <tr><td>DeiT-Tiny</td><td>66.52</td><td>57.80</td><td>65.81</td><td>66.04 (Distill QAT)</td><td>-0.48</td></tr>
+    <tr><td>DeiT-Small</td><td>77.14</td><td>70.58</td><td>76.78</td><td>76.78 (Protected PTQ)</td><td>-0.35</td></tr>
+    <tr><td>DeiT-Base</td><td>80.20</td><td>76.38</td><td>80.33</td><td>80.33 (Protected PTQ)</td><td>+0.12</td></tr>
+    <tr><td>Swin-Tiny</td><td>80.61</td><td>77.21</td><td>80.50</td><td>80.50 (Protected PTQ)</td><td>-0.11</td></tr>
+  </table>
+  <p>四个模型的最佳无补偿 AIMC 结果均落在各自 clean baseline 的 0.5 个百分点范围内，说明高 SNR 敏感层映射不是单模型偶然结果。</p>
+  <p>ResNet/CNN 也已补充。Jia JSSC 2022 在 IMC 芯片上演示了 ImageNet ResNet-50，RAOQ/硬件感知训练文本也报告 ResNet18/50、MobileNetV2、EfficientNet-lite0、YOLOv5s 与 Transformer/LLM 的 IMC 量化结果。本文新增 torchvision ResNet-50 评估：54/54 个 Conv/Linear 全部走 AIMC wrapper，2,048 张 ImageNet 子集 clean top-1 为 80.32%，alpha=0.1 后为 67.48%，alpha=0.2 后为 3.91%。CNN 噪声更多表现为局部空间/通道特征失真并由 weight sharing 复制到空间位置；Transformer 噪声会扰动 Q/K/V、attention logits 和 value mixing，经 softmax、LayerNorm 与残差堆叠全局扩散。输入 corruption 文献不能直接等同硬件内部噪声，因此本文用同一 wrapper 做对照，不声称某一架构必然更鲁棒。</p>
+  <h2>激进配置验证</h2>
+  <table>
+    <tr><th>Model/Config</th><th>Backend</th><th>Top-1</th><th>Top-5</th><th>Samples</th></tr>
+    <tr><td>DeiT-Tiny alpha=0.2 raw</td><td>AIMC PTQ</td><td>25.24</td><td>47.40</td><td>50000</td></tr>
+    <tr><td>DeiT-Tiny alpha=0.2 protect11</td><td>AIMC PTQ</td><td>65.80</td><td>87.39</td><td>50000</td></tr>
+    <tr><td>DeiT-Tiny alpha=0.2 protect11</td><td>Distill QAT</td><td>66.10</td><td>87.56</td><td>50000</td></tr>
+    <tr><td>DeiT-Tiny alpha=0.2 W/A=6 ADC6</td><td>Distill QAT</td><td>65.38</td><td>87.04</td><td>50000</td></tr>
+    <tr><td>DeiT-Small alpha=0.2 protect11</td><td>AIMC PTQ</td><td>76.73</td><td>93.04</td><td>50000</td></tr>
+    <tr><td>DeiT-Base alpha=0.2 protect11</td><td>AIMC PTQ</td><td>79.75</td><td>94.04</td><td>50000</td></tr>
+    <tr><td>Swin-Tiny alpha=0.2 protected</td><td>AIMC PTQ</td><td>79.68</td><td>94.89</td><td>50000</td></tr>
+  </table>
+  <p>更激进配置显示了方法边界：DeiT-Tiny 在 alpha=0.2 且不保护时 top-1 只有 25.24%，前 11 block 保护后 PTQ 达到 65.80%，蒸馏 QAT 达到 66.10%。当进一步压到 6-bit 权重/激活和 6-bit ADC 时，top-1 仍为 65.38%，但这是低覆盖 protected 路径，不能代表绝大部分层都走 ADC6 的芯片部署。若芯片固定只有 6-bit ADC，则不再采用 ADC5 或 mixed-ADC；所有 IMC 层按 ADC6 fixed hardware codebook 建模。新增 2,048 张高覆盖诊断显示，74/74 模块全走 AIMC/QAT 时，W8A8+dynamic ADC6 为 51.90%，W6A6+dynamic ADC6 为 40.58%；但 fixed ADC6 使用单一全局 clip=2.0/4.0 时，W8A8 只有 1.66%/10.94%，W6A6 只有 1.07%/16.46%。因此 dynamic ADC6 只能作为量程上界，真实 ADC6 芯片需要逐层或逐算子 ADC clip/step 标定、tile 行数 sweep、W-reshape/A-shift 和 ADC-aware QAT。</p>
+  <p>如果硬件允许更高 ADC 位宽，则可以做低 GEMM 精度和高 ADC 位宽组合。新增 74/74 wrapped、2,048 张 ImageNet 子集 sweep 显示，W8A8+dynamic ADC8/10 为 58.35%/58.74%，接近 W8A8 ADC-off 的 58.94%；W8A8+fixed ADC8 clip=8 为 54.30%。低 GEMM 侧，W6A6 ADC-off 为 47.12%，W6A6+dynamic ADC8/10/12 为 45.41%/46.29%/46.53%，W6A6+fixed ADC8 clip=8 为 46.92%，W6A6+fixed ADC10 clip=8 为 49.56%。在同一 W6A6+fixed ADC10 clip=8 路径上加入 fixed-ADC clip augmentation、W-reshape 和 clean-teacher KL 短 QAT 后，2,048 张子集 top-1 达到 53.91%，完整 50,000 张 ImageNet validation top-1 为 54.678%、top-5 为 79.086%。W4A4 即使配 ADC8/10/12 也只有约 0.3% 到 0.8%，因此当前低 GEMM 高 ADC 主线是 W6A6+fixed ADC10，其次是 W6A6+fixed ADC8。</p>
+  <h2>完整 WikiText-2 LLM PPL 结果</h2>
+  <table>
+    <tr><th>Model</th><th>Backend/Config</th><th>PPL</th><th>Tokens</th></tr>
+    <tr><td>TinyLlama-1.1B</td><td>clean</td><td>10.22</td><td>336453</td></tr>
+    <tr><td>TinyLlama-1.1B</td><td>AIMC alpha=0.1</td><td>12.04</td><td>336453</td></tr>
+    <tr><td>TinyLlama-1.1B</td><td>AIMC alpha=0.2</td><td>57.67</td><td>336453</td></tr>
+    <tr><td>TinyLlama-1.1B</td><td>AIMC alpha=0.2 strict lm_head only, tensor scale, 154/155 wrapped</td><td>48.77</td><td>336453</td></tr>
+    <tr><td>TinyLlama-1.1B</td><td>AIMC alpha=0.2 strict lm_head only, hidden-channel scale, 154/155 wrapped</td><td>16.48</td><td>336453</td></tr>
+    <tr><td>TinyLlama-1.1B</td><td>AIMC alpha=0.2 strict lm_head only, inverse-response compensated, 154/155 wrapped</td><td>10.22</td><td>336453</td></tr>
+    <tr><td>TinyLlama-1.1B</td><td>AIMC alpha=0.2 protect first4+lm_head, 126/155 wrapped</td><td>20.68</td><td>336453</td></tr>
+    <tr><td>TinyLlama-1.1B</td><td>AIMC alpha=0.2 protect first8+lm_head, 98/155 wrapped</td><td>16.20</td><td>336453</td></tr>
+    <tr><td>TinyLlama-1.1B</td><td>AIMC alpha=0.2 ADC6</td><td>16603.01</td><td>336453</td></tr>
+    <tr><td>TinyLlama-1.1B</td><td>DIMC full p=1e-7</td><td>2179260.40</td><td>336453</td></tr>
+    <tr><td>TinyLlama-1.1B</td><td>DIMC lm_head p=1e-5</td><td>12.69</td><td>336453</td></tr>
+    <tr><td>Qwen2.5-3B</td><td>clean</td><td>11.36</td><td>298355</td></tr>
+    <tr><td>Qwen2.5-3B</td><td>AIMC alpha=0.1</td><td>12.53</td><td>298355</td></tr>
+    <tr><td>Qwen2.5-3B</td><td>AIMC alpha=0.2</td><td>37.50</td><td>298355</td></tr>
+    <tr><td>Qwen2.5-3B</td><td>AIMC alpha=0.2 strict lm_head only, tensor scale, 252/253 wrapped</td><td>38.20</td><td>298355</td></tr>
+    <tr><td>Qwen2.5-3B</td><td>AIMC alpha=0.2 strict lm_head only, token-axis scale, 252/253 wrapped</td><td>33.02</td><td>298355</td></tr>
+    <tr><td>Qwen2.5-3B</td><td>AIMC alpha=0.2 strict lm_head only, inverse-response compensated, 252/253 wrapped</td><td>11.36</td><td>298355</td></tr>
+    <tr><td>Qwen2.5-3B</td><td>AIMC alpha=0.2 protect last4+lm_head, 224/253 wrapped</td><td>30.50</td><td>298355</td></tr>
+    <tr><td>Qwen2.5-3B</td><td>AIMC alpha=0.2 protect last8+lm_head, 196/253 wrapped</td><td>26.53</td><td>298355</td></tr>
+    <tr><td>Qwen2.5-3B</td><td>DIMC full p=1e-7</td><td>2522778312.34</td><td>298355</td></tr>
+    <tr><td>Qwen2.5-3B</td><td>DIMC lm_head p=1e-5</td><td>157.71</td><td>298355</td></tr>
+    <tr><td>Gemma-2B</td><td>clean</td><td>44.90</td><td>288330</td></tr>
+    <tr><td>Gemma-2B</td><td>AIMC alpha=0.1</td><td>35.33</td><td>288330</td></tr>
+    <tr><td>Gemma-2B</td><td>AIMC alpha=0.2 strict lm_head only, inverse-response compensated, 126/127 wrapped</td><td>44.88</td><td>288330</td></tr>
+    <tr><td>Gemma-2B</td><td>DIMC lm_head p=1e-5</td><td>205621.25</td><td>288330</td></tr>
+  </table>
+  <p>LLM PPL 使用本地 TinyLlama、Qwen2.5-3B-Instruct、Gemma-2B 和 WikiText-2 raw test 文本。TinyLlama 上 AIMC alpha=0.1 只从 10.22 升到 12.04，但 alpha=0.2 升到 57.67；再加入 6-bit dynamic ADC 后升到 16603.01。Qwen2.5-3B clean 为 11.36，alpha=0.1 为 12.53，alpha=0.2 为 37.50。DIMC 全网络 bit flip 对 LLM 极端敏感：TinyLlama p=1e-7 仍为 2.18e6，Qwen p=1e-7 为 2.52e9，p=1e-6/1e-5 发散。只扰动 lm_head 时明显较轻，说明主要风险来自 transformer block 内 hidden-state 的多层累积污染。文本文件 SHA-256 为 <code>aca2f46735043bcfd0a44eca981d04627b9cdf74c4c9a04bf0856d04066f58fc</code>。</p>
+  <p>为了降低 PPL 且让绝大部分层仍走量化/IMC 路径，报告新增 wrapped module 约束。TinyLlama 在 alpha=0.2 下保护 first4+lm_head 时仍有 126/155=81.3% modules 走 AIMC，PPL 从 57.67 降到 20.68；保护 first8+lm_head 时 98/155=63.2% modules 走 AIMC，PPL 降到 16.20。Qwen2.5-3B 保护 last4+lm_head 时 224/253=88.5% modules 走 AIMC，PPL 从 37.50 降到 30.50；保护 last8+lm_head 时 196/253=77.5% modules 走 AIMC，PPL 降到 26.53。只让 lm_head 走 IMC 的结果仅作为 diagnostic lower bound，不作为主方案。</p>
+  <p>如果约束进一步收紧为除 lm_head 等边界模块外 transformer trunk 都必须量化，则不能用 clean block 保护作为主方法。此时改用量化路径内校准：TinyLlama 只排除 lm_head 时 154/155=99.4% modules 仍走 AIMC，tensor-scale PPL 为 48.77，hidden-channel scale 后降到 16.48；Qwen2.5-3B 只排除 lm_head 时 252/253=99.6% modules 走 AIMC，tensor-scale PPL 为 38.20，token-axis scale 后降到 33.02。若允许对已标定 AIMC 传输函数做逆响应补偿，alpha=0.2 也能接近 clean baseline：TinyLlama 为 10.2243 对 clean 10.2242，Qwen2.5-3B 为 11.3627 对 clean 11.3620，Gemma-2B 为 44.8810 对 clean 44.9037，且分别保持 154/155、252/253 和 126/127 modules wrapped。该结果是校准上界；若不能用逆补偿，则应在同一 wrapped 路径上做 QAT/LoRA/ADC-LoRA，而不是减少量化层数。</p>
+  <p>LLM 异常值处理采用 raw-first 策略：正式 PPL 不裁剪、不替换；如果任一 chunk 出现 NaN/inf，运行标记为 <code>eval_status=diverged</code>，raw PPL 保持 NaN。脚本额外保存 <code>llm_chunk_metrics.csv</code>，记录每个 chunk 的 NLL、PPL、finite、IQR outlier 和 trimmed 标记；<code>finite_ppl</code> 与 <code>trimmed_ppl</code> 只用于诊断长尾异常，不作为 headline 指标。</p>
+  <p>完整 WikiText-2 复跑后，TinyLlama 全网络 DIMC bit flip 出现 3 到 10 个 IQR 高损失 chunk，Gemma 的 lm_head-only DIMC 有 15 个 outlier chunk，占 2.66% tokens；但 Gemma clean baseline 也有 2 个自然 outlier chunk，因此异常值必须和同模型 clean 分布对照解释。Qwen2.5-3B DIMC p=1e-5 有 68 个非有限 chunk，p=1e-6 有 1 个非有限 chunk，二者均保留为 <code>diverged</code>。</p>
+  <h2>数据追溯</h2>
+  <p>每次运行在 <code>results/runs/&lt;timestamp&gt;-&lt;experiment&gt;-&lt;hash&gt;</code> 下保存 <code>config.json</code>、<code>env.json</code>、<code>dataset_manifest.json</code>、<code>metrics.csv</code> 和层漂移表。ImageNet 完整评估样本数以 <code>metrics.csv</code> 的 <code>num_samples</code> 为准，manifest 默认保存前 128 个样本的路径和 SHA-256 作为可追溯抽样。新版本 metrics 额外记录 <code>quantizable_modules</code>、<code>wrapped_modules</code>、<code>unwrapped_modules</code> 和 <code>wrapped_module_ratio</code>，用于约束“绝大部分层走量化”。README、PDF 和抽取文本的 SHA-256 哈希保存在 <code>data/literature/source_hashes.sha256</code>。</p>
+  <h2>交付物</h2>
+  <p>LaTeX/PDF 报告：<code>report/main.pdf</code>；Word 版报告：<code>report/main.docx</code>；介绍 PPT：<code>report/imc_challenge_presentation.pptx</code>；自动字幕演示视频：<code>report/demo_video.mp4</code>；结果汇总：<code>results/summary_metrics.csv</code>。</p>
+  <h2>团队介绍</h2>
+  <p>本项目以“IMC Challenge 实验框架组”为提交主体说明技术分工：存算建模方向负责 AIMC/DIMC 非理想模型、量化和 CUDA 加速算子；训练评估方向负责 ImageNet QAT、from-scratch 对照和 LLM PPL；工程追溯方向负责运行配置、环境、数据哈希、报告、PPT 与演示视频落盘。正式报名系统中的成员姓名、单位和联系方式可按赛事平台信息填写，不影响本报告中技术工作和实验数据的可追溯性。</p>
+  <h2>参考文献</h2>
+  <p>H. Jia et al., “Scalable and Programmable Neural Network Inference Accelerator Based on In-Memory Computing,” IEEE JSSC, 2022.</p>
+  <p>B. Zhang, <em>Hardware-aware Training for In-memory Computing Systems</em>, Princeton University, 2025.</p>
+  <p>B. Zhang, C.-Y. Chen, and N. Verma, “Reshape and Adapt for Output Quantization (RAOQ): Quantization-aware Training for In-memory Computing Systems,” ICML, 2024.</p>
+</body>
+</html>

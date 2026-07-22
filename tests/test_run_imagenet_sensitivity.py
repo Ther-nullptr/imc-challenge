@@ -1,0 +1,56 @@
+import sys
+from pathlib import Path
+
+import torch
+from torch import nn
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import run_imagenet_sensitivity
+
+
+def test_argparser_accepts_torchvision_resnet_source():
+    parser = run_imagenet_sensitivity.build_argparser()
+
+    args = parser.parse_args(["--model-source", "torchvision", "--model-path", "resnet50"])
+
+    assert args.model_source == "torchvision"
+    assert args.model_path == "resnet50"
+
+
+def test_torchvision_logits_wrapper_exposes_logits_attribute():
+    module = nn.Sequential(nn.Flatten(), nn.Linear(3 * 4 * 4, 5))
+    wrapped = run_imagenet_sensitivity.TorchvisionLogitsWrapper(module)
+    pixel_values = torch.randn(2, 3, 4, 4)
+
+    output = wrapped(pixel_values=pixel_values)
+
+    assert output.logits.shape == (2, 5)
+
+
+def test_make_torchvision_collate_returns_pixel_values_dict():
+    transform = lambda image: torch.ones(3, 8, 8)
+    collate = run_imagenet_sensitivity.make_torchvision_collate(transform)
+
+    inputs, labels, paths = collate([("image-a", 7, Path("a.jpg")), ("image-b", 9, Path("b.jpg"))])
+
+    assert set(inputs) == {"pixel_values"}
+    assert inputs["pixel_values"].shape == (2, 3, 8, 8)
+    assert labels.tolist() == [7, 9]
+    assert paths == ["a.jpg", "b.jpg"]
+
+
+def test_coverage_metric_fields_reports_quantized_layer_ratio():
+    model = nn.Sequential(nn.Linear(4, 4), nn.Linear(4, 2))
+    backend = run_imagenet_sensitivity.AIMCBackend(run_imagenet_sensitivity.AIMCConfig(alpha=0.1))
+    run_imagenet_sensitivity.wrap_model(model, backend, exclude_patterns=[r"1"])
+
+    fields = run_imagenet_sensitivity.coverage_metric_fields(model)
+
+    assert fields == {
+        "quantizable_modules": 2,
+        "wrapped_modules": 1,
+        "unwrapped_modules": 1,
+        "wrapped_module_ratio": 0.5,
+    }

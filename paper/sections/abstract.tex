@@ -1,0 +1,9 @@
+\begin{abstract}
+In-memory computing (IMC) reduces data movement, but analog-to-digital conversion constrains its efficiency. Low-bit analog-to-digital converters (ADCs) are attractive if model quality and high IMC coverage can be retained.
+
+ADCs quantize architecture-dependent partial sums or population counts rather than ordinary layer outputs. Faithful training must preserve conversion placement, codebooks, tiling, and digital reconstruction while separating mapping-static errors from read-dynamic noise. Rare clipping and adverse hardware states can dominate language-model perplexity despite small mean conversion error.
+
+We propose execution-graph-aware tail-robust quantization-aware training. It inserts quantization at physical ADC nodes, selects hardware-supported ranges or row partitions by downstream sensitivity, and trains over reproducible hardware states. A matched clean-quantized path isolates hardware-excess loss, whose conditional value at risk targets samples and tokens degraded by hardware. Deployment uses uniform ADC precision and all eligible matrix operators, without clean-layer bypass or nonlinear inverse compensation. CUDA operators support generic tiled partial sums and bit-parallel/bit-serial counts.
+
+Tests verify conversion semantics, random-state replay, and CUDA parity. On full WikiText-2, an ideal exact-count bit-parallel/bit-serial instance with W8A8 operands and counterfactual low-bit ADCs maps all 155 eligible TinyLlama layers and 100\% of profiled eligible MACs. Across three seeds, hardware perplexity is $8.268\pm0.007$; its mean ratio to the matched adapted full-precision model is 1.0013, with a worst-seed ratio of 1.0017. At representative shapes, generic and exact-count CUDA operators are 5.54$\times$ and 381.62$\times$ faster than their references with zero numerical difference. These are simulator and software-operator results, not low-bit silicon measurements.
+\end{abstract}

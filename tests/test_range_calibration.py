@@ -1,0 +1,197 @@
+import torch
+import torch.nn.functional as F
+
+from imc_challenge.qat import QATConfig, QATWrapper, wrap_qat_model
+from imc_challenge.range_calibration import (
+    calibrate_model_gain_shifts,
+    choose_gain_shift,
+)
+
+
+def test_gradient_projected_range_can_differ_from_local_mse():
+    clean = torch.tensor([[1.0, 0.0]])
+    candidates = {
+        -1: torch.tensor([[0.8, 0.0]]),
+        0: torch.tensor([[1.0, 0.3]]),
+    }
+    grad = torch.tensor([[1.0, 0.01]])
+
+    choice = choose_gain_shift(
+        clean,
+        candidates,
+        grad,
+        saturation={-1: 0.0, 0: 0.0},
+    )
+
+    assert choice.gain_shift == 0
+    assert choice.local_mse > 0.02
+
+
+def test_gradient_weighted_range_does_not_cancel_opposite_element_errors():
+    clean = torch.zeros(1, 2)
+    candidates = {
+        0: torch.tensor([[1.0, -1.0]]),
+        1: torch.tensor([[0.1, 0.1]]),
+    }
+
+    choice = choose_gain_shift(
+        clean,
+        candidates,
+        grad=torch.ones_like(clean),
+        saturation={0: 0.0, 1: 0.0},
+    )
+
+    assert choice.gain_shift == 1
+
+
+def test_saturation_penalty_can_change_range_choice():
+    clean = torch.tensor([[1.0, 0.0]])
+    candidates = {
+        0: torch.tensor([[1.0, 0.1]]),
+        1: torch.tensor([[1.0, 0.0]]),
+    }
+    grad = torch.ones_like(clean)
+
+    unpenalized = choose_gain_shift(
+        clean,
+        candidates,
+        grad,
+        saturation={0: 0.0, 1: 0.5},
+        saturation_weight=0.0,
+    )
+    penalized = choose_gain_shift(
+        clean,
+        candidates,
+        grad,
+        saturation={0: 0.0, 1: 0.5},
+        saturation_weight=1.0,
+    )
+
+    assert unpenalized.gain_shift == 1
+    assert penalized.gain_shift == 0
+
+
+def test_reconstruction_penalty_prevents_insensitive_channel_collapse():
+    clean = torch.tensor([[1.0, 1.0]])
+    candidates = {
+        0: torch.tensor([[0.0, 1.0]]),
+        1: torch.tensor([[1.0, 0.9]]),
+    }
+    grad = torch.tensor([[0.0, 1.0]])
+
+    task_only = choose_gain_shift(
+        clean,
+        candidates,
+        grad,
+        saturation={0: 0.0, 1: 0.0},
+    )
+    hybrid = choose_gain_shift(
+        clean,
+        candidates,
+        grad,
+        saturation={0: 0.0, 1: 0.0},
+        reconstruction_weight=1.0,
+    )
+
+    assert task_only.gain_shift == 0
+    assert hybrid.gain_shift == 1
+    assert hybrid.local_nmse < task_only.local_nmse
+
+
+def test_model_calibration_streams_scores_and_applies_per_layer_shifts():
+    class ToyModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc1 = torch.nn.Linear(4, 4, bias=False)
+            self.fc2 = torch.nn.Linear(4, 3, bias=False)
+
+        def forward(self, x):
+            return self.fc2(torch.tanh(self.fc1(x)))
+
+    hardware = QATConfig(
+        backend="aimc",
+        aimc_datapath="generic_tile",
+        generic_implementation="vectorized",
+        input_bits=8,
+        weight_bits=8,
+        adc_bits=3,
+        adc_mode="fixed",
+        adc_clip=0.5,
+        tile_rows=2,
+        fast_ops=False,
+        seed=13,
+    )
+    clean = QATConfig(
+        backend="fake",
+        input_bits=8,
+        weight_bits=8,
+        fast_ops=False,
+    )
+    model = wrap_qat_model(ToyModel(), hardware)
+    original_configs = {
+        module.layer_name: module.config
+        for module in model.modules()
+        if isinstance(module, QATWrapper)
+    }
+    batches = [
+        (torch.randn(5, 4), torch.tensor([0, 1, 2, 0, 1])),
+        (torch.randn(3, 4), torch.tensor([2, 1, 0])),
+    ]
+
+    rows = calibrate_model_gain_shifts(
+        model,
+        batches,
+        loss_closure=lambda active_model, batch: F.cross_entropy(
+            active_model(batch[0]), batch[1]
+        ),
+        clean_config=clean,
+        hardware_config=hardware,
+        gain_shifts=(-1, 0, 1),
+        saturation_weight=0.5,
+        observer_max_samples=128,
+    )
+
+    assert len(rows) == 6
+    for layer_name in ("fc1", "fc2"):
+        layer_rows = [row for row in rows if row["layer_name"] == layer_name]
+        assert sum(bool(row["selected"]) for row in layer_rows) == 1
+        assert {int(row["gain_shift"]) for row in layer_rows} == {-1, 0, 1}
+        assert all(int(row["num_examples"]) == 8 for row in layer_rows)
+        assert all(int(row["num_adc_values"]) > 0 for row in layer_rows)
+        selected = next(row for row in layer_rows if row["selected"])
+        wrapper = dict(model.named_modules())[layer_name]
+        assert isinstance(wrapper, QATWrapper)
+        assert wrapper.get_adc_gain_shift() == int(selected["gain_shift"])
+        assert wrapper.config == original_configs[layer_name]
+
+
+def test_model_calibration_rejects_dynamic_or_jia_adc_ranges():
+    model = wrap_qat_model(
+        torch.nn.Sequential(torch.nn.Linear(2, 2)),
+        QATConfig(backend="aimc", adc_bits=4),
+    )
+    batch = [(torch.ones(1, 2), torch.tensor([0]))]
+
+    for hardware in (
+        QATConfig(backend="aimc", adc_bits=4, adc_mode="dynamic"),
+        QATConfig(
+            backend="aimc",
+            aimc_datapath="jia_bpbs",
+            adc_bits=4,
+            adc_mode="fixed",
+            adc_clip=1.0,
+        ),
+    ):
+        try:
+            calibrate_model_gain_shifts(
+                model,
+                batch,
+                loss_closure=lambda active_model, item: active_model(item[0]).sum(),
+                clean_config=QATConfig(backend="fake"),
+                hardware_config=hardware,
+                gain_shifts=(0,),
+            )
+        except ValueError as exc:
+            assert "generic" in str(exc) or "fixed" in str(exc)
+        else:
+            raise AssertionError("unsupported range calibration must fail closed")

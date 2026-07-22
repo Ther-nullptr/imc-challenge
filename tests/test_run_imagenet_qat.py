@@ -1,0 +1,257 @@
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import torch
+import torch.nn.functional as F
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import run_imagenet_qat
+
+
+def test_compute_qat_loss_matches_cross_entropy_without_teacher():
+    logits = torch.tensor([[2.0, 0.0], [0.0, 2.0]])
+    labels = torch.tensor([0, 1])
+
+    loss = run_imagenet_qat.compute_qat_loss(logits, labels)
+
+    assert torch.allclose(loss, F.cross_entropy(logits, labels))
+
+
+def test_compute_qat_loss_adds_temperature_scaled_teacher_kl():
+    student = torch.tensor([[1.0, 0.0], [0.0, 1.0]])
+    teacher = torch.tensor([[1.5, -0.5], [-0.5, 1.5]])
+    labels = torch.tensor([0, 1])
+    temperature = 2.0
+    distill_weight = 0.25
+
+    loss = run_imagenet_qat.compute_qat_loss(
+        student,
+        labels,
+        teacher_logits=teacher,
+        distill_weight=distill_weight,
+        temperature=temperature,
+    )
+    expected_kl = F.kl_div(
+        F.log_softmax(student / temperature, dim=-1),
+        F.softmax(teacher / temperature, dim=-1),
+        reduction="batchmean",
+    ) * (temperature**2)
+    expected = F.cross_entropy(student, labels) + distill_weight * expected_kl
+
+    assert torch.allclose(loss, expected)
+
+
+def test_parse_int_list_for_adc_bitaug():
+    assert run_imagenet_qat.parse_int_list("5, 7,8") == (5, 7, 8)
+
+
+def test_parse_float_list_for_adc_clipaug():
+    assert run_imagenet_qat.parse_float_list("0.9, 1.0,1.1") == (0.9, 1.0, 1.1)
+
+
+def test_parse_float_list_rejects_nonpositive_values():
+    try:
+        run_imagenet_qat.parse_float_list("1.0,0.0")
+    except ValueError as exc:
+        assert "positive" in str(exc)
+    else:
+        raise AssertionError("clip augmentation factors must be positive")
+
+
+def test_make_qat_config_exposes_cubic_granularity():
+    parser = run_imagenet_qat.build_argparser()
+    args = parser.parse_args(["--cubic-granularity", "channel", "--channel-axis", "-1"])
+
+    cfg = run_imagenet_qat.make_qat_config(args, alpha=0.2)
+
+    assert cfg.cubic_granularity == "channel"
+    assert cfg.channel_axis == -1
+
+
+def test_make_qat_config_exposes_jia_bpbs_datapath():
+    parser = run_imagenet_qat.build_argparser()
+    args = parser.parse_args(
+        [
+            "--aimc-datapath",
+            "jia_bpbs",
+            "--bpbs-implementation",
+            "reference",
+            "--bpbs-full-scale-rows",
+            "64",
+            "--adc-read-noise-std-lsb",
+            "0.68",
+            "--adc-gain-mismatch-std",
+            "0.01",
+            "--adc-offset-mismatch-std-lsb",
+            "0.2",
+            "--adc-inl-std-lsb",
+            "0.5",
+        ]
+    )
+
+    cfg = run_imagenet_qat.make_qat_config(args, alpha=0.0)
+
+    assert cfg.aimc_datapath == "jia_bpbs"
+    assert cfg.bpbs_implementation == "reference"
+    assert cfg.bpbs_full_scale_rows == 64
+    assert cfg.adc_read_noise_std_lsb == 0.68
+    assert cfg.adc_gain_mismatch_std == 0.01
+    assert cfg.adc_offset_mismatch_std_lsb == 0.2
+    assert cfg.adc_inl_std_lsb == 0.5
+
+
+def test_weight_kurtosis_loss_is_finite_for_wrapped_model():
+    model = torch.nn.Sequential(
+        torch.nn.Linear(4, 3), torch.nn.ReLU(), torch.nn.Linear(3, 2)
+    )
+    run_imagenet_qat.wrap_qat_model(
+        model,
+        run_imagenet_qat.QATConfig(input_bits=4, weight_bits=4, backend="aimc"),
+    )
+
+    loss = run_imagenet_qat.weight_kurtosis_loss(model)
+
+    assert torch.isfinite(loss)
+    assert loss.ndim == 0
+
+
+def test_hardware_state_configs_keep_one_adc_precision():
+    primary = run_imagenet_qat.QATConfig(
+        backend="aimc",
+        aimc_datapath="generic_tile",
+        adc_bits=6,
+        adc_mode="fixed",
+        adc_clip=10.0,
+        seed=1,
+    )
+
+    configs = run_imagenet_qat.build_hardware_state_configs(
+        primary,
+        states_per_batch=3,
+        hardware_seeds=(2, 3),
+        range_jitter=0.1,
+        global_step=0,
+    )
+
+    assert [config.adc_bits for config in configs] == [6, 6, 6]
+    assert [config.seed for config in configs] == [2, 3, 2]
+    assert [config.adc_clip for config in configs] == [9.0, 10.0, 11.0]
+
+
+def test_clean_qat_config_keeps_operand_quantization_but_removes_hardware_error():
+    hardware = run_imagenet_qat.QATConfig(
+        input_bits=6,
+        weight_bits=7,
+        backend="aimc",
+        aimc_datapath="jia_bpbs",
+        adc_bits=6,
+        adc_inl_std_lsb=0.5,
+        adc_read_noise_std_lsb=0.68,
+        bit_flip_prob=0.01,
+    )
+
+    clean = run_imagenet_qat.clean_qat_config(hardware)
+
+    assert clean.input_bits == 6
+    assert clean.weight_bits == 7
+    assert clean.backend == "fake"
+    assert clean.adc_bits is None
+    assert clean.adc_inl_std_lsb == 0.0
+    assert clean.adc_read_noise_std_lsb == 0.0
+    assert clean.bit_flip_prob == 0.0
+
+
+def test_range_calibration_config_keeps_adc_and_deterministic_response_only():
+    primary = run_imagenet_qat.QATConfig(
+        backend="aimc",
+        aimc_datapath="generic_tile",
+        adc_bits=6,
+        adc_mode="fixed",
+        adc_clip=4.0,
+        alpha=0.2,
+        ir_drop=0.03,
+        noise_std=0.1,
+        bit_flip_prob=0.01,
+        stuck_at_prob=0.02,
+        adc_gain_mismatch_std=0.03,
+        adc_offset_mismatch_std_lsb=0.2,
+        adc_inl_std_lsb=0.4,
+        adc_read_noise_std_lsb=0.68,
+    )
+
+    calibration = run_imagenet_qat.range_calibration_hardware_config(primary)
+
+    assert calibration.adc_bits == 6
+    assert calibration.adc_clip == 4.0
+    assert calibration.alpha == 0.2
+    assert calibration.ir_drop == 0.03
+    assert calibration.noise_std == 0.0
+    assert calibration.bit_flip_prob == 0.0
+    assert calibration.stuck_at_prob == 0.0
+    assert calibration.adc_gain_mismatch_std == 0.0
+    assert calibration.adc_offset_mismatch_std_lsb == 0.0
+    assert calibration.adc_inl_std_lsb == 0.0
+    assert calibration.adc_read_noise_std_lsb == 0.0
+
+
+def test_multi_state_qat_loss_has_finite_gradients_and_restores_primary_config():
+    class ToyClassifier(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = torch.nn.Linear(4, 3)
+
+        def forward(self, pixel_values):
+            return SimpleNamespace(logits=self.fc(pixel_values))
+
+    primary = run_imagenet_qat.QATConfig(
+        backend="aimc",
+        aimc_datapath="generic_tile",
+        input_bits=4,
+        weight_bits=4,
+        adc_bits=3,
+        adc_mode="fixed",
+        adc_step=0.25,
+        tile_rows=2,
+        noise_std=0.01,
+        seed=107,
+        fast_ops=False,
+    )
+    model = ToyClassifier()
+    run_imagenet_qat.wrap_qat_model(model, primary)
+    states = run_imagenet_qat.build_hardware_state_configs(
+        primary,
+        states_per_batch=2,
+        hardware_seeds=(107, 109),
+        range_jitter=0.0,
+        global_step=0,
+    )
+
+    loss = run_imagenet_qat.compute_multi_state_qat_loss(
+        model,
+        {"pixel_values": torch.randn(5, 4)},
+        torch.tensor([0, 1, 2, 0, 1]),
+        primary_config=primary,
+        hardware_configs=states,
+        cvar_weight=0.2,
+        cvar_tau=0.8,
+    )
+    loss.backward()
+
+    assert torch.isfinite(loss)
+    assert model.fc.module.weight.grad is not None
+    assert torch.isfinite(model.fc.module.weight.grad).all()
+    assert model.fc.config == primary
+
+
+def test_formal_full_data_rejects_subset_limits():
+    parser = run_imagenet_qat.build_argparser()
+    args = parser.parse_args(
+        ["--formal-full-data", "--train-limit", "2048", "--val-limit", "2048"]
+    )
+
+    with pytest.raises(ValueError, match="formal-full-data"):
+        run_imagenet_qat.validate_data_protocol(args)

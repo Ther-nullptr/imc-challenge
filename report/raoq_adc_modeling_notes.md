@@ -1,0 +1,95 @@
+# RAOQ ADC Modeling Notes
+
+Source: Bonan Zhang, Chia-Yu Chen, Naveen Verma, "Reshape and Adapt for Output Quantization (RAOQ): Quantization-aware Training for In-memory Computing Systems", ICML/PMLR 2024.
+
+Local files:
+- `data/literature/zhang24i_raoq.pdf`
+- `data/literature/zhang24i_raoq.txt`
+
+## What RAOQ Says About ADC Modeling
+
+RAOQ treats ADC quantization as output quantization of IMC partial sums, not as ordinary activation/weight fake quantization. The key distinction is that an ADC has a fixed hardware range and fixed step. Its scale is not recalibrated from the current tensor during training or inference.
+
+For an IMC column partial sum `y = <x, w>`, RAOQ models ADC quantization as integer clipping of `y / delta_a`:
+
+```text
+q = clip(floor(y / delta_a), -2^(ba-1), 2^(ba-1)-1)
+delta_a = 2 M (2^bx - 1) (2^(bw-1) - 1) / (2^ba k)
+```
+
+where `M` is the row-parallel accumulation dimension, `bx` and `bw` are activation/weight bit widths, `ba` is ADC precision, and `k` is a hardware clipping parameter. Larger `k` gives a finer step but more clipping risk.
+
+This means our legacy `adc_fake_quantize(y, bits)` with tensor-adaptive absmax scale is optimistic for hardware ADC studies. It is still useful as a diagnostic upper bound, but formal ADC claims should use fixed `clip` or fixed `step`.
+
+### Architecture scope
+
+The fixed signed `clip/step` model above applies to the generic multi-bit
+partial-sum execution graph. It must not be copied onto Jia-style BPBS, where
+the ADC input is an unsigned integer population count and the effective range
+is `N_FS`. For BPBS, `adc_clip` and `adc_step` are intentionally absent from the
+effective run configuration; row partition and the unsigned count codebook
+define the range. RAOQ components remain useful baselines for operand
+statistics and adaptation, but they do not override the ADC placement or
+codebook of the selected hardware dataflow.
+
+For an ideal BPBS codebook, active rows `R <= N_FS` and integral
+`(2^b_adc - 1) / N_FS` are sufficient for exact count conversion. This is a
+dataflow-specific property, not a generic low-bit ADC guarantee. Static gain,
+offset, residual INL, and dynamic read noise are still injected in ADC-code
+units after the ideal count mapping.
+
+## Error Sources
+
+ADC error has two components:
+
+- Quantization noise: too few ADC levels or too large a fixed step.
+- Clipping error: fixed range too small for a layer's partial-sum distribution.
+
+RAOQ shows there is no universal clipping value that is optimal for all models and layers. A hardware-friendly implementation therefore needs either a fixed design point plus model adaptation, or a per-layer/per-tile hardware calibration policy that is declared explicitly.
+
+## Avoiding ADC Error
+
+RAOQ uses two classes of methods.
+
+First, reshape the ADC input distribution to improve SQNR:
+
+- A-shift: quantize activation as unsigned, then shift code values away from zero before IMC. The induced offset can be precomputed offline.
+- W-reshape: add a kurtosis penalty during QAT to flatten quantized weight distributions and increase partial-sum variance.
+
+Second, adapt the model to ADC quantization:
+
+- BitAug: train with the target ADC bit and a sampled neighboring ADC bit. RAOQ reports that sampling one auxiliary bit is better and cheaper than running all candidates.
+- ADC-LoRA: for large models, train low-rank adapters initialized by minimizing output MSE under ADC quantization instead of updating all weights.
+
+## Code Mapping In This Repo
+
+Implemented:
+
+- `adc_mode=dynamic`: legacy tensor-adaptive fake quantization.
+- `adc_mode=fixed`: fixed ADC quantization requiring `adc_clip` or `adc_step`.
+- `--adc-bitaug-bits` and `--adc-bitaug-weight`: sampled auxiliary ADC-bit loss during QAT.
+- `--w-reshape-weight`: kurtosis regularization entry point for W-reshape-like training.
+
+Not yet fully implemented:
+
+- A-shift with exact offline offset compensation. This needs explicit IMC code representation and offset correction per mapped MVM/tile.
+- ADC-LoRA. This is most relevant for LLM-scale runs and should be added as a separate adapter path rather than mixed into the base QAT wrapper.
+
+## Practical Recommendation
+
+For final ADC experiments, report both:
+
+1. Dynamic ADC as a diagnostic upper bound.
+2. Fixed ADC with declared `adc_clip` or `adc_step` as hardware-faithful evidence.
+
+For aggressive runs, use a small validation subset to calibrate fixed ADC range first, then run full ImageNet on selected values. In the current quick sweep for DeiT-Tiny, `alpha=0.2`, `W/A=6/6`, `ADC=6`, protected front 11 blocks:
+
+```text
+fixed clip 0.25: top-1 0.15
+fixed clip 0.50: top-1 1.07
+fixed clip 1.00: top-1 40.53
+fixed clip 2.00: top-1 64.31
+fixed clip 4.00: top-1 63.92
+```
+
+This matches RAOQ's warning: fixed ADC range selection is not cosmetic. Bad clipping destroys accuracy, while a calibrated fixed range can approach the dynamic-ADC upper bound.

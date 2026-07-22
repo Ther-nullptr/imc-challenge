@@ -1,0 +1,10 @@
+{
+  "script": "scripts/run_llm_ppl.py",
+  "backend": "aimc",
+  "model_path": "~/models/TinyLlama_v1.1",
+  "text_file": "README2.md",
+  "alpha": 0.1,
+  "max_tokens": 1024,
+  "chunk_size": 256,
+  "device": "cuda"
+}

@@ -1,0 +1,22 @@
+{
+  "adc_bits": 6,
+  "adc_step": 1.0,
+  "alpha": 0.1,
+  "benchmark_scope": "operator_forward_only",
+  "device": "cuda:0",
+  "device_name": "NVIDIA RTX 6000 Ada Generation",
+  "hardware_instance": "generic_tile",
+  "ir_drop": 0.0,
+  "max_abs_error": 0.0,
+  "max_relative_error": 0.0,
+  "reference_ms": 1.983488630503416,
+  "shape": [
+    8,
+    128,
+    768,
+    768
+  ],
+  "speedup": 5.537426786396329,
+  "tile_rows": 128,
+  "vectorized_ms": 0.35819681361317635
+}

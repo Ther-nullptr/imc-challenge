@@ -1,0 +1,43 @@
+\section{Method}
+
+\subsection{Hardware-Constrained Downstream Range Selection}
+
+A local calibration criterion such as $\mathbb{E}\|\hat y_l-y_l\|_2^2$ treats every output direction equally even though later blocks can amplify or suppress them differently. We instead enumerate the hardware-supported configurations $h\in\mathcal{H}_l$ and measure $e_l(h)=\hat y_l(h)-y_l^{\mathrm{cq}}$ against the clean-quantized operator. Let $g_l$ be the gradient of the clean task loss with respect to $y_l^{\mathrm{cq}}$. We score
+\begin{equation}
+S_l(h)=\mathbb{E}\left[\langle g_l,e_l(h)\rangle^2\right]
++\lambda_{\mathrm{sat}}\rho_l(h)+\lambda_{\mathrm{cost}}C_l(h),
+\label{eq:range-score}
+\end{equation}
+where $\rho_l$ is measured ADC saturation and $C_l$ represents conversion, digital accumulation, or metadata cost. The first term approximates squared first-order task-loss change. For a generic array, $\mathcal{H}_l$ may contain power-of-two reference shifts. For the Jia-style instance, it contains row partitions or supported $N_{\mathrm{FS}}$ values; the method does not invent a per-layer analog gain that the published dataflow does not expose.
+
+Calibration uses only a declared training split. Once selected, $h_l$ and all static ADC transfer states are frozen before validation. Dynamic range computed from each inference batch remains an oracle and is excluded from deployable results. This separation prevents test activations from programming a fictional ADC range.
+
+\subsection{Matched Clean and Hardware Paths}
+
+For each training example or valid language-model token $i$, the clean-quantized path $f_{\mathrm{cq}}$ keeps the target $b_x$, $b_w$, module coverage, and trainable parameters but disables ADC and device errors. The hardware path $f_{\mathrm{hw}}(\cdot;h)$ enables the target ADC precision, a mapping-static hardware state, and a read-dynamic realization. We define the detached hardware excess
+\begin{equation}
+d_{i,h}=\ell(f_{\mathrm{hw}}(x_i;h),y_i)
+-\mathrm{stopgrad}\!\left[\ell(f_{\mathrm{cq}}(x_i),y_i)\right].
+\label{eq:excess}
+\end{equation}
+Subtracting the matched loss is essential for language modeling: a naturally rare token can have high negative log-likelihood in both paths but a small $d_{i,h}$, whereas a common token corrupted by clipping can have a large excess.
+
+We sample $K$ hardware states per mini-batch while retaining one ADC precision. Static seeds index reproducible gain, offset, INL, or stuck states and persist across batches; dynamic generators advance for read noise or transient faults. Random dropout is replayed across the matched forwards, and batch-normalization running statistics are frozen during the additional comparisons so that the estimated excess is not contaminated by different software randomness or repeated state updates.
+
+\subsection{Hardware-Excess Tail QAT}
+
+Our training objective combines an optional hardware task loss, teacher distillation, and the worst-tail average of Eq.~\eqref{eq:excess}:
+\begin{align}
+\mathcal{L}={}&\lambda_{\mathrm{task}}\frac{1}{K}\sum_{h=1}^{K}\mathbb{E}_i[\ell_{i,h}^{\mathrm{hw}}]
++\lambda_{\mathrm{KD}}\mathbb{E}_{i,h}[\mathrm{KL}(p_i^T\|p_{i,h}^{\mathrm{hw}})]\nonumber\\
+&+\lambda_{\mathrm{FP}}\mathbb{E}_i[\mathrm{KL}(p_i^T\|p_i^{\mathrm{adapt,FP}})]
++\beta\,\mathrm{CVaR}_{\tau}(\{d_{i,h}\}_{i,h}).
+\label{eq:objective}
+\end{align}
+The default language-model teacher $p^T$ is the original unadapted full-precision checkpoint, evaluated on the same token sequence with adapters, operand quantizers, ADCs, and hardware noise disabled. This follows the observation that task loss on a small replacement corpus can change the base distribution \cite{buchel2025analog}; an adapted clean-quantized teacher remains an ablation. The optional $\lambda_{\mathrm{FP}}$ term prevents a hardware-specific adapter from compensating quantization by damaging the merged full-precision model. The teacher is training-only and is never part of deployment. The empirical CVaR is the mean of the largest $\lceil(1-\tau)NK\rceil$ excess values in a mini-batch. This exact top-tail estimator is piecewise differentiable and assigns direct gradient to samples and hardware states responsible for the tail. We report mean-QAT ($\beta=0$), raw-loss CVaR, and hardware-excess CVaR separately so that gains cannot be attributed merely to additional forward passes.
+
+The deployment path contains only the quantized hardware forward. It does not use $f_{\mathrm{cq}}$, the teacher, clean block bypasses, mixed ADC precision, or nonlinear inverse compensation. A hardware-faithful language-model path calibrates one static DAC range $\beta_l$ per mapped layer on training data and then freezes it. An optional SmoothQuant reparameterization $x'=x/s$, $W'=Ws$ preserves the full-precision linear operator while reducing channel outliers before this static quantizer; dynamic row-wise activation scaling is retained only as an explicitly labeled oracle. A low-rank update parameterizes an effective weight $W+BA$ that is passed through the same weight quantizer, tile partial sums, and ADC nodes; it is merged into $W$ before evaluation, so there is no full-precision digital adapter-output bypass. Channel weight clipping and mapping-static programming noise are opt-in ablations rather than unnamed parts of the tail objective.
+
+\subsection{Scalable Exact Simulation}
+
+Training with $K$ states is practical only if the execution graph avoids Python loops. For the generic instance, tiled inputs and weights are reshaped and tile partial sums are formed by batched tensor contractions before the elementwise ADC and digital tile sum. Output lanes are chunked under a configurable partial-sum element budget, which bounds peak memory without changing tile conversion or accumulation order. For BPBS, input-bit, weight-bit, tile, batch, and output axes are tensorized; unsigned conversion precedes integer two's-complement weighting exactly as in the reference loop.  When the ideal count codebook satisfies Eq.~\eqref{eq:bpbs-exact}, this graph is algebraically identical to integer matrix multiplication and may use that CUDA fast path; any transfer error, read noise, or telemetry request retains explicit bit planes and conversions. Both paths preserve the same named random streams, allowing output and gradient parity tests between reference and CUDA-vectorized implementations. Conversion telemetry is optional because its streaming quantile reservoir introduces synchronization overhead and is not needed on every training step.

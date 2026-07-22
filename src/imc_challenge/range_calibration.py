@@ -1,0 +1,352 @@
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+import torch
+
+from .qat import QATConfig, QATWrapper
+
+
+@dataclass(frozen=True)
+class RangeScore:
+    gain_shift: int
+    projected_error: float
+    local_mse: float
+    local_nmse: float
+    saturation_ratio: float
+    hardware_cost: float
+    objective: float
+
+
+def _range_score_key(score: RangeScore) -> tuple[float, float, int, int]:
+    return (
+        score.objective,
+        score.local_mse,
+        abs(score.gain_shift),
+        score.gain_shift,
+    )
+
+
+def choose_gain_shift(
+    clean: torch.Tensor,
+    candidates: Mapping[int, torch.Tensor],
+    grad: torch.Tensor,
+    saturation: Mapping[int, float],
+    saturation_weight: float = 1.0,
+    reconstruction_weight: float = 0.0,
+    hardware_cost: Mapping[int, float] | None = None,
+    cost_weight: float = 0.0,
+) -> RangeScore:
+    """Select a discrete ADC gain using downstream projected error."""
+
+    if clean.shape != grad.shape:
+        raise ValueError("clean output and downstream gradient must have equal shapes")
+    if not candidates:
+        raise ValueError("at least one gain-shift candidate is required")
+    if saturation_weight < 0.0 or reconstruction_weight < 0.0 or cost_weight < 0.0:
+        raise ValueError("penalty weights must be nonnegative")
+    if set(candidates) != set(saturation):
+        raise ValueError("candidate and saturation keys must match")
+    if hardware_cost is not None and set(candidates) != set(hardware_cost):
+        raise ValueError("candidate and hardware-cost keys must match")
+
+    sample_count = clean.shape[0] if clean.ndim else 1
+    clean_flat = clean.detach().to(torch.float64).reshape(sample_count, -1)
+    grad_flat = grad.detach().to(torch.float64).reshape(sample_count, -1)
+    clean_power = float(clean_flat.square().mean().clamp_min(1e-24).item())
+    scores = []
+    for gain_shift, candidate in candidates.items():
+        if candidate.shape != clean.shape:
+            raise ValueError("every candidate must match the clean output shape")
+        error = candidate.detach().to(torch.float64).reshape(sample_count, -1)
+        error = error - clean_flat
+        projected_error = float((error * grad_flat).square().sum(dim=1).mean().item())
+        local_mse = float(error.square().mean().item())
+        local_nmse = local_mse / clean_power
+        saturation_ratio = float(saturation[gain_shift])
+        cost = float((hardware_cost or {}).get(gain_shift, 0.0))
+        objective = (
+            projected_error
+            + reconstruction_weight * local_nmse
+            + saturation_weight * saturation_ratio
+            + cost_weight * cost
+        )
+        scores.append(
+            RangeScore(
+                gain_shift=int(gain_shift),
+                projected_error=projected_error,
+                local_mse=local_mse,
+                local_nmse=local_nmse,
+                saturation_ratio=saturation_ratio,
+                hardware_cost=cost,
+                objective=objective,
+            )
+        )
+    return min(scores, key=_range_score_key)
+
+
+@dataclass
+class _StreamingRangeStats:
+    projected_error_sum: float = 0.0
+    num_examples: int = 0
+    local_squared_error_sum: float = 0.0
+    clean_squared_sum: float = 0.0
+    num_output_values: int = 0
+    num_saturated: int = 0
+    num_adc_values: int = 0
+
+    def update(
+        self,
+        clean: torch.Tensor,
+        candidate: torch.Tensor,
+        grad: torch.Tensor,
+        *,
+        num_saturated: int,
+        num_adc_values: int,
+    ) -> None:
+        if clean.shape != candidate.shape or clean.shape != grad.shape:
+            raise ValueError("clean, candidate and gradient shapes must match")
+        examples = clean.shape[0] if clean.ndim else 1
+        error = candidate.detach().to(torch.float64) - clean.detach().to(torch.float64)
+        gradient = grad.detach().to(torch.float64)
+        diagonal_fisher_error = (
+            (error * gradient).square().reshape(examples, -1).sum(dim=1)
+        )
+        self.projected_error_sum += float(diagonal_fisher_error.sum().item())
+        self.num_examples += int(examples)
+        self.local_squared_error_sum += float(error.square().sum().item())
+        self.clean_squared_sum += float(
+            clean.detach().to(torch.float64).square().sum().item()
+        )
+        self.num_output_values += int(error.numel())
+        self.num_saturated += int(num_saturated)
+        self.num_adc_values += int(num_adc_values)
+
+    def score(
+        self,
+        gain_shift: int,
+        *,
+        saturation_weight: float,
+        reconstruction_weight: float,
+        hardware_cost: float,
+        cost_weight: float,
+    ) -> RangeScore:
+        if (
+            not self.num_examples
+            or not self.num_output_values
+            or not self.num_adc_values
+        ):
+            raise ValueError("range candidate did not observe any values")
+        projected_error = self.projected_error_sum / self.num_examples
+        local_mse = self.local_squared_error_sum / self.num_output_values
+        clean_power = max(self.clean_squared_sum / self.num_output_values, 1e-24)
+        local_nmse = local_mse / clean_power
+        saturation_ratio = self.num_saturated / self.num_adc_values
+        return RangeScore(
+            gain_shift=gain_shift,
+            projected_error=projected_error,
+            local_mse=local_mse,
+            local_nmse=local_nmse,
+            saturation_ratio=saturation_ratio,
+            hardware_cost=hardware_cost,
+            objective=(
+                projected_error
+                + reconstruction_weight * local_nmse
+                + saturation_weight * saturation_ratio
+                + cost_weight * hardware_cost
+            ),
+        )
+
+
+def calibrate_model_gain_shifts(
+    model: torch.nn.Module,
+    batches: Iterable[Any],
+    *,
+    loss_closure: Callable[[torch.nn.Module, Any], torch.Tensor],
+    clean_config: QATConfig,
+    hardware_config: QATConfig,
+    gain_shifts: Iterable[int],
+    saturation_weight: float = 1.0,
+    reconstruction_weight: float = 0.0,
+    hardware_cost: Mapping[int, float] | None = None,
+    cost_weight: float = 0.0,
+    observer_max_samples: int = 4096,
+) -> list[dict[str, int | float | str | bool]]:
+    """Calibrate per-layer power-of-two ADC gain with streaming local replay.
+
+    One clean-quantized model forward supplies each wrapped operator's input,
+    output and downstream gradient. Candidate hardware outputs are replayed
+    locally from that clean input. The score uses a diagonal-Fisher surrogate,
+    so opposite element errors cannot cancel. Upstream candidate error cannot
+    leak into a layer's score, and only scalar statistics persist across batches.
+    """
+
+    if hardware_config.backend != "aimc":
+        raise ValueError("range calibration requires an AIMC hardware config")
+    if hardware_config.aimc_datapath != "generic_tile":
+        raise ValueError("gain-shift calibration supports only generic AIMC tiles")
+    if hardware_config.adc_bits is None or hardware_config.adc_mode != "fixed":
+        raise ValueError("range calibration requires a fixed low-bit ADC")
+    if hardware_config.adc_clip is None and hardware_config.adc_step is None:
+        raise ValueError("fixed ADC calibration requires clip or step")
+    if clean_config.backend != "fake" or clean_config.adc_bits is not None:
+        raise ValueError("clean calibration config must be ADC-free fake quantization")
+    if saturation_weight < 0.0 or reconstruction_weight < 0.0 or cost_weight < 0.0:
+        raise ValueError("penalty weights must be nonnegative")
+    if observer_max_samples <= 0:
+        raise ValueError("observer_max_samples must be positive")
+
+    candidate_shifts = tuple(gain_shifts)
+    if not candidate_shifts or any(
+        not isinstance(shift, int) for shift in candidate_shifts
+    ):
+        raise ValueError("gain shifts must be a nonempty sequence of integers")
+    if len(set(candidate_shifts)) != len(candidate_shifts):
+        raise ValueError("gain shifts must be unique")
+    candidate_costs = hardware_cost or {shift: 0.0 for shift in candidate_shifts}
+    if set(candidate_costs) != set(candidate_shifts):
+        raise ValueError("hardware-cost and gain-shift keys must match")
+
+    wrappers = [module for module in model.modules() if isinstance(module, QATWrapper)]
+    if not wrappers:
+        raise ValueError("model has no QAT-wrapped operators to calibrate")
+    original_configs = {wrapper: wrapper.config for wrapper in wrappers}
+    original_shifts = {wrapper: wrapper.get_adc_gain_shift() for wrapper in wrappers}
+    training_states = {module: module.training for module in model.modules()}
+    captures: dict[QATWrapper, list[tuple[torch.Tensor, torch.Tensor]]] = {
+        wrapper: [] for wrapper in wrappers
+    }
+    capture_enabled = False
+
+    def capture_hook(
+        wrapper: QATWrapper,
+        args: tuple[torch.Tensor, ...],
+        output: torch.Tensor,
+    ) -> None:
+        if not capture_enabled:
+            return
+        if not args or not torch.is_tensor(args[0]) or not torch.is_tensor(output):
+            raise TypeError("range calibration expects tensor inputs and outputs")
+        captures[wrapper].append((args[0].detach(), output))
+
+    handles = [wrapper.register_forward_hook(capture_hook) for wrapper in wrappers]
+    statistics = {
+        wrapper: {shift: _StreamingRangeStats() for shift in candidate_shifts}
+        for wrapper in wrappers
+    }
+    completed = False
+    try:
+        model.eval()
+        for batch in batches:
+            for wrapper in wrappers:
+                wrapper.config = clean_config
+            for values in captures.values():
+                values.clear()
+
+            capture_enabled = True
+            with torch.enable_grad():
+                loss = loss_closure(model, batch)
+            capture_enabled = False
+            if not torch.is_tensor(loss) or loss.ndim != 0 or not loss.requires_grad:
+                raise ValueError("loss_closure must return a differentiable scalar")
+
+            captured_outputs = [
+                output
+                for wrapper in wrappers
+                for _, output in captures[wrapper]
+                if output.requires_grad
+            ]
+            if not captured_outputs:
+                raise ValueError(
+                    "clean forward produced no differentiable wrapped output"
+                )
+            gradients = torch.autograd.grad(
+                loss,
+                captured_outputs,
+                allow_unused=True,
+            )
+            gradient_iter = iter(gradients)
+            for wrapper in wrappers:
+                for clean_input, clean_output in captures[wrapper]:
+                    if not clean_output.requires_grad:
+                        continue
+                    grad = next(gradient_iter)
+                    if grad is None:
+                        continue
+                    previous_observer = wrapper._adc_observer
+                    try:
+                        wrapper.config = hardware_config
+                        for shift in candidate_shifts:
+                            wrapper.set_adc_gain_shift(shift)
+                            wrapper.reset_hardware_random_state()
+                            wrapper.enable_adc_observer(
+                                max_samples=observer_max_samples
+                            )
+                            with torch.no_grad():
+                                candidate_output = wrapper(clean_input)
+                            summary = wrapper.adc_summary()
+                            if summary is None:
+                                raise RuntimeError(
+                                    "ADC observer did not record calibration"
+                                )
+                            statistics[wrapper][shift].update(
+                                clean_output,
+                                candidate_output,
+                                grad,
+                                num_saturated=int(summary["num_saturated"]),
+                                num_adc_values=int(summary["num_values"]),
+                            )
+                    finally:
+                        wrapper._adc_observer = previous_observer
+                        wrapper.config = clean_config
+
+        rows: list[dict[str, int | float | str | bool]] = []
+        for wrapper in wrappers:
+            scores = [
+                statistics[wrapper][shift].score(
+                    shift,
+                    saturation_weight=saturation_weight,
+                    reconstruction_weight=reconstruction_weight,
+                    hardware_cost=float(candidate_costs[shift]),
+                    cost_weight=cost_weight,
+                )
+                for shift in candidate_shifts
+            ]
+            selected = min(scores, key=_range_score_key)
+            wrapper.set_adc_gain_shift(selected.gain_shift)
+            for score in scores:
+                stats = statistics[wrapper][score.gain_shift]
+                rows.append(
+                    {
+                        "layer_name": wrapper.layer_name,
+                        "gain_shift": score.gain_shift,
+                        "selected": score.gain_shift == selected.gain_shift,
+                        "projected_error": score.projected_error,
+                        "local_mse": score.local_mse,
+                        "local_nmse": score.local_nmse,
+                        "saturation_ratio": score.saturation_ratio,
+                        "hardware_cost": score.hardware_cost,
+                        "objective": score.objective,
+                        "num_examples": stats.num_examples,
+                        "num_output_values": stats.num_output_values,
+                        "num_saturated": stats.num_saturated,
+                        "num_adc_values": stats.num_adc_values,
+                    }
+                )
+        completed = True
+        return sorted(
+            rows, key=lambda row: (str(row["layer_name"]), int(row["gain_shift"]))
+        )
+    finally:
+        capture_enabled = False
+        for handle in handles:
+            handle.remove()
+        for module, training in training_states.items():
+            module.training = training
+        for wrapper in wrappers:
+            wrapper.config = original_configs[wrapper]
+            wrapper.reset_hardware_random_state()
+            if not completed:
+                wrapper.set_adc_gain_shift(original_shifts[wrapper])

@@ -1,0 +1,27 @@
+{
+  "adc_bits": 6,
+  "adc_semantics": "bpbs_unsigned_count",
+  "benchmark_scope": "operator_forward_only",
+  "counterfactual_low_bit_adc": true,
+  "device": "cuda",
+  "device_name": "NVIDIA RTX 6000 Ada Generation",
+  "exact_count_codebook": true,
+  "full_scale_rows": 63,
+  "hardware_instance": "jia_bpbs",
+  "input_bits": 8,
+  "max_abs_error": 0.0,
+  "max_plane_elements": 33554432,
+  "max_relative_error": 0.0,
+  "prototype_physical_adc_bits": 8,
+  "reference_ms": 25.492095686495304,
+  "shape": [
+    8,
+    16,
+    128,
+    128
+  ],
+  "speedup": 381.6209328238349,
+  "tile_rows": 63,
+  "vectorized_ms": 0.06679952144622803,
+  "weight_bits": 8
+}

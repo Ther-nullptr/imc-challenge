@@ -1,0 +1,4 @@
+operand_bits,input_bits,weight_bits,adc_bits,logical_rows,tile_rows,full_scale_rows,vectors,outputs,adc_sqnr_db,adc_mse,max_abs_error,signal_rms,adc_conversions_per_output,row_tiles,data_only_sqnr_db,total_sqnr_db,floating_signal_rms
+2,2,2,8,255,255,255,256,64,inf,0.0,0.0,8.055926341442678,4,1,1.463834874991361,1.463834874991361,5.348209527582368
+4,4,4,8,255,255,255,256,64,inf,0.0,0.0,265.12431569170735,16,1,19.927927929841125,19.927927929841125,5.348209527582368
+8,8,8,8,255,255,255,256,64,inf,0.0,0.0,86264.661862748,64,1,45.06080673977298,45.06080673977298,5.348209527582368
