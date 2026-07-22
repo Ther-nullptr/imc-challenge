@@ -1,0 +1,4 @@
+model,family,run_id,num_samples,wrapped_modules,quantizable_modules,wrapped_module_ratio,wrapped_parameter_ratio,wrapped_mac_ratio,adc_layers,adc_values,saturation_ratio,sqnr_db,top1_diagnostic,evidence_scope
+resnet-50,CNN,20260722-175338-imagenet-qat-ptq_eval-aimc-a4debf66,8,54,54,1.0,1.0,1.0,54,277099520,0.30112499653554076,2.060837950157626,0.0,wiring_coverage_and_adc_telemetry_only
+deit-small-patch16-224,ViT,20260722-175400-imagenet-qat-ptq_eval-aimc-aedd9ea2,8,74,74,1.0,1.0,1.0,74,265076160,0.0028141082170497714,18.26494123752328,100.0,wiring_coverage_and_adc_telemetry_only
+swin-tiny-patch4-window7-224,hierarchical_ViT,20260722-175423-imagenet-qat-ptq_eval-aimc-49f59856,8,77,77,1.0,1.0,1.0,77,292674432,0.001026334955012401,16.259108440989802,100.0,wiring_coverage_and_adc_telemetry_only

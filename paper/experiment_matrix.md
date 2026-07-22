@@ -1,0 +1,238 @@
+# AAAI Experiment Matrix
+
+This file is the authoritative experiment protocol for the paper. It separates
+small-data screening from full-data evidence and makes CNN and ViT results the
+primary empirical basis. LLM experiments test token-level outliers and scale
+transfer; they do not replace visual evidence.
+
+## 1. Dataset Lock
+
+| Dataset | Training | Evaluation | Local source | Formal use |
+|---|---:|---:|---|---|
+| ImageNet-1k | 1,281,167 images | 50,000 images | `/data/ImageNet` | CNN/ViT headline results |
+| WikiText-2 | declared complete train split | every valid test target | `data/llm` | LLM transfer and token-tail analysis |
+
+Formal ImageNet QAT must use the complete training set and evaluate all 50,000
+validation images. The label files are `/data/ImageNet/train.txt` and
+`/data/ImageNet/val.txt`. Any non-null `--train-limit` or `--val-limit` makes a
+run pilot-only, regardless of its accuracy.
+
+## 2. Model Roles
+
+| Role | Model | Family | Local model path | Required final status |
+|---|---|---|---|---|
+| Dense ablation | DeiT-Tiny | ViT | `/home/wyj24/models/deit-tiny-patch16-224` | Full-data eval; complete QAT for locked ADC6 method |
+| Headline CNN | ResNet-50 | CNN | `/home/wyj24/models/resnet-50` | Complete train/eval, 3 software seeds |
+| Headline ViT | DeiT-Small | ViT | `/home/wyj24/models/deit-small-patch16-224` | Complete train/eval, 3 software seeds |
+| Architecture transfer | Swin-Tiny | hierarchical ViT | `/home/wyj24/models/swin-tiny-patch4-window7-224` | Full-data locked-method transfer |
+| Token-tail development | TinyLlama-1.1B | decoder LLM | `/home/wyj24/models/TinyLlama_v1.1` | Full-data eval; 3 seeds only for a passing generic candidate |
+| Scale transfer | Mistral-7B-v0.1 | decoder LLM | `/home/wyj24/models/mistral-7b-v0.1` | Full-data locked-protocol transfer if resources permit |
+
+ResNet-50 must be localized and its clean pretrained top-1 verified before any
+IMC result is accepted. Instruction-tuned Qwen and the current Gemma checkpoint
+remain diagnostics until their clean WikiText protocol passes audit.
+
+## 3. Evidence Stages
+
+| Stage | ImageNet budget | Seeds | Decision |
+|---|---:|---:|---|
+| V0 wiring | 8 train / 8 val | 1 | Model loads, output convention, coverage and ADC telemetry work |
+| V1 screening | 2,048 train / 2,048 disjoint val | 1 | Reject bad ranges, tile sizes and unstable objectives |
+| V2 confirmation | 50,000 train / complete 50,000 val | 1 | Lock method and hyperparameters without touching final formal seeds |
+| V3 formal | complete train / complete val | 3 software x >=5 hardware | Paper-quality result |
+
+No V0--V2 top-1 value enters the abstract or main result table. A V2 run may
+select a configuration, but V3 must restart from the same pretrained checkpoint
+with predeclared seeds.
+
+## 4. Quantization Contract
+
+Primary configuration:
+
+- hardware instance: `generic_tile`;
+- operand precision: W8A8;
+- ADC precision: one uniform low-bit ADC setting per run;
+- main ADC widths: 4, 6, and 8 bits;
+- row tiles: 128 primary, 32/64/256 ablation;
+- all eligible `Linear` and `Conv2d` modules mapped;
+- no protected clean layers, mixed ADC precision, dynamic inference range,
+  nonlinear inverse compensation, or separate digital LoRA output;
+- bias added after digital tile reconstruction;
+- static range and transfer state frozen before validation;
+- dynamic read state advances per read.
+
+W6A6 is a secondary stress setting after the W8A8/ADC6 method is locked. W4A4
+is a failure-boundary experiment and does not need to meet the near-baseline
+gate.
+
+## 5. RQ0: Construct Validity
+
+### Required tests
+
+1. Hand-computable single- and multi-tile Linear/Conv results.
+2. Layer-output surrogate versus physical partial-sum conversion counterexample.
+3. Bias placement, grouped Conv lowering, CPU/CUDA output parity and gradient
+   parity.
+4. Static state replay, dynamic state advance and independent per-layer streams.
+5. Full model module/parameter/profiled-MAC coverage for ResNet-50, DeiT-Tiny,
+   DeiT-Small and Swin-Tiny.
+6. External trend checks against an independent generic AIMC simulator where
+   equivalent settings can be constructed.
+
+### Acceptance
+
+- deterministic reference parity within the declared dtype tolerance;
+- no unwrapped eligible MACs;
+- telemetry is collected at partial-sum conversion nodes, not completed layer
+  outputs;
+- output-surrogate and graph results differ on the designed counterexample.
+
+## 6. RQ1: Full-Data CNN and ViT Effectiveness
+
+### Headline table rows
+
+For ResNet-50 and DeiT-Small, evaluate the following under identical W/A bits,
+ADC bits, coverage and data:
+
+| ID | Configuration | Range/configuration | Training objective |
+|---|---|---|---|
+| FP | Unadapted pretrained | none | none |
+| CQ | Clean W/A quantized | ADC disabled | none |
+| N-ADC | Naive graph ADC | global static | none |
+| LMSE | Local calibration | per-layer MSE/percentile | none |
+| RAOQ-C | Compatible RAOQ components | paper-compatible | reproduced objective |
+| M-QAT | Mean hardware QAT | locked LMSE | mean task/KD |
+| G-Config | Graph configuration only | proposed graph score | none |
+| G-QAT | Complete method | proposed graph score | mean task/KD + hardware-excess risk |
+
+The complete method must beat both LMSE and M-QAT to support its two
+algorithmic components. Improvement over N-ADC alone is insufficient.
+
+### Headline gate
+
+At W8A8 with ADC6 or ADC8:
+
+- at least one CNN and one ViT are within 0.5 top-1 percentage points of FP;
+- worst hardware seed is within 1.0 point;
+- eligible-MAC coverage is at least 99% and every exception is enumerated;
+- the complete method improves its direct baselines with a 95% interval that
+  excludes zero, or the paper reports the result as a gap reduction rather than
+  a match.
+
+## 7. RQ2: Mechanism and Tail Ablations
+
+Run dense ablations on DeiT-Tiny and confirm the principal trend on ResNet-50:
+
+1. completed-layer ADC surrogate versus execution-graph ADC;
+2. absolute static range versus mapped normalized range;
+3. percentile, local MSE, gradient projection, and hybrid configuration score;
+4. mean task loss, raw-loss CVaR, and hardware-excess CVaR;
+5. original pretrained teacher versus adapted clean-Q teacher;
+6. `tau in {0.75, 0.90, 0.95}` and `K in {1, 2, 4}`;
+7. quantization-only, static-transfer-only, read-noise-only, and locked joint
+   nonideality;
+8. row tiles 32/64/128/256;
+9. ADC4/6/8 and W8A8/W6A6;
+10. SmoothQuant or clipping initialization alone versus initialization plus
+    graph-conditioned QAT where the model family supports it.
+
+Required mechanism plots report top-1 gap, saturation, code utilization,
+conversion NMSE/SQNR, and the upper tail of per-example hardware-excess CE.
+
+## 8. RQ3: Transfer
+
+### Visual transfer
+
+After choosing all hyperparameters on DeiT-Tiny and ResNet-50, transfer the
+locked ADC6 method without per-model validation tuning to:
+
+- DeiT-Small for scale transfer;
+- Swin-Tiny for architecture transfer.
+
+Train-only range calibration remains allowed because it is part of deployment;
+objective weights, candidate range set, tile policy and epochs remain locked.
+
+### LLM transfer
+
+TinyLlama and Mistral use the same generic tiled ADC contract. Report original
+FP, matched adapted FP, clean-Q, mean-QAT and graph-conditioned QAT. Evaluate all
+valid WikiText-2 test targets and verify
+
+`PPL_hw / PPL_cq = exp(mean token hardware-excess NLL)`.
+
+LLM results explain token-tail behavior and outlier handling. They do not
+replace the CNN/ViT headline pair.
+
+## 9. RQ4: BPBS Architecture Case Study
+
+Keep Jia-style BPBS in a separate table. Report:
+
+- the physical 8-bit prototype setting as a measurement-grounded sanity check;
+- lower ADC widths only as counterfactual configurations;
+- row count, `N_FS`, tiles, conversions per output/MAC and ideal/nonideal state;
+- exact-count and non-exact configurations;
+- task result, count-node SQNR/NMSE and explicit bit-plane CUDA cost.
+
+Do not average BPBS results with generic tiled-AIMC results.
+
+## 10. RQ5: Cost
+
+Report end-to-end values for each headline model:
+
+- QAT images/s and peak allocated/reserved memory;
+- number of hardware and clean forwards per step;
+- range-calibration wall time;
+- complete-validation images/s;
+- checkpoint and range metadata size.
+
+Report generic and BPBS operator microbenchmarks separately with exact shapes,
+dtypes and parity errors. No operator timing is called an end-to-end speedup.
+
+## 11. Formal Run Template
+
+The locked generic run has this shape; `<MODEL>`, `<SEED>` and method flags are
+expanded by the matrix launcher:
+
+```bash
+PYTHONPATH=src python scripts/run_imagenet_qat.py \
+  --model-path <MODEL> \
+  --train-root /data/ImageNet/train \
+  --train-label-file /data/ImageNet/train.txt \
+  --val-root /data/ImageNet/ILSVRC2012_img_val \
+  --val-label-file /data/ImageNet/val.txt \
+  --mode qat_finetune \
+  --backend aimc \
+  --aimc-datapath generic_tile \
+  --generic-implementation vectorized \
+  --input-bits 8 --weight-bits 8 --adc-bits 6 \
+  --adc-mode fixed --tile-rows 128 \
+  --formal-full-data \
+  --hardware-states-per-batch 2 \
+  --static-hardware-seeds 11,17,23,29,31 \
+  --record-adc-metrics \
+  --seed <SEED> \
+  --save-checkpoint \
+  --results-dir results/runs_formal_vision
+```
+
+Before execution, the locked experiment manifest must contain non-oracle range
+parameters, epochs, batch size, learning rate, teacher/risk weights and the
+exact software commit. Formal results are invalid if any of those are chosen
+from the 50,000-image validation metrics.
+
+## 12. Expected Artifacts
+
+Each run must produce:
+
+- `config.json`, `env.json` and dataset manifests;
+- per-epoch train/validation metrics;
+- `coverage_summary.json` and `coverage_layers.csv`;
+- per-layer ADC telemetry and aggregate telemetry;
+- hardware-seed metrics including mean/std/worst;
+- checkpoint for QAT runs;
+- artifact hashes;
+- the Git commit hash and dirty-worktree state.
+
+Formal aggregation belongs under `results/formal/vision_*` and must retain
+failed/diverged rows. Only aggregate CSV/JSON and small diagnostic tables are
+tracked by Git; run directories and checkpoints remain ignored.

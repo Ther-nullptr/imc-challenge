@@ -2,9 +2,9 @@
 
 > **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 
-**Goal:** Reorganize the manuscript around execution-graph-conditioned IMC-QAT, align every claim with available evidence, and specify the full-data experiments required for an AAAI submission.
+**Goal:** Reorganize the manuscript around execution-graph-conditioned IMC-QAT, align every claim with available evidence, and specify CNN-, ViT-, and LLM-based full-data experiments required for an AAAI submission.
 
-**Architecture:** The execution graph is the sole paper-level abstraction. Hardware-constrained configuration selection and matched hardware-excess risk are algorithmic layers on that abstraction; generic tiled AIMC is the primary method instance and Jia-style BPBS is a separate case study. The rewrite keeps current scoped evidence but prevents ideal exact-count or operator benchmarks from substituting for generic full-data method results.
+**Architecture:** The execution graph is the sole paper-level abstraction. Hardware-constrained configuration selection and matched hardware-excess risk are algorithmic layers on that abstraction; generic tiled AIMC on a CNN/ViT headline pair is the primary method instance, LLMs are a token-tail transfer study, and Jia-style BPBS is a separate case study. The rewrite keeps current scoped evidence but prevents ideal exact-count, LLM-only, or operator benchmarks from substituting for generic full-data CNN/ViT results.
 
 **Tech Stack:** AAAI 2027 LaTeX template, BibTeX, Markdown design documents, CSV claim-evidence matrix, system TeX Live 2019.
 
@@ -80,9 +80,9 @@
 - Modify: `paper/sections/experiments.tex`
 - Create: `paper/experiment_matrix.md`
 
-**Step 1:** Create an executable experiment matrix with stages, models, data, baselines, ablations, metrics, seeds, gates, and expected artifact paths.
+**Step 1:** Create an executable experiment matrix with stages, explicit CNN/ViT/LLM roles, data, baselines, ablations, metrics, seeds, gates, and expected artifact paths.
 
-**Step 2:** Structure the manuscript experiments as RQ0 construct validity, RQ1 generic full-data effectiveness, RQ2 mechanism ablation, RQ3 BPBS transfer, and RQ4 cost.
+**Step 2:** Structure the manuscript experiments as RQ0 construct validity, RQ1 CNN/ViT generic full-data effectiveness, RQ2 mechanism ablation, RQ3 visual/LLM transfer, RQ4 BPBS transfer, and RQ5 cost.
 
 **Step 3:** Keep current simulator/CUDA/BPBS results in their correct RQs and label the generic small-data results as development diagnostics rather than main evidence.
 

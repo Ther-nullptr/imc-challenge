@@ -2,6 +2,14 @@
 
 This directory is an anonymous, hardware-general manuscript draft. The challenge report remains in `report/` as an evidence archive. Small-data diagnostics may appear only when explicitly labeled as pilots and are excluded from model-quality claims; quantitative prose must have a scoped row in `claim_evidence_matrix.csv`.
 
+The narrative source of truth is
+`docs/plans/2026-07-22-aaai-paper-reorganization-design.md`, and the executable
+CNN/ViT/LLM protocol is `paper/experiment_matrix.md`. CNN and ViT full-data
+results are the primary method evidence; LLM experiments are a complementary
+token-tail and scale-transfer study. The manuscript can be structurally
+organized before it is empirically submission-ready, but those states must
+never be conflated.
+
 ## Official Template
 
 - Conference page: `https://aaai.org/conference/aaai/aaai-27/`

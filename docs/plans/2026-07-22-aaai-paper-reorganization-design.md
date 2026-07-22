@@ -154,7 +154,9 @@ The paper must not relabel the following as contributions:
 
 ### Level C: required before the submission can claim method effectiveness
 
-- generic tiled-AIMC full-data results on at least two visual architectures;
+- generic tiled-AIMC full-data results on at least one CNN and one ViT;
+- transfer evidence on a second ViT family or scale, without using LLM results
+  as a substitute for visual architecture diversity;
 - at least one full-data language model whose clean/base protocol is valid;
 - direct mean-QAT versus raw-CVaR versus hardware-excess-CVaR ablation;
 - downstream configuration score versus local-MSE/percentile calibration;
@@ -241,15 +243,19 @@ runs:
 
 - **RQ0: Is the measurement instrument construct-valid?** Reference tests,
   external trend checks, graph telemetry, and CUDA parity.
-- **RQ1: Does graph-conditioned QAT improve full-data task quality?** Generic
-  tiled-AIMC main table with FP, clean-Q, naive ADC, RAOQ components, mean-QAT,
-  and the complete method.
+- **RQ1: Does graph-conditioned QAT improve full-data CNN and ViT quality?**
+  The generic tiled-AIMC headline table pairs ResNet-50 with DeiT, using FP,
+  clean-Q, naive ADC, RAOQ components, mean-QAT, and the complete method.
 - **RQ2: What causes the gain?** Range-score and risk-objective ablations plus
   hardware-excess NLL/accuracy-tail curves.
-- **RQ3: Does the abstraction transfer across execution graphs?** Separate
+- **RQ3: Does the method transfer across visual architectures and scales?**
+  Evaluate DeiT-Small and Swin-Tiny after locking the method on ResNet-50 and
+  DeiT-Tiny. LLMs provide an additional token-level outlier transfer study, not
+  the only task evidence.
+- **RQ4: Does the abstraction transfer across execution graphs?** Separate
   Jia-style BPBS table with physical 8-bit sanity and explicitly
   counterfactual low-bit configurations.
-- **RQ4: What does fidelity cost?** End-to-end throughput/memory plus scoped
+- **RQ5: What does fidelity cost?** End-to-end throughput/memory plus scoped
   operator benchmarks.
 
 Pilot failures stay in an appendix or an internal evidence report. They may
@@ -279,12 +285,21 @@ aggregate.
 
 ### 6.2 Models and datasets
 
-The local model inventory supports the intended architecture diversity:
+The local model inventory and complete ImageNet-1k installation support the
+intended architecture diversity:
 
-- vision: DeiT-Tiny, ResNet-50, DeiT-Small, and Swin-Tiny on ImageNet-1k;
+- vision development: DeiT-Tiny;
+- vision headline pair: ResNet-50 (CNN) and DeiT-Small (ViT);
+- vision transfer: Swin-Tiny (hierarchical ViT), with DeiT-Tiny retained for
+  dense ablations;
 - language: TinyLlama-1.1B as the development model, with Mistral-7B-v0.1 or
   Llama-2-7B as a base-model scale transfer and one separately validated family
   as an external transfer.
+
+The final visual report uses all 1,281,167 ImageNet training images for QAT and
+all 50,000 validation images for evaluation. Fixed 2,048-sample subsets are
+screening tools only. LLM evidence is complementary and cannot satisfy the CNN
+or ViT requirements.
 
 Instruction-tuned Qwen and the anomalous Gemma checkpoint cannot support a main
 WikiText claim until tokenizer, sequence protocol, and unadapted base PPL pass a
@@ -359,8 +374,8 @@ operator latency.
 ### 6.7 Pre-registered claim gates
 
 - vision near-baseline: W8A8 with a 6- or 8-bit ADC is within 0.5 top-1 points
-  of FP on at least two architectures; worst hardware seed is within 1.0 point;
-  eligible-MAC coverage is near 100%;
+  of FP on at least one CNN and one ViT; worst hardware seed is within 1.0
+  point; eligible-MAC coverage is near 100%;
 - language near-baseline: `Delta NLL <= 0.02` or PPL ratio `<= 1.02` against the
   matched adapted-FP control, while the unadapted base control is not degraded
   beyond its separately declared preservation threshold;
