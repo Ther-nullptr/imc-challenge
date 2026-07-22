@@ -69,3 +69,16 @@ Local-NMSE and weighted hybrid. Reevaluate all four controls and verify the
 recorded calibration loss is monotonic. Promote the mode only if it exceeds
 Local-NMSE on both models; otherwise retain it as a negative result and remove
 independent configuration search from the headline contribution list.
+
+### Task 6: Separate Proposal And Full-Graph Objectives
+
+1. Add a failing unit test showing that local replay uses `loss_closure` once
+   per calibration batch while global evaluations use an independent
+   `global_loss_closure`.
+2. Add parser and numerical tests for
+   `--range-global-objective matched_kl` and its temperature.
+3. Cache Clean-Q logits on the bounded training calibration batches, then use
+   the same batches and weights for deterministic HW replay.
+4. Keep labeled cross-entropy as the backward-compatible ablation.
+5. Record the objective and temperature through the existing run config, run
+   the focused and full suites, and commit before GPU gates.

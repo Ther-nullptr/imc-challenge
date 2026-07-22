@@ -90,6 +90,8 @@ Extend the existing selector interface with:
 ```text
 --range-selection-mode global_replay
 --range-global-min-improvement FLOAT
+--range-global-objective {cross_entropy,matched_kl}
+--range-global-temperature FLOAT
 ```
 
 The existing projected, reconstruction, saturation, cost, and normalization
@@ -105,3 +107,50 @@ record non-increasing training calibration loss after every accepted decision.
 If either model fails, independent range configuration is demoted from the
 paper's headline contributions; later QAT uses Local-NMSE and focuses the claim
 on the execution-graph contract and matched hardware-excess objective.
+
+## Pilot Finding And Objective Revision
+
+The first labeled-CE replay gate used 64 training calibration images. It passed
+the configuration-only threshold, but with sharply different margins:
+
+| Model | Local-NMSE HW top-1 | CE global replay HW top-1 | Change |
+|---|---:|---:|---:|
+| ResNet-50 | 52.246 | 52.783 | +0.537 |
+| DeiT-Small | 72.510 | 76.123 | +3.613 |
+
+The replay traces were internally valid: ResNet accepted 4 of 19 evaluated
+proposals and reduced calibration CE from 1.87139 to 1.76573; DeiT accepted 6
+of 29 and reduced CE from 0.41662 to 0.27634. Every accepted step was
+monotonic on the declared calibration objective.
+
+The post-QAT diagnostic exposed a construct-validity problem. Replaying on the
+same 64 labeled images reduced calibration CE by 0.07058 for ResNet and 0.06391
+for DeiT, but changed held-out top-1 by 0.000 and -0.146 point respectively.
+Therefore labeled CE is retained as an ablation, not assumed to be the final
+configuration objective.
+
+The revised primary proposal uses matched graph fidelity:
+
+\[
+J_{\mathrm{match}}(c)
+=T^2 D_{\mathrm{KL}}\!\left(
+  \operatorname{softmax}(z_{\mathrm{CQ}}/T)
+  \;\|\;
+  \operatorname{softmax}(z_{\mathrm{HW}}(c)/T)
+\right).
+\]
+
+Clean-Q and HW share weights, operand quantization, static input ranges, and
+coverage; only the deployed ADC execution graph is enabled in HW. The matched
+objective therefore measures the graph error that configuration can actually
+change, without fitting a small set of labels twice. By Pinsker's inequality,
+the output-distribution total variation is at most
+`sqrt(J_match / (2 T^2))`; if the Clean-Q probability margin exceeds twice
+that bound, the predicted class is preserved. This is a sufficient condition,
+not a claim that KL minimization guarantees full-precision accuracy.
+
+The local CE-gradient score remains only a proposal generator. Full-graph
+matched KL makes the discrete accept/reject decision. Formal evidence must
+compare matched KL with labeled CE and Local-NMSE under identical calibration
+sample and forward budgets. A gain on only one architecture is insufficient
+for a general configuration claim.

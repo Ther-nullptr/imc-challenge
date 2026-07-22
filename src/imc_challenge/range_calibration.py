@@ -337,6 +337,7 @@ def calibrate_model_gain_shifts(
     batches: Iterable[Any],
     *,
     loss_closure: Callable[[torch.nn.Module, Any], torch.Tensor],
+    global_loss_closure: Callable[[torch.nn.Module, Any], torch.Tensor] | None = None,
     clean_config: QATConfig,
     hardware_config: QATConfig,
     gain_shifts: Iterable[int],
@@ -560,9 +561,10 @@ def calibrate_model_gain_shifts(
                     active_wrapper.config = hardware_config
                     active_wrapper.reset_hardware_random_state()
                 losses = []
+                replay_loss_closure = global_loss_closure or loss_closure
                 with torch.no_grad():
                     for active_batch in calibration_batches:
-                        active_loss = loss_closure(model, active_batch)
+                        active_loss = replay_loss_closure(model, active_batch)
                         if not torch.is_tensor(active_loss) or active_loss.ndim != 0:
                             raise ValueError(
                                 "global replay loss closure must return a scalar"

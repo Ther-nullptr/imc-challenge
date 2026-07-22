@@ -428,6 +428,65 @@ def test_model_global_replay_records_monotonic_full_graph_trials():
         assert float(selected["global_replay_seconds"]) >= 0.0
 
 
+def test_model_global_replay_uses_separate_global_loss_closure():
+    class ToyModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = torch.nn.Linear(3, 2, bias=False)
+
+        def forward(self, x):
+            return self.fc(x)
+
+    hardware = QATConfig(
+        backend="aimc",
+        aimc_datapath="generic_tile",
+        generic_implementation="vectorized",
+        input_bits=8,
+        weight_bits=8,
+        adc_bits=3,
+        adc_mode="fixed",
+        adc_clip=0.5,
+        tile_rows=2,
+        fast_ops=False,
+    )
+    clean = QATConfig(
+        backend="fake",
+        input_bits=8,
+        weight_bits=8,
+        fast_ops=False,
+    )
+    model = wrap_qat_model(ToyModel(), hardware)
+    batches = [(torch.randn(4, 3), torch.tensor([0, 1, 0, 1]))]
+    calls = {"local": 0, "global": 0}
+
+    def local_loss(active_model, batch):
+        calls["local"] += 1
+        return F.cross_entropy(active_model(batch[0]), batch[1])
+
+    def global_loss(active_model, batch):
+        calls["global"] += 1
+        return F.cross_entropy(active_model(batch[0]), batch[1])
+
+    rows = calibrate_model_gain_shifts(
+        model,
+        batches,
+        loss_closure=local_loss,
+        global_loss_closure=global_loss,
+        clean_config=clean,
+        hardware_config=hardware,
+        gain_shifts=(-1, 0, 1),
+        projected_weight=1.0,
+        saturation_weight=1.0,
+        reconstruction_weight=1.0,
+        score_normalization="candidate_span",
+        selection_mode="global_replay",
+    )
+
+    evaluations = int(rows[0]["global_replay_evaluations"])
+    assert calls["local"] == len(batches)
+    assert calls["global"] == evaluations * len(batches)
+
+
 def test_model_calibration_rejects_dynamic_or_jia_adc_ranges():
     model = wrap_qat_model(
         torch.nn.Sequential(torch.nn.Linear(2, 2)),

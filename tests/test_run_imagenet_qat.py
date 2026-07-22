@@ -570,6 +570,52 @@ def test_parser_exposes_matched_logit_weight():
     assert args.matched_logit_weight == 0.75
 
 
+def test_parser_exposes_matched_kl_global_replay_objective():
+    parser = run_imagenet_qat.build_argparser()
+
+    args = parser.parse_args(
+        [
+            "--range-global-objective",
+            "matched_kl",
+            "--range-global-temperature",
+            "2.5",
+        ]
+    )
+
+    assert args.range_global_objective == "matched_kl"
+    assert args.range_global_temperature == 2.5
+
+
+def test_range_global_replay_loss_matches_clean_quant_kl():
+    hardware_logits = torch.tensor([[1.0, -0.5], [0.25, 0.75]])
+    clean_logits = torch.tensor([[1.5, -1.0], [0.0, 1.0]])
+    labels = torch.tensor([0, 1])
+
+    loss = run_imagenet_qat.range_global_replay_loss(
+        hardware_logits,
+        labels,
+        objective="matched_kl",
+        clean_logits=clean_logits,
+        temperature=2.0,
+    )
+
+    expected = run_imagenet_qat.distillation_kl(
+        hardware_logits,
+        clean_logits,
+        temperature=2.0,
+    )
+    assert torch.allclose(loss, expected)
+
+
+def test_range_global_replay_loss_requires_clean_logits_for_matched_kl():
+    with pytest.raises(ValueError, match="clean logits"):
+        run_imagenet_qat.range_global_replay_loss(
+            torch.zeros(1, 2),
+            torch.tensor([0]),
+            objective="matched_kl",
+        )
+
+
 def test_multi_state_qat_loss_has_finite_gradients_and_restores_primary_config():
     class ToyClassifier(torch.nn.Module):
         def __init__(self):

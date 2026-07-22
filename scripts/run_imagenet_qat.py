@@ -238,6 +238,13 @@ def build_argparser() -> argparse.ArgumentParser:
     parser.add_argument("--range-local-nmse-budget", type=float, default=None)
     parser.add_argument("--range-saturation-budget", type=float, default=None)
     parser.add_argument("--range-global-min-improvement", type=float, default=0.0)
+    parser.add_argument(
+        "--range-global-objective",
+        choices=["cross_entropy", "matched_kl"],
+        default="cross_entropy",
+        help="Full-graph replay objective; matched_kl compares HW with Clean-Q logits.",
+    )
+    parser.add_argument("--range-global-temperature", type=float, default=1.0)
     parser.add_argument("--range-observer-max-samples", type=int, default=4096)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--seed", type=int, default=0)
@@ -323,6 +330,23 @@ def distillation_kl(
         F.softmax(teacher_logits / temperature, dim=-1),
         reduction="batchmean",
     ) * (temperature**2)
+
+
+def range_global_replay_loss(
+    hardware_logits: torch.Tensor,
+    labels: torch.Tensor,
+    *,
+    objective: str,
+    clean_logits: torch.Tensor | None = None,
+    temperature: float = 1.0,
+) -> torch.Tensor:
+    if objective == "cross_entropy":
+        return F.cross_entropy(hardware_logits, labels)
+    if objective == "matched_kl":
+        if clean_logits is None:
+            raise ValueError("matched-KL global replay requires clean logits")
+        return distillation_kl(hardware_logits, clean_logits.detach(), temperature)
+    raise ValueError(f"unsupported global replay objective: {objective}")
 
 
 def compute_qat_loss(
@@ -1085,6 +1109,8 @@ def main() -> None:
             or args.range_cost_weight < 0.0
         ):
             raise ValueError("range calibration penalty weights must be nonnegative")
+        if args.range_global_temperature <= 0.0:
+            raise ValueError("range-global-temperature must be positive")
         calibration_dataset = select_subset(
             ImageNetTxtDataset(args.train_root, args.train_label_file),
             args.train_limit,
@@ -1111,28 +1137,62 @@ def main() -> None:
             },
         )
 
-        def calibration_loss(active_model, raw_batch):
+        range_started = start_runtime_phase(device)
+        calibration_batches = list(
+            islice(calibration_loader, args.range_calibration_batches)
+        )
+        range_items = sum(len(raw_batch) for raw_batch in calibration_batches)
+
+        def collate_calibration_batch(raw_batch):
             inputs, labels, _ = collate(raw_batch)
             inputs = {
                 key: value.to(device, non_blocking=True)
                 for key, value in inputs.items()
             }
             labels = labels.to(device, non_blocking=True)
+            return inputs, labels
+
+        def calibration_loss(active_model, raw_batch):
+            inputs, labels = collate_calibration_batch(raw_batch)
             return F.cross_entropy(active_model(**inputs).logits, labels)
 
-        range_items = 0
+        global_loss_closure = None
+        if (
+            args.range_selection_mode == "global_replay"
+            and args.range_global_objective == "matched_kl"
+        ):
+            clean_logits_by_batch: dict[int, torch.Tensor] = {}
+            training_states = {module: module.training for module in model.modules()}
+            set_qat_config(model, clean_qat_config(primary_qat_config))
+            model.eval()
+            with torch.no_grad():
+                for raw_batch in calibration_batches:
+                    inputs, _ = collate_calibration_batch(raw_batch)
+                    clean_logits_by_batch[id(raw_batch)] = model(
+                        **inputs
+                    ).logits.detach()
+            for module, training in training_states.items():
+                module.training = training
+            set_qat_config(model, primary_qat_config)
+            reset_hardware_random_states(model)
 
-        def counted_calibration_batches():
-            nonlocal range_items
-            for raw_batch in islice(calibration_loader, args.range_calibration_batches):
-                range_items += len(raw_batch)
-                yield raw_batch
+            def matched_global_loss(active_model, raw_batch):
+                inputs, labels = collate_calibration_batch(raw_batch)
+                return range_global_replay_loss(
+                    active_model(**inputs).logits,
+                    labels,
+                    objective=args.range_global_objective,
+                    clean_logits=clean_logits_by_batch[id(raw_batch)],
+                    temperature=args.range_global_temperature,
+                )
 
-        range_started = start_runtime_phase(device)
+            global_loss_closure = matched_global_loss
+
         calibration_rows = calibrate_model_gain_shifts(
             model,
-            counted_calibration_batches(),
+            calibration_batches,
             loss_closure=calibration_loss,
+            global_loss_closure=global_loss_closure,
             clean_config=clean_qat_config(primary_qat_config),
             hardware_config=range_calibration_hardware_config(primary_qat_config),
             gain_shifts=parse_int_list(args.adc_gain_shift_candidates),
