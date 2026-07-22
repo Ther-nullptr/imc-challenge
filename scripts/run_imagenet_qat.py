@@ -188,6 +188,7 @@ def build_argparser() -> argparse.ArgumentParser:
     parser.add_argument("--clean-quant-weight", type=float, default=0.0)
     parser.add_argument("--fp-preservation-weight", type=float, default=0.0)
     parser.add_argument("--matched-logit-weight", type=float, default=0.0)
+    parser.add_argument("--matched-margin-weight", type=float, default=0.0)
     parser.add_argument(
         "--adc-bitaug-bits",
         default="",
@@ -335,6 +336,35 @@ def distillation_kl(
         F.softmax(teacher_logits / temperature, dim=-1),
         reduction="batchmean",
     ) * (temperature**2)
+
+
+def matched_margin_flip_surrogate(
+    hardware_logits: torch.Tensor,
+    clean_logits: torch.Tensor,
+    labels: torch.Tensor,
+    *,
+    eps: float = 1e-6,
+) -> torch.Tensor:
+    """Upper-bound Clean-Q-to-hardware flips on Clean-Q-correct examples."""
+    if hardware_logits.shape != clean_logits.shape:
+        raise ValueError("hardware and clean logits must have the same shape")
+    if hardware_logits.ndim != 2 or labels.shape != hardware_logits.shape[:1]:
+        raise ValueError("matched margin expects [batch, classes] logits and labels")
+    if eps <= 0.0:
+        raise ValueError("eps must be positive")
+
+    label_mask = F.one_hot(labels, num_classes=clean_logits.shape[-1]).bool()
+    clean_true = clean_logits.gather(1, labels[:, None]).squeeze(1)
+    clean_other = clean_logits.masked_fill(label_mask, -torch.inf).amax(dim=-1)
+    hardware_true = hardware_logits.gather(1, labels[:, None]).squeeze(1)
+    hardware_other = hardware_logits.masked_fill(label_mask, -torch.inf).amax(dim=-1)
+    clean_margin = (clean_true - clean_other).detach()
+    hardware_margin = hardware_true - hardware_other
+    clean_correct = clean_logits.detach().argmax(dim=-1).eq(labels)
+    eligible = clean_correct & clean_margin.gt(eps)
+    normalized = F.relu(clean_margin - hardware_margin) / clean_margin.clamp_min(eps)
+    weights = eligible.to(dtype=normalized.dtype)
+    return (normalized * weights).sum() / weights.sum().clamp_min(1.0)
 
 
 def range_global_replay_loss(
@@ -776,6 +806,7 @@ def compute_multi_state_qat_loss(
     clean_quant_weight: float = 0.0,
     fp_preservation_weight: float = 0.0,
     matched_logit_weight: float = 0.0,
+    matched_margin_weight: float = 0.0,
     cvar_weight: float = 0.0,
     cvar_tau: float = 0.9,
 ) -> torch.Tensor:
@@ -789,6 +820,8 @@ def compute_multi_state_qat_loss(
         raise ValueError("fp_preservation_weight must be nonnegative")
     if matched_logit_weight < 0.0:
         raise ValueError("matched_logit_weight must be nonnegative")
+    if matched_margin_weight < 0.0:
+        raise ValueError("matched_margin_weight must be nonnegative")
     if fp_preservation_weight and teacher_logits is None:
         raise ValueError("full-precision preservation requires teacher logits")
     if any(config.adc_bits != primary_config.adc_bits for config in hardware_configs):
@@ -833,7 +866,12 @@ def compute_multi_state_qat_loss(
                 distill_weight=1.0,
                 temperature=temperature,
             )
-        if clean_quant_weight or cvar_weight or matched_logit_weight:
+        if (
+            clean_quant_weight
+            or cvar_weight
+            or matched_logit_weight
+            or matched_margin_weight
+        ):
             set_qat_config(model, clean_qat_config(primary_config))
             restore_rng_state()
             if clean_quant_weight:
@@ -854,6 +892,7 @@ def compute_multi_state_qat_loss(
         task_losses = []
         excess_losses = []
         matched_logit_losses = []
+        matched_margin_losses = []
         for hardware_config in hardware_configs:
             set_qat_config(model, hardware_config)
             restore_rng_state()
@@ -883,6 +922,16 @@ def compute_multi_state_qat_loss(
                         temperature,
                     )
                 )
+            if matched_margin_weight:
+                if clean_logits is None:
+                    raise AssertionError("matched clean logits were not computed")
+                matched_margin_losses.append(
+                    matched_margin_flip_surrogate(
+                        hardware_logits,
+                        clean_logits,
+                        labels,
+                    )
+                )
         loss = torch.stack(task_losses).mean()
         if clean_task_loss is not None:
             loss = loss + clean_quant_weight * clean_task_loss
@@ -891,6 +940,10 @@ def compute_multi_state_qat_loss(
         if matched_logit_losses:
             loss = (
                 loss + matched_logit_weight * torch.stack(matched_logit_losses).mean()
+            )
+        if matched_margin_losses:
+            loss = (
+                loss + matched_margin_weight * torch.stack(matched_margin_losses).mean()
             )
         if excess_losses:
             loss = loss + cvar_weight * empirical_cvar(
@@ -1423,6 +1476,7 @@ def main() -> None:
                     or args.clean_quant_weight > 0.0
                     or args.fp_preservation_weight > 0.0
                     or args.matched_logit_weight > 0.0
+                    or args.matched_margin_weight > 0.0
                 )
                 if use_multi_state:
                     hardware_configs = build_hardware_state_configs(
@@ -1445,6 +1499,7 @@ def main() -> None:
                         clean_quant_weight=args.clean_quant_weight,
                         fp_preservation_weight=args.fp_preservation_weight,
                         matched_logit_weight=args.matched_logit_weight,
+                        matched_margin_weight=args.matched_margin_weight,
                         cvar_weight=args.cvar_weight,
                         cvar_tau=args.cvar_tau,
                     )

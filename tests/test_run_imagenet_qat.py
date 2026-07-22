@@ -606,6 +606,47 @@ def test_parser_exposes_matched_logit_weight():
     assert args.matched_logit_weight == 0.75
 
 
+def test_parser_exposes_matched_margin_weight():
+    parser = run_imagenet_qat.build_argparser()
+
+    args = parser.parse_args(["--matched-margin-weight", "0.75"])
+
+    assert args.matched_margin_weight == 0.75
+
+
+def test_matched_margin_surrogate_upper_bounds_clean_to_hardware_flip():
+    clean_logits = torch.tensor([[3.0, 1.0, -1.0]])
+    hardware_logits = torch.tensor([[0.0, 1.0, -1.0]], requires_grad=True)
+    labels = torch.tensor([0])
+
+    loss = run_imagenet_qat.matched_margin_flip_surrogate(
+        hardware_logits,
+        clean_logits,
+        labels,
+    )
+
+    assert loss.item() >= 1.0
+    loss.backward()
+    assert hardware_logits.grad is not None
+    assert torch.count_nonzero(hardware_logits.grad).item() > 0
+
+
+def test_matched_margin_surrogate_ignores_clean_quant_errors():
+    clean_logits = torch.tensor([[0.0, 2.0]])
+    hardware_logits = torch.tensor([[2.0, 0.0]], requires_grad=True)
+    labels = torch.tensor([0])
+
+    loss = run_imagenet_qat.matched_margin_flip_surrogate(
+        hardware_logits,
+        clean_logits,
+        labels,
+    )
+
+    assert loss.item() == pytest.approx(0.0)
+    loss.backward()
+    assert torch.equal(hardware_logits.grad, torch.zeros_like(hardware_logits))
+
+
 def test_parser_exposes_matched_kl_global_replay_objective():
     parser = run_imagenet_qat.build_argparser()
 
@@ -867,6 +908,62 @@ def test_multi_state_qat_loss_adds_detached_matched_logit_kl():
     combined.backward()
     assert model.fc.module.weight.grad is not None
     assert torch.count_nonzero(model.fc.module.weight.grad).item() > 0
+    assert model.fc.config == primary
+
+
+def test_multi_state_qat_loss_adds_matched_margin_flip_surrogate():
+    class ToyClassifier(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = torch.nn.Linear(4, 3)
+
+        def forward(self, pixel_values):
+            return SimpleNamespace(logits=self.fc(pixel_values))
+
+    primary = run_imagenet_qat.QATConfig(
+        backend="aimc",
+        input_bits=4,
+        weight_bits=4,
+        adc_bits=3,
+        adc_mode="fixed",
+        adc_step=0.25,
+        tile_rows=2,
+        fast_ops=False,
+    )
+    model = ToyClassifier()
+    run_imagenet_qat.wrap_qat_model(model, primary)
+    inputs = {"pixel_values": torch.randn(5, 4)}
+    labels = torch.tensor([0, 1, 2, 0, 1])
+
+    hardware_only = run_imagenet_qat.compute_multi_state_qat_loss(
+        model,
+        inputs,
+        labels,
+        primary_config=primary,
+        hardware_configs=(primary,),
+    )
+    combined = run_imagenet_qat.compute_multi_state_qat_loss(
+        model,
+        inputs,
+        labels,
+        primary_config=primary,
+        hardware_configs=(primary,),
+        matched_margin_weight=0.75,
+    )
+    run_imagenet_qat.set_qat_config(model, run_imagenet_qat.clean_qat_config(primary))
+    clean_logits = model(**inputs).logits
+    run_imagenet_qat.set_qat_config(model, primary)
+    hardware_logits = model(**inputs).logits
+    expected_margin = run_imagenet_qat.matched_margin_flip_surrogate(
+        hardware_logits,
+        clean_logits,
+        labels,
+    )
+    run_imagenet_qat.set_qat_config(model, primary)
+
+    torch.testing.assert_close(combined, hardware_only + 0.75 * expected_margin)
+    combined.backward()
+    assert model.fc.module.weight.grad is not None
     assert model.fc.config == primary
 
 
