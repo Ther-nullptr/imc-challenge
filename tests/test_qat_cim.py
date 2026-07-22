@@ -245,6 +245,36 @@ def test_static_raoq_activation_shift_reuses_calibrated_affine_range():
     assert torch.allclose(actual, expected, atol=1e-6, rtol=1e-6)
 
 
+def test_raoq_only_calibration_preserves_checkpoint_input_range():
+    wrapper = QATWrapper(
+        nn.Linear(3, 2, bias=False),
+        QATConfig(
+            backend="fake",
+            input_bits=8,
+            weight_bits=8,
+            linear_input_granularity="static",
+            raoq_a_shift=True,
+            fast_ops=False,
+        ),
+        "fc",
+    )
+    wrapper._input_range.fill_(3.25)
+
+    calibrated = start_input_range_calibration(
+        wrapper,
+        std_alpha=18.0,
+        preserve_input_range=True,
+        raoq_only=True,
+    )
+    wrapper(torch.tensor([[-1.0, 0.0, 2.0], [0.5, 1.0, 3.0]]))
+    finished = finish_input_range_calibration(wrapper, raoq_only=True)
+
+    assert calibrated == 1
+    assert finished == 1
+    assert wrapper.get_input_range() == pytest.approx(3.25)
+    assert wrapper.get_raoq_a_shift_range() == pytest.approx((-1.0, 3.0))
+
+
 def test_static_raoq_mapped_range_uses_shifted_dac_magnitude():
     wrapper = QATWrapper(
         nn.Linear(3, 1, bias=False),

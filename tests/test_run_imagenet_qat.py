@@ -546,6 +546,42 @@ def test_checkpoint_static_input_ranges_preserve_loaded_wrapper_state(tmp_path):
     assert wrapper.get_input_range() == 3.25
 
 
+def test_checkpoint_ranges_allow_explicit_raoq_only_calibration(tmp_path):
+    checkpoint = tmp_path / "clean_qat.pt"
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
+            "--initial-model-state",
+            str(checkpoint),
+            "--static-input-range-source",
+            "checkpoint",
+            "--calibrate-raoq-a-shift-ranges",
+        ]
+    )
+    config = run_imagenet_qat.QATConfig(
+        backend="aimc",
+        linear_input_granularity="static",
+        raoq_a_shift=True,
+        adc_bits=6,
+        adc_mode="fixed",
+        adc_clip=4.0,
+    )
+    model = torch.nn.Sequential(torch.nn.Linear(4, 3))
+    run_imagenet_qat.wrap_qat_model(model, config)
+    wrapper = next(
+        module
+        for module in model.modules()
+        if isinstance(module, run_imagenet_qat.QATWrapper)
+    )
+    wrapper._input_range.fill_(3.25)
+
+    rows = run_imagenet_qat.checkpoint_input_range_rows(model, args, config)
+
+    assert rows == [{"layer_name": "0", "input_range": 3.25}]
+    assert wrapper.get_input_range() == pytest.approx(3.25)
+    with pytest.raises(RuntimeError, match="A-shift range"):
+        wrapper.get_raoq_a_shift_range()
+
+
 def test_parser_exposes_full_precision_preservation_weight():
     parser = run_imagenet_qat.build_argparser()
 

@@ -115,6 +115,7 @@ class QATWrapper(nn.Module):
             persistent=True,
         )
         self._input_range_calibrating = False
+        self._input_range_preserved_during_calibration = False
         self._input_range_std_alpha = 0.0
         self._input_range_quantile = 1.0
         self._input_range_max_samples = 262_144
@@ -191,6 +192,7 @@ class QATWrapper(nn.Module):
         std_alpha: float,
         quantile: float = 1.0,
         max_samples: int = 262_144,
+        preserve_input_range: bool = False,
     ) -> None:
         if self.config.linear_input_granularity != "static":
             return
@@ -200,10 +202,16 @@ class QATWrapper(nn.Module):
             raise ValueError("input-range quantile must be in (0, 1]")
         if max_samples <= 0:
             raise ValueError("input-range max_samples must be positive")
-        self._input_range.fill_(float("nan"))
+        if preserve_input_range and not torch.isfinite(self._input_range):
+            raise RuntimeError(
+                f"input range must be calibrated before it can be preserved for {self.layer_name}"
+            )
+        if not preserve_input_range:
+            self._input_range.fill_(float("nan"))
         self._raoq_a_shift_min.fill_(float("nan"))
         self._raoq_a_shift_max.fill_(float("nan"))
         self._input_range_calibrating = True
+        self._input_range_preserved_during_calibration = preserve_input_range
         self._input_range_std_alpha = float(std_alpha)
         self._input_range_quantile = float(quantile)
         self._input_range_max_samples = int(max_samples)
@@ -220,6 +228,7 @@ class QATWrapper(nn.Module):
                 raise RuntimeError(
                     f"RAOQ A-shift range is degenerate for {self.layer_name}"
                 )
+        self._input_range_preserved_during_calibration = False
 
     def get_input_range(self) -> float:
         if not torch.isfinite(self._input_range):
@@ -290,13 +299,14 @@ class QATWrapper(nn.Module):
                     ),
                 )
                 lower, upper = bounds.unbind()
-        candidate = torch.maximum(
-            self._input_range_std_alpha * std,
-            percentile.clamp_min(1e-12),
-        )
-        if torch.isfinite(self._input_range):
-            candidate = torch.maximum(candidate, self._input_range)
-        self._input_range.copy_(candidate.to(self._input_range))
+        if not self._input_range_preserved_during_calibration:
+            candidate = torch.maximum(
+                self._input_range_std_alpha * std,
+                percentile.clamp_min(1e-12),
+            )
+            if torch.isfinite(self._input_range):
+                candidate = torch.maximum(candidate, self._input_range)
+            self._input_range.copy_(candidate.to(self._input_range))
         if collect_raoq_range:
             if torch.isfinite(self._raoq_a_shift_min):
                 lower = torch.minimum(lower, self._raoq_a_shift_min)
@@ -1064,6 +1074,9 @@ def start_input_range_calibration(
     std_alpha: float,
     quantile: float = 1.0,
     max_samples: int = 262_144,
+    *,
+    preserve_input_range: bool = False,
+    raoq_only: bool = False,
 ) -> int:
     calibrated = 0
     for module in model.modules():
@@ -1071,17 +1084,26 @@ def start_input_range_calibration(
             continue
         if module.config.linear_input_granularity != "static":
             continue
-        module.start_input_range_calibration(std_alpha, quantile, max_samples)
+        if raoq_only and not module._uses_raoq_a_shift():
+            continue
+        module.start_input_range_calibration(
+            std_alpha,
+            quantile,
+            max_samples,
+            preserve_input_range=preserve_input_range,
+        )
         calibrated += 1
     return calibrated
 
 
-def finish_input_range_calibration(model: nn.Module) -> int:
+def finish_input_range_calibration(model: nn.Module, *, raoq_only: bool = False) -> int:
     calibrated = 0
     for module in model.modules():
         if not isinstance(module, QATWrapper):
             continue
         if module.config.linear_input_granularity != "static":
+            continue
+        if raoq_only and not module._uses_raoq_a_shift():
             continue
         module.finish_input_range_calibration()
         calibrated += 1

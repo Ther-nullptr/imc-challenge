@@ -136,6 +136,11 @@ A-shift, and one uniformly sampled neighboring BitAug precision per iteration;
 for target ADC6 the candidates are ADC5/7/8. The target remains ADC6 at
 deployment, so this training augmentation is not mixed-ADC inference.
 
+When A-shift is enabled only in stage two, its affine bounds are calibrated on
+training data while the hashed stage-one static input ranges are preserved
+exactly. Full activation-range recalibration is forbidden because it changes
+the operand graph and confounds RAOQ components with a new range policy.
+
 Formal ranking additionally matches the number of differentiated forwards.
 Until that compute-matched control is present, a native two-forward RAOQ-G
 pilot and a three-path EGC-QAT pilot may screen stability but cannot establish

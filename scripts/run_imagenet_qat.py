@@ -100,6 +100,11 @@ def build_argparser() -> argparse.ArgumentParser:
         default="calibrate",
         help="Calibrate static activation ranges or preserve ranges loaded from the initial checkpoint.",
     )
+    parser.add_argument(
+        "--calibrate-raoq-a-shift-ranges",
+        action="store_true",
+        help="Preserve checkpoint input ranges and calibrate only missing RAOQ affine bounds.",
+    )
     parser.add_argument("--adc-bits", type=int, default=None)
     parser.add_argument("--adc-mode", choices=["dynamic", "fixed"], default="dynamic")
     parser.add_argument("--adc-clip", type=float, default=None)
@@ -551,6 +556,13 @@ def checkpoint_input_range_rows(
     args: argparse.Namespace,
     config: QATConfig,
 ) -> list[dict[str, str | float]] | None:
+    if args.calibrate_raoq_a_shift_ranges:
+        if args.static_input_range_source != "checkpoint":
+            raise ValueError(
+                "RAOQ-only range calibration requires static-input-range-source=checkpoint"
+            )
+        if not config.raoq_a_shift:
+            raise ValueError("RAOQ-only range calibration requires --raoq-a-shift")
     if config.linear_input_granularity != "static":
         if args.static_input_range_source == "checkpoint":
             raise ValueError(
@@ -562,10 +574,25 @@ def checkpoint_input_range_rows(
     if args.initial_model_state is None:
         raise ValueError("checkpoint static input ranges require --initial-model-state")
     try:
-        rows = input_range_summaries(model)
+        rows = []
         for wrapper in model.modules():
-            if isinstance(wrapper, QATWrapper) and wrapper._uses_raoq_a_shift():
-                wrapper.get_raoq_a_shift_range()
+            if not isinstance(wrapper, QATWrapper):
+                continue
+            if wrapper.config.linear_input_granularity != "static":
+                continue
+            row: dict[str, str | float] = {
+                "layer_name": wrapper.layer_name,
+                "input_range": wrapper.get_input_range(),
+            }
+            if wrapper._uses_raoq_a_shift() and not args.calibrate_raoq_a_shift_ranges:
+                minimum, maximum = wrapper.get_raoq_a_shift_range()
+                row.update(
+                    {
+                        "raoq_a_shift_min": minimum,
+                        "raoq_a_shift_max": maximum,
+                    }
+                )
+            rows.append(row)
     except RuntimeError as exc:
         raise ValueError(
             "initial-model-state does not contain valid static input ranges"
@@ -1098,6 +1125,80 @@ def main() -> None:
         reset_hardware_random_states(model)
     elif checkpoint_range_rows is not None:
         trace.write_csv("input_range_calibration.csv", checkpoint_range_rows)
+
+    if args.calibrate_raoq_a_shift_ranges:
+        if args.input_range_calibration_batches <= 0:
+            raise ValueError("input-range-calibration-batches must be positive")
+        if args.input_range_std_alpha <= 0.0:
+            raise ValueError("input-range-std-alpha must be positive")
+        if not 0.0 < args.input_range_calibration_quantile <= 1.0:
+            raise ValueError("input-range-calibration-quantile must be in (0, 1]")
+        if args.input_range_observer_max_samples <= 0:
+            raise ValueError("input-range-observer-max-samples must be positive")
+        raoq_range_dataset = select_subset(
+            ImageNetTxtDataset(args.train_root, args.train_label_file),
+            args.train_limit,
+            args.seed,
+        )
+        raoq_range_loader = DataLoader(
+            raoq_range_dataset,
+            batch_size=args.batch_size,
+            shuffle=False,
+            num_workers=args.num_workers,
+            collate_fn=lambda batch: batch,
+            pin_memory=device.type == "cuda",
+        )
+        trace.write_json(
+            "raoq_a_shift_range_calibration_dataset_manifest.json",
+            {
+                "name": "imagenet-train-raoq-a-shift-range-calibration",
+                "root": args.train_root,
+                "num_samples": len(raoq_range_dataset),
+                "max_batches": args.input_range_calibration_batches,
+                "samples": sample_records(
+                    raoq_range_dataset, max_samples=args.manifest_limit
+                ),
+            },
+        )
+        start_input_range_calibration(
+            model,
+            args.input_range_std_alpha,
+            args.input_range_calibration_quantile,
+            args.input_range_observer_max_samples,
+            preserve_input_range=True,
+            raoq_only=True,
+        )
+        set_qat_config(model, clean_qat_config(primary_qat_config))
+        model.eval()
+        raoq_range_items = 0
+        raoq_range_started = start_runtime_phase(device)
+        with torch.no_grad():
+            for raw_batch in islice(
+                raoq_range_loader, args.input_range_calibration_batches
+            ):
+                raoq_range_items += len(raw_batch)
+                inputs, _, _ = collate(raw_batch)
+                inputs = {
+                    key: value.to(device, non_blocking=True)
+                    for key, value in inputs.items()
+                }
+                model(**inputs)
+        finish_input_range_calibration(model, raoq_only=True)
+        runtime_rows.append(
+            finish_runtime_phase(
+                phase="raoq_a_shift_range_calibration",
+                epoch=-1,
+                num_items=raoq_range_items,
+                started_at=raoq_range_started,
+                device=device,
+            )
+        )
+        trace.write_csv(
+            "raoq_a_shift_range_calibration.csv",
+            [row for row in input_range_summaries(model) if "raoq_a_shift_min" in row],
+        )
+        set_qat_config(model, primary_qat_config)
+        reset_hardware_random_states(model)
 
     if args.calibrate_adc_gain_shifts:
         if args.range_calibration_batches <= 0:

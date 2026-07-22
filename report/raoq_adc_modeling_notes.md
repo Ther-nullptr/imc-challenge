@@ -78,6 +78,10 @@ Implemented:
   of quantized weights during the clean-QAT stage.
 - `--initial-model-state`: strict stage-two initialization from the clean-QAT
   state, with the resolved path and SHA-256 stored in run provenance.
+- `--calibrate-raoq-a-shift-ranges`: preserve every static input range from the
+  hashed clean-Q checkpoint while calibrating only the affine minimum/maximum
+  required by newly enabled A-shift. This prevents stage-two RAOQ setup from
+  silently changing the already locked operand-quantization graph.
 
 Implemented but not yet a formal result:
 
@@ -89,6 +93,9 @@ Implemented but not yet a formal result:
   complete EGC objective can use hardware, clean-Q, and adapted-FP forwards.
   Formal superiority therefore requires an explicit total-forward-matched
   control; unequal-forward V1 runs are diagnostic only.
+- Coverage-matched RAOQ-G must use the RAOQ-only range path above. Re-running
+  full input-range calibration after the W-reshape stage is not an admissible
+  baseline because it changes both A-shift and the symmetric activation ranges.
 - ADC-LoRA's MSE-based initialization remains absent. The repository's QAT-LoRA
   path is graph-aware, but it must not be labeled RAOQ ADC-LoRA without that
   initialization and a matched reproduction.
