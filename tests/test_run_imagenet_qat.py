@@ -495,6 +495,8 @@ def test_parser_exposes_coordinate_global_replay_controls():
             "global_replay",
             "--range-global-search",
             "coordinate",
+            "--range-global-baseline",
+            "checkpoint",
             "--range-global-max-sweeps",
             "3",
         ]
@@ -503,6 +505,7 @@ def test_parser_exposes_coordinate_global_replay_controls():
     run_imagenet_qat.validate_range_selection(args)
 
     assert args.range_global_search == "coordinate"
+    assert args.range_global_baseline == "checkpoint"
     assert args.range_global_max_sweeps == 3
 
 

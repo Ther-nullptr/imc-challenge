@@ -250,6 +250,12 @@ def build_argparser() -> argparse.ArgumentParser:
         default="single_proposal",
         help="Full-graph search over one local proposal or every hardware candidate.",
     )
+    parser.add_argument(
+        "--range-global-baseline",
+        choices=["local_nmse", "checkpoint"],
+        default="local_nmse",
+        help="Initialize replay from local reconstruction or the loaded deployment state.",
+    )
     parser.add_argument("--range-global-max-sweeps", type=int, default=1)
     parser.add_argument(
         "--range-global-objective",
@@ -1370,6 +1376,7 @@ def main() -> None:
             saturation_budget=args.range_saturation_budget,
             global_min_improvement=args.range_global_min_improvement,
             global_search=args.range_global_search,
+            global_baseline=args.range_global_baseline,
             global_max_sweeps=args.range_global_max_sweeps,
         )
         runtime_rows.append(

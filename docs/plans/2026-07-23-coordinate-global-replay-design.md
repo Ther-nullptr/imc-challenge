@@ -20,11 +20,14 @@ forward.
 
 Let the hardware expose a finite candidate set `H_l` for each mapped layer and
 let `J(h_1, ..., h_L)` be a deterministic full-graph calibration objective. We
-initialize every coordinate with its local-NMSE choice. During a coordinate
-visit, all candidates in `H_l` are evaluated while every other layer remains at
-its currently accepted setting. The best candidate is accepted only when it
-reduces `J` by more than `epsilon`. Sweeps repeat up to a declared budget; a
-full sweep with no accepted update marks convergence.
+initialize every coordinate either with its local-NMSE choice for PTQ or with
+the loaded checkpoint configuration for post-QAT refinement. A checkpoint
+anchor must be a member of the declared candidate set; replay fails closed
+rather than silently projecting it to a smaller set. During a coordinate visit,
+all candidates in `H_l` are evaluated while every other layer remains at its
+currently accepted setting. The best candidate is accepted only when it reduces
+`J` by more than `epsilon`. Sweeps repeat up to a declared budget; a full sweep
+with no accepted update marks convergence.
 
 The primary objective is matched Clean-Q-to-hardware KL on the same calibration
 examples. Cross-entropy remains an ablation. Calibration examples come only

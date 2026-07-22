@@ -617,6 +617,102 @@ def test_model_coordinate_global_replay_records_candidate_complete_audit():
     assert int(selected["global_selected_gain_shift"]) == int(selected["gain_shift"])
 
 
+def test_model_coordinate_global_replay_can_anchor_checkpoint_configuration():
+    class ToyModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = torch.nn.Linear(3, 2, bias=False)
+
+        def forward(self, x):
+            return self.fc(x)
+
+    hardware = QATConfig(
+        backend="aimc",
+        aimc_datapath="generic_tile",
+        generic_implementation="vectorized",
+        input_bits=8,
+        weight_bits=8,
+        adc_bits=3,
+        adc_mode="fixed",
+        adc_clip=0.5,
+        tile_rows=2,
+        fast_ops=False,
+    )
+    clean = QATConfig(backend="fake", input_bits=8, weight_bits=8, fast_ops=False)
+    model = wrap_qat_model(ToyModel(), hardware)
+    wrapper = next(
+        module for module in model.modules() if isinstance(module, QATWrapper)
+    )
+    wrapper.set_adc_gain_shift(1)
+    batch = (torch.randn(4, 3), torch.tensor([0, 1, 0, 1]))
+
+    def task_loss(active_model, item):
+        return F.cross_entropy(active_model(item[0]), item[1])
+
+    def checkpoint_distance(active_model, item):
+        anchor = next(
+            module
+            for module in active_model.modules()
+            if isinstance(module, QATWrapper)
+        )
+        return active_model(item[0]).sum() * 0.0 + float(
+            (anchor.get_adc_gain_shift() - 1) ** 2
+        )
+
+    rows = calibrate_model_gain_shifts(
+        model,
+        [batch],
+        loss_closure=task_loss,
+        global_loss_closure=checkpoint_distance,
+        clean_config=clean,
+        hardware_config=hardware,
+        gain_shifts=(-1, 0, 1),
+        selection_mode="global_replay",
+        global_search="coordinate",
+        global_baseline="checkpoint",
+    )
+
+    selected = next(row for row in rows if row["selected"])
+    assert selected["global_baseline_source"] == "checkpoint"
+    assert int(selected["global_baseline_gain_shift"]) == 1
+    assert int(selected["gain_shift"]) == 1
+    assert float(selected["global_initial_loss"]) == 0.0
+
+
+def test_model_checkpoint_global_baseline_must_be_a_hardware_candidate():
+    hardware = QATConfig(
+        backend="aimc",
+        aimc_datapath="generic_tile",
+        input_bits=8,
+        weight_bits=8,
+        adc_bits=3,
+        adc_mode="fixed",
+        adc_clip=0.5,
+        tile_rows=2,
+        fast_ops=False,
+    )
+    clean = QATConfig(backend="fake", input_bits=8, weight_bits=8, fast_ops=False)
+    model = wrap_qat_model(torch.nn.Sequential(torch.nn.Linear(2, 2)), hardware)
+    wrapper = next(
+        module for module in model.modules() if isinstance(module, QATWrapper)
+    )
+    wrapper.set_adc_gain_shift(3)
+    batch = (torch.ones(1, 2), torch.tensor([0]))
+
+    with pytest.raises(ValueError, match="checkpoint.*candidate"):
+        calibrate_model_gain_shifts(
+            model,
+            [batch],
+            loss_closure=lambda active_model, item: active_model(item[0]).sum(),
+            clean_config=clean,
+            hardware_config=hardware,
+            gain_shifts=(-1, 0, 1),
+            selection_mode="global_replay",
+            global_search="coordinate",
+            global_baseline="checkpoint",
+        )
+
+
 def test_model_calibration_rejects_dynamic_or_jia_adc_ranges():
     model = wrap_qat_model(
         torch.nn.Sequential(torch.nn.Linear(2, 2)),

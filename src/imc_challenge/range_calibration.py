@@ -468,6 +468,7 @@ def calibrate_model_gain_shifts(
     saturation_budget: float | None = None,
     global_min_improvement: float = 0.0,
     global_search: str = "single_proposal",
+    global_baseline: str = "local_nmse",
     global_max_sweeps: int = 1,
 ) -> list[dict[str, int | float | str | bool]]:
     """Calibrate per-layer power-of-two ADC gain with streaming local replay.
@@ -507,6 +508,8 @@ def calibrate_model_gain_shifts(
     if selection_mode == "global_replay":
         if global_search not in {"single_proposal", "coordinate"}:
             raise ValueError(f"unsupported global replay search: {global_search}")
+        if global_baseline not in {"local_nmse", "checkpoint"}:
+            raise ValueError(f"unsupported global replay baseline: {global_baseline}")
         if global_max_sweeps <= 0:
             raise ValueError("global replay max sweeps must be positive")
 
@@ -656,9 +659,17 @@ def calibrate_model_gain_shifts(
                     local_nmse_budget=None,
                     saturation_budget=None,
                 )
-                baseline_shifts[wrapper.layer_name] = min(
-                    baseline_scores, key=_range_score_key
-                ).gain_shift
+                if global_baseline == "checkpoint":
+                    checkpoint_shift = original_shifts[wrapper]
+                    if checkpoint_shift not in candidate_shifts:
+                        raise ValueError(
+                            "checkpoint gain shift must be present in the hardware candidate set"
+                        )
+                    baseline_shifts[wrapper.layer_name] = checkpoint_shift
+                else:
+                    baseline_shifts[wrapper.layer_name] = min(
+                        baseline_scores, key=_range_score_key
+                    ).gain_shift
                 proposal_shifts[wrapper.layer_name] = min(
                     scores, key=_range_score_key
                 ).gain_shift
@@ -782,6 +793,7 @@ def calibrate_model_gain_shifts(
                             "global_replay_evaluations": global_result.evaluations,
                             "global_replay_seconds": global_replay_seconds,
                             "global_search": global_search,
+                            "global_baseline_source": global_baseline,
                             "global_sweeps": global_result.sweeps,
                             "global_converged": global_result.converged,
                             "global_any_update_accepted": global_any_acceptance[
