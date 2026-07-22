@@ -801,8 +801,18 @@ class QATWrapper(nn.Module):
             if correction is not None:
                 if correction.numel() != 1:
                     raise ValueError("Conv2d A-shift requires one affine input range")
-                weight_sum = wq.float().sum(dim=(1, 2, 3)).reshape(1, -1, 1, 1)
-                corrected = output.float() + correction.float() * weight_sum
+                correction_input = torch.ones_like(xq, dtype=torch.float32)
+                correction_input = correction_input * correction.float()
+                correction_output = F.conv2d(
+                    correction_input,
+                    wq.float(),
+                    None,
+                    self.module.stride,
+                    self.module.padding,
+                    self.module.dilation,
+                    self.module.groups,
+                )
+                corrected = output.float() + correction_output
                 if self.module.bias is not None:
                     corrected = corrected + self.module.bias.float().reshape(
                         1, -1, 1, 1

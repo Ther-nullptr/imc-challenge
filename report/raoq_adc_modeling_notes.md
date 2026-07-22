@@ -96,6 +96,13 @@ Implemented but not yet a formal result:
 - Coverage-matched RAOQ-G must use the RAOQ-only range path above. Re-running
   full input-range calibration after the W-reshape stage is not an admissible
   baseline because it changes both A-shift and the symmetric activation ranges.
+- Conv2d offset correction is spatially aware when zero padding is present.
+  A scalar `correction * sum(weight)` is exact only where the complete kernel
+  overlaps real input; applying it at padded borders caused the first ResNet
+  3x3 convolution to amplify Clean-Q activations and invalidated earlier
+  all-layer A-shift diagnostics. The implementation now computes the exact
+  linear offset map; it remains an offline-precomputable RAOQ correction, not
+  nonlinear inverse compensation.
 - ADC-LoRA's MSE-based initialization remains absent. The repository's QAT-LoRA
   path is graph-aware, but it must not be labeled RAOQ ADC-LoRA without that
   initialization and a matched reproduction.

@@ -342,6 +342,49 @@ def test_static_raoq_activation_shift_preserves_quantized_conv2d_without_adc():
     assert torch.allclose(actual, expected, atol=1e-5, rtol=1e-5)
 
 
+def test_static_raoq_conv2d_offset_correction_respects_zero_padding():
+    layer = nn.Conv2d(1, 1, kernel_size=3, padding=1, bias=True)
+    with torch.no_grad():
+        layer.weight.copy_(
+            torch.tensor([[[[1.0, -0.5, 0.25], [0.75, -1.0, 0.5], [0.2, 0.4, -0.3]]]])
+        )
+        layer.bias.fill_(0.1)
+    wrapper = QATWrapper(
+        layer,
+        QATConfig(
+            input_bits=4,
+            weight_bits=8,
+            backend="aimc",
+            tile_rows=4,
+            linear_input_granularity="static",
+            raoq_a_shift=True,
+            fast_ops=False,
+        ),
+        "stage.0.padded_conv",
+    )
+    x = torch.tensor([[[[-1.0, 0.0], [1.0, 3.0]]]])
+    start_input_range_calibration(wrapper, std_alpha=0.01)
+    wrapper(x)
+    finish_input_range_calibration(wrapper)
+
+    actual = wrapper(x)
+    shifted, correction = quantization.raoq_activation_shift(
+        x,
+        bits=4,
+        minimum=-1.0,
+        maximum=3.0,
+    )
+    weight = fake_quantize(layer.weight, bits=8, per_channel_axis=0)
+    expected = F.conv2d(
+        shifted + correction,
+        weight,
+        layer.bias,
+        padding=layer.padding,
+    )
+
+    assert torch.allclose(actual, expected, atol=1e-5, rtol=1e-5)
+
+
 def test_legacy_non_raoq_checkpoint_loads_without_new_shift_buffers():
     config = QATConfig(backend="fake", linear_input_granularity="static")
     source = QATWrapper(nn.Linear(3, 2), config, "linear")
