@@ -176,6 +176,121 @@ def test_weight_kurtosis_loss_is_finite_for_wrapped_model():
     assert loss.ndim == 0
 
 
+def test_weight_kurtosis_loss_supports_raoq_layer_sum():
+    model = torch.nn.Sequential(
+        torch.nn.Linear(4, 3), torch.nn.ReLU(), torch.nn.Linear(3, 2)
+    )
+    run_imagenet_qat.wrap_qat_model(
+        model,
+        run_imagenet_qat.QATConfig(input_bits=4, weight_bits=4, backend="aimc"),
+    )
+
+    mean_loss = run_imagenet_qat.weight_kurtosis_loss(model, reduction="mean")
+    summed_loss = run_imagenet_qat.weight_kurtosis_loss(model, reduction="sum")
+
+    torch.testing.assert_close(summed_loss, 2.0 * mean_loss)
+
+
+def test_raoq_bitaug_cosine_weight_reaches_zero_at_last_step():
+    assert run_imagenet_qat.scheduled_auxiliary_weight(1.0, "cosine", 0, 5) == 1.0
+    assert run_imagenet_qat.scheduled_auxiliary_weight(
+        1.0, "cosine", 2, 5
+    ) == pytest.approx(0.5)
+    assert run_imagenet_qat.scheduled_auxiliary_weight(1.0, "cosine", 4, 5) == 0.0
+
+
+def test_raoq_bitaug_uniform_sampling_is_seed_reproducible():
+    first = torch.Generator().manual_seed(17)
+    second = torch.Generator().manual_seed(17)
+
+    first_sequence = [
+        run_imagenet_qat.select_bitaug_bit((5, 7, 8), step, "uniform", first)
+        for step in range(8)
+    ]
+    second_sequence = [
+        run_imagenet_qat.select_bitaug_bit((5, 7, 8), step, "uniform", second)
+        for step in range(8)
+    ]
+
+    assert first_sequence == second_sequence
+    assert set(first_sequence) <= {5, 7, 8}
+
+
+def test_parser_exposes_staged_raoq_protocol(tmp_path):
+    checkpoint = tmp_path / "clean_qat.pt"
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
+            "--initial-model-state",
+            str(checkpoint),
+            "--w-reshape-reduction",
+            "sum",
+            "--adc-bitaug-sampling",
+            "uniform",
+            "--adc-bitaug-schedule",
+            "cosine",
+        ]
+    )
+
+    assert args.initial_model_state == checkpoint
+    assert args.w_reshape_reduction == "sum"
+    assert args.adc_bitaug_sampling == "uniform"
+    assert args.adc_bitaug_schedule == "cosine"
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        (["--adc-bitaug-weight", "1.0"], "requires auxiliary ADC bits"),
+        (
+            ["--adc-bitaug-weight", "1.0", "--adc-bitaug-bits", "0,7"],
+            "must be positive",
+        ),
+        (
+            [
+                "--backend",
+                "fake",
+                "--adc-bitaug-weight",
+                "1.0",
+                "--adc-bitaug-bits",
+                "5,7",
+            ],
+            "requires backend=aimc",
+        ),
+        (["--w-reshape-weight", "-0.1"], "must be nonnegative"),
+    ],
+)
+def test_validate_training_auxiliaries_rejects_silent_raoq_misconfiguration(
+    arguments, message
+):
+    args = run_imagenet_qat.build_argparser().parse_args(arguments)
+    bits = run_imagenet_qat.parse_int_list(args.adc_bitaug_bits)
+
+    with pytest.raises(ValueError, match=message):
+        run_imagenet_qat.validate_training_auxiliaries(args, bits)
+
+
+def test_initial_model_state_round_trip_is_strict_and_hashed(tmp_path):
+    config = run_imagenet_qat.QATConfig(backend="fake")
+    source = torch.nn.Sequential(torch.nn.Linear(4, 3))
+    run_imagenet_qat.wrap_qat_model(source, config)
+    checkpoint = tmp_path / "model_state.pt"
+    torch.save(source.state_dict(), checkpoint)
+    replay = torch.nn.Sequential(torch.nn.Linear(4, 3))
+    run_imagenet_qat.wrap_qat_model(replay, config)
+
+    provenance = run_imagenet_qat.load_initial_model_state(replay, checkpoint)
+
+    assert provenance["initial_model_state"] == str(checkpoint.resolve())
+    assert len(provenance["initial_model_state_sha256"]) == 64
+    for name, value in source.state_dict().items():
+        torch.testing.assert_close(value, replay.state_dict()[name], equal_nan=True)
+
+    incompatible = torch.nn.Sequential(torch.nn.Linear(4, 2))
+    run_imagenet_qat.wrap_qat_model(incompatible, config)
+    with pytest.raises(RuntimeError, match="size mismatch"):
+        run_imagenet_qat.load_initial_model_state(incompatible, checkpoint)
+
+
 def test_hardware_state_configs_keep_one_adc_precision():
     primary = run_imagenet_qat.QATConfig(
         backend="aimc",

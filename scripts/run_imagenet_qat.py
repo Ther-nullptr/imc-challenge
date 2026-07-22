@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import asdict, replace
 from itertools import islice
+import math
 import sys
 from pathlib import Path
 import time
@@ -37,7 +38,7 @@ from imc_challenge.qat import (
 )
 from imc_challenge.range_calibration import calibrate_model_gain_shifts
 from imc_challenge.robust_loss import empirical_cvar, hardware_excess
-from imc_challenge.trace import RunTrace
+from imc_challenge.trace import RunTrace, sha256_file
 
 
 def build_argparser() -> argparse.ArgumentParser:
@@ -45,6 +46,7 @@ def build_argparser() -> argparse.ArgumentParser:
         description="ImageNet PTQ/QAT with CIM simulation backends."
     )
     parser.add_argument("--model-path", default="~/models/deit-tiny-patch16-224")
+    parser.add_argument("--initial-model-state", type=Path, default=None)
     parser.add_argument("--method-id", default="unspecified")
     parser.add_argument("--train-root", default="/data/ImageNet/train")
     parser.add_argument("--train-label-file", default="/data/ImageNet/train.txt")
@@ -181,12 +183,21 @@ def build_argparser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--adc-bitaug-weight", type=float, default=0.0)
     parser.add_argument(
+        "--adc-bitaug-sampling", choices=["cycle", "uniform"], default="cycle"
+    )
+    parser.add_argument(
+        "--adc-bitaug-schedule", choices=["constant", "cosine"], default="constant"
+    )
+    parser.add_argument(
         "--adc-clipaug-factors",
         default="",
         help="Comma-separated fixed-ADC clip multipliers sampled during QAT, e.g. 0.9,1.1.",
     )
     parser.add_argument("--adc-clipaug-weight", type=float, default=0.0)
     parser.add_argument("--w-reshape-weight", type=float, default=0.0)
+    parser.add_argument(
+        "--w-reshape-reduction", choices=["mean", "sum"], default="mean"
+    )
     parser.add_argument("--hardware-states-per-batch", type=int, default=1)
     parser.add_argument("--cvar-weight", type=float, default=0.0)
     parser.add_argument("--cvar-tau", type=float, default=0.9)
@@ -388,6 +399,75 @@ def parse_float_list(value: str) -> tuple[float, ...]:
     if any(item <= 0.0 for item in values):
         raise ValueError("all float-list values must be positive")
     return values
+
+
+def validate_training_auxiliaries(
+    args: argparse.Namespace, bitaug_bits: tuple[int, ...]
+) -> None:
+    if args.w_reshape_weight < 0.0:
+        raise ValueError("w-reshape-weight must be nonnegative")
+    if args.adc_bitaug_weight < 0.0:
+        raise ValueError("adc-bitaug-weight must be nonnegative")
+    if args.adc_clipaug_weight < 0.0:
+        raise ValueError("adc-clipaug-weight must be nonnegative")
+    if any(bit <= 0 for bit in bitaug_bits):
+        raise ValueError("auxiliary ADC bits must be positive")
+    if not args.adc_bitaug_weight:
+        return
+    if not bitaug_bits:
+        raise ValueError("positive adc-bitaug-weight requires auxiliary ADC bits")
+    if args.backend != "aimc":
+        raise ValueError("ADC BitAug requires backend=aimc")
+    if args.adc_bits is None:
+        raise ValueError("ADC BitAug requires a target --adc-bits value")
+
+
+def scheduled_auxiliary_weight(
+    initial: float,
+    schedule: str,
+    step: int,
+    total_steps: int,
+) -> float:
+    if initial < 0.0:
+        raise ValueError("initial auxiliary weight must be nonnegative")
+    if total_steps <= 0 or not 0 <= step < total_steps:
+        raise ValueError("step must index a positive training schedule")
+    if schedule == "constant" or total_steps == 1:
+        return float(initial)
+    if schedule != "cosine":
+        raise ValueError(f"unsupported auxiliary schedule: {schedule}")
+    progress = step / (total_steps - 1)
+    return float(initial) * 0.5 * (1.0 + math.cos(math.pi * progress))
+
+
+def select_bitaug_bit(
+    bits: tuple[int, ...],
+    step: int,
+    sampling: str,
+    generator: torch.Generator,
+) -> int:
+    if not bits:
+        raise ValueError("BitAug requires at least one auxiliary precision")
+    if sampling == "cycle":
+        return bits[step % len(bits)]
+    if sampling != "uniform":
+        raise ValueError(f"unsupported BitAug sampling mode: {sampling}")
+    index = int(torch.randint(len(bits), (), generator=generator).item())
+    return bits[index]
+
+
+def load_initial_model_state(
+    model: torch.nn.Module, checkpoint: str | Path
+) -> dict[str, str]:
+    path = Path(checkpoint).expanduser().resolve()
+    if not path.is_file():
+        raise FileNotFoundError(f"initial model state not found: {path}")
+    state = torch.load(path, map_location="cpu", weights_only=True)
+    model.load_state_dict(state, strict=True)
+    return {
+        "initial_model_state": str(path),
+        "initial_model_state_sha256": sha256_file(path),
+    }
 
 
 def build_runtime_row(
@@ -672,20 +752,32 @@ def compute_multi_state_qat_loss(
             module.training = training
 
 
-def weight_kurtosis_loss(model: torch.nn.Module) -> torch.Tensor:
+def weight_kurtosis_loss(
+    model: torch.nn.Module, *, reduction: str = "mean"
+) -> torch.Tensor:
     from imc_challenge.qat import QATWrapper
+    from imc_challenge.quantization import fake_quantize
 
     losses = []
     for module in model.modules():
         if not isinstance(module, QATWrapper):
             continue
-        weight = module.module.weight
+        weight = fake_quantize(
+            module.module.weight,
+            module.config.weight_bits,
+            per_channel_axis=0,
+        )
         centered = weight - weight.mean()
         std = centered.detach().std().clamp_min(1e-6)
         losses.append(torch.mean((centered / std).pow(4)))
     if not losses:
         return torch.zeros((), device=next(model.parameters()).device)
-    return torch.stack(losses).mean()
+    stacked = torch.stack(losses)
+    if reduction == "mean":
+        return stacked.mean()
+    if reduction == "sum":
+        return stacked.sum()
+    raise ValueError(f"unsupported kurtosis reduction: {reduction}")
 
 
 def main() -> None:
@@ -733,6 +825,11 @@ def main() -> None:
         primary_qat_config,
         exclude_name_patterns=protected_patterns,
     )
+    initial_state_provenance = (
+        load_initial_model_state(model, args.initial_model_state)
+        if args.initial_model_state is not None
+        else {}
+    )
     profile_raw_batch = next(iter(val_loader))[:1]
     profile_inputs, _, _ = collate(profile_raw_batch)
     profile_inputs = {
@@ -778,6 +875,7 @@ def main() -> None:
             "adc_semantics": adc_semantics,
             "data_protocol": data_protocol,
             "effective_hardware_config": asdict(primary_qat_config),
+            **initial_state_provenance,
         }
         | coverage,
     )
@@ -984,6 +1082,9 @@ def main() -> None:
             total_steps=args.epochs * len(train_loader),
         )
         bitaug_bits = parse_int_list(args.adc_bitaug_bits)
+        validate_training_auxiliaries(args, bitaug_bits)
+        bitaug_generator = torch.Generator().manual_seed(args.seed + 0xB17A9)
+        total_training_steps = args.epochs * len(train_loader)
         clipaug_factors = parse_float_list(args.adc_clipaug_factors)
         hardware_seeds = parse_int_list(args.static_hardware_seeds)
         if args.hardware_states_per_batch <= 0:
@@ -1068,23 +1169,40 @@ def main() -> None:
                         temperature=args.distill_temperature,
                     )
                 if args.w_reshape_weight:
-                    loss = loss + args.w_reshape_weight * weight_kurtosis_loss(model)
-                if args.adc_bitaug_weight and bitaug_bits:
-                    bit = bitaug_bits[
-                        (epoch * len(train_loader) + step) % len(bitaug_bits)
-                    ]
-                    set_qat_config(model, replace(primary_qat_config, adc_bits=bit))
-                    aug_logits = model(**inputs).logits
-                    aug_loss = compute_qat_loss(
-                        aug_logits,
-                        labels,
-                        teacher_logits=teacher_logits,
-                        ce_weight=args.ce_weight,
-                        distill_weight=args.distill_weight,
-                        temperature=args.distill_temperature,
+                    loss = (
+                        args.w_reshape_weight
+                        * weight_kurtosis_loss(
+                            model, reduction=args.w_reshape_reduction
+                        )
+                        + loss
                     )
-                    loss = loss + args.adc_bitaug_weight * aug_loss
-                    set_qat_config(model, primary_qat_config)
+                if args.adc_bitaug_weight and bitaug_bits:
+                    bit = select_bitaug_bit(
+                        bitaug_bits,
+                        global_step,
+                        args.adc_bitaug_sampling,
+                        bitaug_generator,
+                    )
+                    bitaug_weight = scheduled_auxiliary_weight(
+                        args.adc_bitaug_weight,
+                        args.adc_bitaug_schedule,
+                        global_step,
+                        total_training_steps,
+                    )
+                    try:
+                        set_qat_config(model, replace(primary_qat_config, adc_bits=bit))
+                        aug_logits = model(**inputs).logits
+                        aug_loss = compute_qat_loss(
+                            aug_logits,
+                            labels,
+                            teacher_logits=teacher_logits,
+                            ce_weight=args.ce_weight,
+                            distill_weight=args.distill_weight,
+                            temperature=args.distill_temperature,
+                        )
+                        loss = loss + bitaug_weight * aug_loss
+                    finally:
+                        set_qat_config(model, primary_qat_config)
                 if (
                     args.adc_clipaug_weight
                     and clipaug_factors
