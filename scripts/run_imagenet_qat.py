@@ -81,6 +81,7 @@ def build_argparser() -> argparse.ArgumentParser:
     parser.add_argument("--input-range-calibration-batches", type=int, default=4)
     parser.add_argument("--input-range-std-alpha", type=float, default=18.0)
     parser.add_argument("--input-range-calibration-quantile", type=float, default=1.0)
+    parser.add_argument("--input-range-observer-max-samples", type=int, default=262_144)
     parser.add_argument("--adc-bits", type=int, default=None)
     parser.add_argument("--adc-mode", choices=["dynamic", "fixed"], default="dynamic")
     parser.add_argument("--adc-clip", type=float, default=None)
@@ -688,6 +689,8 @@ def main() -> None:
             raise ValueError("input-range-std-alpha must be positive")
         if not 0.0 < args.input_range_calibration_quantile <= 1.0:
             raise ValueError("input-range-calibration-quantile must be in (0, 1]")
+        if args.input_range_observer_max_samples <= 0:
+            raise ValueError("input-range-observer-max-samples must be positive")
         input_range_dataset = select_subset(
             ImageNetTxtDataset(args.train_root, args.train_label_file),
             args.train_limit,
@@ -717,6 +720,7 @@ def main() -> None:
             model,
             args.input_range_std_alpha,
             args.input_range_calibration_quantile,
+            args.input_range_observer_max_samples,
         )
         set_qat_config(model, clean_qat_config(primary_qat_config))
         model.eval()

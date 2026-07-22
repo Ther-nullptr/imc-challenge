@@ -535,6 +535,55 @@ def test_static_input_range_calibration_can_trim_rare_outliers():
     assert wrapper.get_input_range() < 2.0
 
 
+def test_static_input_range_quantile_uses_a_bounded_stratified_sample(monkeypatch):
+    wrapper = QATWrapper(
+        nn.Linear(1024, 1, bias=False),
+        QATConfig(backend="fake", linear_input_granularity="static"),
+        "linear",
+    )
+    observed_sizes = []
+    original_quantile = torch.quantile
+
+    def recording_quantile(values, quantile):
+        observed_sizes.append(values.numel())
+        return original_quantile(values, quantile)
+
+    monkeypatch.setattr(torch, "quantile", recording_quantile)
+    start_input_range_calibration(
+        wrapper,
+        std_alpha=0.01,
+        quantile=0.999,
+        max_samples=128,
+    )
+
+    wrapper(torch.linspace(-2.0, 2.0, 1024).reshape(1, -1))
+    finish_input_range_calibration(wrapper)
+
+    assert observed_sizes == [128]
+    assert torch.isfinite(wrapper._input_range)
+
+
+def test_static_input_range_exact_max_does_not_sample_away_an_outlier():
+    wrapper = QATWrapper(
+        nn.Linear(10, 1, bias=False),
+        QATConfig(backend="fake", linear_input_granularity="static"),
+        "linear",
+    )
+    start_input_range_calibration(
+        wrapper,
+        std_alpha=0.01,
+        quantile=1.0,
+        max_samples=2,
+    )
+    values = torch.zeros(1, 10)
+    values[0, -1] = 100.0
+
+    wrapper(values)
+    finish_input_range_calibration(wrapper)
+
+    assert wrapper.get_input_range() == pytest.approx(100.0)
+
+
 def test_smoothquant_calibration_preserves_linear_operator_exactly():
     layer = nn.Linear(3, 2, bias=True)
     wrapper = QATWrapper(

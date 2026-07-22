@@ -211,6 +211,7 @@ PYTHONPATH=src python scripts/run_imagenet_qat.py \
   --input-range-calibration-batches <LOCKED_RANGE_BATCHES> \
   --input-range-std-alpha <LOCKED_INPUT_ALPHA> \
   --input-range-calibration-quantile <LOCKED_INPUT_QUANTILE> \
+  --input-range-observer-max-samples <LOCKED_INPUT_OBSERVER_SAMPLES> \
   --adc-mode fixed --adc-range-model mapped \
   --adc-clip <LOCKED_ADC_MULTIPLIER> --tile-rows 128 \
   --calibrate-adc-gain-shifts \
@@ -251,8 +252,8 @@ PYTHONPATH=src python scripts/summarize_formal_vision_qat.py \
 ```
 
 Before execution, the locked experiment manifest must contain non-oracle range
-parameters, epochs, batch size, learning rate, teacher/risk weights and the
-exact software commit. Formal results are invalid if any of those are chosen
+parameters, the deterministic bounded-quantile observer size, epochs, batch
+size, learning rate, teacher/risk weights and the exact software commit. Formal results are invalid if any of those are chosen
 from the 50,000-image validation metrics, if either training or reevaluation
 uses a dirty worktree, or if software seeds use different source/evaluation
 commits.

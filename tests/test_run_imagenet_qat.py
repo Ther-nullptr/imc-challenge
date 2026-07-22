@@ -269,6 +269,14 @@ def test_parser_exposes_range_reconstruction_weight():
     assert args.range_reconstruction_weight == 0.25
 
 
+def test_parser_exposes_bounded_input_range_observer_size():
+    parser = run_imagenet_qat.build_argparser()
+
+    args = parser.parse_args(["--input-range-observer-max-samples", "12345"])
+
+    assert args.input_range_observer_max_samples == 12345
+
+
 def test_multi_state_qat_loss_has_finite_gradients_and_restores_primary_config():
     class ToyClassifier(torch.nn.Module):
         def __init__(self):

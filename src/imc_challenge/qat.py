@@ -107,6 +107,7 @@ class QATWrapper(nn.Module):
         self._input_range_calibrating = False
         self._input_range_std_alpha = 0.0
         self._input_range_quantile = 1.0
+        self._input_range_max_samples = 262_144
         smoothquant_features = (
             module.in_features if isinstance(module, nn.Linear) else 0
         )
@@ -178,7 +179,10 @@ class QATWrapper(nn.Module):
         )
 
     def start_input_range_calibration(
-        self, std_alpha: float, quantile: float = 1.0
+        self,
+        std_alpha: float,
+        quantile: float = 1.0,
+        max_samples: int = 262_144,
     ) -> None:
         if self.config.linear_input_granularity != "static":
             return
@@ -186,10 +190,13 @@ class QATWrapper(nn.Module):
             raise ValueError("input-range std_alpha must be positive")
         if not 0.0 < quantile <= 1.0:
             raise ValueError("input-range quantile must be in (0, 1]")
+        if max_samples <= 0:
+            raise ValueError("input-range max_samples must be positive")
         self._input_range.fill_(float("nan"))
         self._input_range_calibrating = True
         self._input_range_std_alpha = float(std_alpha)
         self._input_range_quantile = float(quantile)
+        self._input_range_max_samples = int(max_samples)
 
     def finish_input_range_calibration(self) -> None:
         if self.config.linear_input_granularity != "static":
@@ -206,9 +213,23 @@ class QATWrapper(nn.Module):
     def _update_input_range(self, x: torch.Tensor) -> None:
         working = x.detach().float()
         std = working.std() if working.numel() > 1 else working.new_zeros(())
-        percentile = torch.quantile(
-            working.abs().reshape(-1), self._input_range_quantile
-        )
+        absolute = working.abs().reshape(-1)
+        if self._input_range_quantile == 1.0:
+            percentile = absolute.amax()
+        else:
+            if absolute.numel() > self._input_range_max_samples:
+                positions = torch.arange(
+                    self._input_range_max_samples,
+                    device=absolute.device,
+                    dtype=torch.int64,
+                )
+                indices = torch.div(
+                    (2 * positions + 1) * absolute.numel(),
+                    2 * self._input_range_max_samples,
+                    rounding_mode="floor",
+                )
+                absolute = absolute[indices]
+            percentile = torch.quantile(absolute, self._input_range_quantile)
         candidate = torch.maximum(
             self._input_range_std_alpha * std,
             percentile.clamp_min(1e-12),
@@ -906,7 +927,10 @@ def set_qat_config(model: nn.Module, config: QATConfig) -> None:
 
 
 def start_input_range_calibration(
-    model: nn.Module, std_alpha: float, quantile: float = 1.0
+    model: nn.Module,
+    std_alpha: float,
+    quantile: float = 1.0,
+    max_samples: int = 262_144,
 ) -> int:
     calibrated = 0
     for module in model.modules():
@@ -914,7 +938,7 @@ def start_input_range_calibration(
             continue
         if module.config.linear_input_granularity != "static":
             continue
-        module.start_input_range_calibration(std_alpha, quantile)
+        module.start_input_range_calibration(std_alpha, quantile, max_samples)
         calibrated += 1
     return calibrated
 
