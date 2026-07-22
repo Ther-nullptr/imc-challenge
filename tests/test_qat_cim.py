@@ -5,6 +5,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+import imc_challenge.cim_simulator as cim_simulator
 import imc_challenge.qat as qat_module
 from imc_challenge.cim_simulator import (
     CIMConfig,
@@ -635,6 +636,30 @@ def test_vectorized_generic_tile_cuda_matches_reference():
     vectorized = analog_tile_linear_vectorized(x, weight, None, cfg)
 
     assert torch.equal(vectorized, reference)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")
+def test_vectorized_generic_tile_cuda_uses_fused_fixed_adc(monkeypatch):
+    torch.manual_seed(153)
+    x = torch.randn(4, 17, device="cuda")
+    weight = torch.randn(9, 17, device="cuda")
+    cfg = CIMConfig(
+        tile_rows=6,
+        adc_bits=6,
+        adc_mode="fixed",
+        adc_clip=1.5,
+        adc_range_model="mapped",
+        adc_input_range=2.0,
+    )
+    reference = analog_tile_linear_reference(x, weight, None, cfg)
+
+    def reject_unfused_adc(*args, **kwargs):
+        raise AssertionError("vectorized CUDA path used the unfused ADC")
+
+    monkeypatch.setattr(cim_simulator, "adc_quantize", reject_unfused_adc)
+    actual = analog_tile_linear_vectorized(x, weight, None, cfg)
+
+    assert torch.equal(actual, reference)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is unavailable")

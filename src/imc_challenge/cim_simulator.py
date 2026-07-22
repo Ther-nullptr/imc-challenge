@@ -8,7 +8,7 @@ import torch.nn.functional as F
 
 from .adc_observer import ADCObserver
 from .adc_transfer import ADCTransferState
-from .fast_ops import perturb_twos_complement_codes
+from .fast_ops import fused_fixed_adc_quantize, perturb_twos_complement_codes
 from .nonlinearity import (
     Granularity,
     cubic_nonlinearity,
@@ -393,17 +393,32 @@ def analog_tile_linear_vectorized(
                     noises, dim=-2
                 )
 
-            adc_result = adc_quantize(
-                partial,
-                bits=cfg.adc_bits,
-                mode=cfg.adc_mode,
-                clip=_adc_clip_for_weight_mapping(cfg, weight_chunk, tile_axis=1),
-                step=cfg.adc_step,
-                gain_shift=cfg.adc_gain_shift,
-                code_transform=(
-                    code_transform if _has_adc_code_nonidealities(cfg) else None
-                ),
-            )
+            adc_clip = _adc_clip_for_weight_mapping(cfg, weight_chunk, tile_axis=1)
+            if not _has_adc_code_nonidealities(cfg):
+                adc_step = cfg.adc_step
+                if adc_step is None:
+                    if adc_clip is None:
+                        raise RuntimeError("fixed ADC requires a clip or step")
+                    qmax = (1 << (cfg.adc_bits - 1)) - 1
+                    adc_step = torch.as_tensor(
+                        adc_clip, device=partial.device, dtype=partial.dtype
+                    ).clamp_min(1e-12) / max(qmax, 1)
+                adc_result = fused_fixed_adc_quantize(
+                    partial,
+                    bits=cfg.adc_bits,
+                    step=adc_step,
+                    gain_shift=cfg.adc_gain_shift,
+                )
+            else:
+                adc_result = adc_quantize(
+                    partial,
+                    bits=cfg.adc_bits,
+                    mode=cfg.adc_mode,
+                    clip=adc_clip,
+                    step=cfg.adc_step,
+                    gain_shift=cfg.adc_gain_shift,
+                    code_transform=code_transform,
+                )
             if adc_observer is not None:
                 adc_observer.update(partial, adc_result)
             partial = adc_result.value
