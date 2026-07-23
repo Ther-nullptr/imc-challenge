@@ -68,7 +68,27 @@ L_HW - L_BaseFP
 
 LLM 上还有精确的 PPL 比例分解，因此不能只报告一个最终 PPL。视觉 top-1 的四态标量差可以望远镜相加，但它不是可逐样本相加的平滑损失，也不继承 CVaR 上界，因此必须同时直接评估四态 top-1 和 CE。
 
-### 3.4 可扩展、可审计的物理节点仿真
+### 3.4 自适应路径约束的定位
+
+同一 batch 上的有符号 CE 增量
+
+```text
+c_adapt = CE(Adapted-FP) - stopgrad(CE(Base-FP))
+c_W/A   = CE(Clean-Q) - stopgrad(CE(Adapted-FP))
+c_graph = mean_h [CE(HW_h) - stopgrad(CE(Clean-Q))]
+```
+
+在数值上精确望远镜到 `mean_h CE(HW_h) - CE(Base-FP)`；`detach` 只改变梯度。若三项期望分别不超过非负预算，则硬件 CE 不超过 Base-FP CE 加预算之和，并由误分类样本 `p_y <= 1/2` 得到宽松的 `P(error) <= E[CE]/log(2)` 上界。该推导说明 CE 增量是任务对齐的审计量，不保证非凸 QAT 达到 baseline。
+
+实现保留三种 projected-dual 消融：
+
+- `kl`：三段都用相邻 KL；
+- `loss_excess`：三段都用有符号 CE 增量；
+- `hybrid`：适配段用有符号 CE，W/A 与 graph 段用相邻 KL。
+
+这些 controller 当前都不是完整方法。8192/2048 pilot 中，KL-only 在 DeiT-Small 上相对源 checkpoint 降低 1.22 top-1 point；恢复 `CE+KD` 后，loss-excess 在 ResNet-50 上提高 0.29 point、在 DeiT-Small 上降低 0.54 point；hybrid/constant 分别变化 `+0.39/-0.39`，恢复源 cosine scheduler 后为 `0.00/-0.39`。因此它们只支持“有益 Adapted-FP 变化不应被 FP-KL 无差别惩罚”的机制判断，尚不支持跨架构自适应权重优于固定目标。正式 EGC-QAT 身份在 matched-budget V-GQAT/RAOQ-G/EGC 比较前不得写成这些 controller 中任意一个已经胜出。
+
+### 3.5 可扩展、可审计的物理节点仿真
 
 CUDA 向量化、随机流复现、reference parity、ADC-node telemetry 和 MAC-weighted coverage 是系统/工程贡献，不应与算法创新混在一起。其价值是让多硬件状态 QAT 在精确 graph 上可运行，并让每个结果能回答“量化发生在哪里、哪些状态被固定、哪些层真正映射”。算子加速不能表述为芯片速度或端到端训练加速，除非另有端到端测量。
 
@@ -116,7 +136,7 @@ CUDA 向量化、随机流复现、reference parity、ADC-node telemetry 和 MAC
 | Vanilla graph QAT | 普通硬件均值 QAT baseline |
 | RAOQ-G | 最强 prior baseline |
 | EGC-Config | 仅配置选择 |
-| EGC-Risk | 仅 matched three-path risk |
+| EGC-Risk | 仅 matched four-state/three-gap risk |
 | EGC-QAT | 完整方法 |
 | RAOQ-G+EGC | 正交性，不作为唯一胜利证据 |
 
@@ -145,9 +165,20 @@ CUDA 向量化、随机流复现、reference parity、ADC-node telemetry 和 MAC
 | ResNet-50 + guarded replay | 同上 | 同上 | 同上 | 71.82 | 3.79 / 0.58 / 4.16 | 8.53 | 与不重配持平，无收益 |
 | DeiT-Small + guarded replay | 同上 | 同上 | 同上 | 76.67 | -0.42 / 0.42 / 0.85 | 0.85 | 2k 改善在 10k 反转 |
 
+共享路径 controller 的 2k 直接硬件态结果同样没有跨架构晋升。下表只比较恢复源 `CE+KD` 主任务后的可比行；未恢复 KD 的早期 KL/CE rows 作为协议混杂保留，不参与优劣排序。
+
+| Controller | ResNet-50 | DeiT-Small | 相对各自源 checkpoint | 裁决 |
+|---|---:|---:|---|---|
+| source fixed-weight checkpoint | 72.998 | 77.100 | 0 / 0 | 比较锚点 |
+| CE-excess dual + KD, constant | 73.291 | 76.562 | +0.293 / -0.537 | 跨架构失败 |
+| hybrid dual + KD, constant | 73.389 | 76.709 | +0.391 / -0.391 | 跨架构失败 |
+| hybrid dual + KD, cosine | 72.998 | 76.709 | 0.000 / -0.391 | 跨架构失败 |
+
 matched-margin 对 Clean-Q-correct 样本的 clean-to-HW flip indicator 给出逐样本上界，但 10k 结果说明代理上界不保证有限预算优化成功。它保留为理论与负消融，不进入当前完整方法。
 
 配置搜索进一步证明“校准目标更低”不是任务证据。checkpoint-anchored coordinate replay 在 64 张校准图上将 ResNet matched-KL 从 0.294 降到 0.121、DeiT 从 0.0408 降到 0.0289，却将 2k top-1 分别从未重配的 72.998/77.100 降到 71.191/76.514。32/32 search/guard 双单调门控将单提案恢复到 72.656/77.148，但 10k 为 71.82/76.67，仍未优于未重配的 71.85/76.92。候选完备搜索只作为选择过拟合反例。
+
+ResNet-50 的全局 mapped-range multiplier 也呈非单调边界：`clip=2/3/4/5/6` 的 2k top-1 分别为 `35.21/70.61/73.00/67.04/59.13`。这排除了“统一缩窄量程即可提升 SQNR”的简单解释，并指向 layer/tile 间 clipping-resolution 异质性；它不证明任何 per-layer selector 已经有效。
 
 RAOQ 仍是强 baseline。兼容 execution graph、去除不兼容 A-shift 后的一轮 RAOQ-G pilot 得到 ResNet HW 70.07、DeiT HW 75.39；ResNet 的 Adapted-FP/Clean-Q 同时降到 51.17/50.00，因而被四态 gate 拒绝。完整 A-shift 在当前 generic mapped-range 语义上更出现 ResNet/DeiT HW 0.10/0.93 的不兼容反例。这些结果不能用来声称 RAOQ 普遍较弱；RAOQ-P 仍需按论文协议复现，RAOQ-G 仍需与 EGC 使用共享 clean-Q 初始化和 matched differentiated-forward budget。
 
@@ -159,6 +190,10 @@ RAOQ 仍是强 baseline。兼容 execution graph、去除不兼容 A-shift 后�
 - ResNet/DeiT guarded 10k：`results/runs_v1_vision/20260723-050909-imagenet-qat-ptq_eval-aimc-13fb371c`、`results/runs_v1_vision/20260723-050927-imagenet-qat-ptq_eval-aimc-b2d65af8`；
 - ResNet/DeiT candidate-complete：`results/runs_v1_vision/20260723-044844-imagenet-qat-ptq_eval-aimc-2ba1e764`、`results/runs_v1_vision/20260723-044932-imagenet-qat-ptq_eval-aimc-f6d287c8`；
 - compatible RAOQ-G：`results/runs_v1_vision/20260723-024417-imagenet-qat-reeval-8439e2fc`、`results/runs_v1_vision/20260723-024454-imagenet-qat-reeval-fc848857`。
+- CE-excess dual + KD：`results/runs_v1_vision/20260723-110232-imagenet-qat-qat_finetune-aimc-92abb120`、`results/runs_v1_vision/20260723-110258-imagenet-qat-qat_finetune-aimc-44b5a91a`；
+- hybrid dual + KD/constant：`results/runs_v1_vision/20260723-110939-imagenet-qat-qat_finetune-aimc-a05ec717`、`results/runs_v1_vision/20260723-111005-imagenet-qat-qat_finetune-aimc-16586a8d`；
+- hybrid dual + KD/cosine：`results/runs_v1_vision/20260723-111341-imagenet-qat-qat_finetune-aimc-7b4f8fb3`、`results/runs_v1_vision/20260723-111432-imagenet-qat-qat_finetune-aimc-e8aff23b`；
+- ResNet range boundary：`results/runs_v1_vision/20260723-105656-imagenet-qat-ptq_eval-aimc-5babea61`、`results/runs_v1_vision/20260723-105722-imagenet-qat-ptq_eval-aimc-7b2de589`、`results/runs_v1_vision/20260723-105836-imagenet-qat-ptq_eval-aimc-0f3fe2b3`、`results/runs_v1_vision/20260723-105903-imagenet-qat-ptq_eval-aimc-cc266602`。
 
 这些结果验证四态 gate、checkpoint 状态契约和选择偏差审计是必要的，但仍不构成 EGC-QAT 的完整数据有效性证明。
 
@@ -178,8 +213,8 @@ RAOQ 仍是强 baseline。兼容 execution graph、去除不兼容 A-shift 后�
 ## 9. 近期执行顺序
 
 1. 停止在 64 张配置校准集上增加 selector 自由度；local、single-proposal、coordinate、guard 全部保留为已锁定消融。
-2. 用三段约束而非架构特定固定权重锁定一个跨 CNN/ViT 的 QAT 目标，并在 8,192/32,768 pilot 上先验证优化稳定性。
-3. 从同一带哈希 clean-Q checkpoint 启动 EGC、vanilla graph QAT 和 RAOQ-G，匹配 differentiated forwards；RAOQ-P 单独按论文预算运行。
+2. 停止继续 sweep KL/CE/hybrid dual；三者均作为已锁定负消融，不能替代完整方法。
+3. 从同一带哈希 clean-Q checkpoint 启动固定定义的 EGC、vanilla graph QAT 和 RAOQ-G，匹配 data order 与 differentiated forwards；RAOQ-P 单独按论文预算运行。
 4. 增加至少一个 CNN 和 Swin-Tiny/DeiT-Tiny；只有跨架构趋势成立后才进入 50k train/full val 冻结阶段。
 5. 在 V3 完成 ResNet-50、DeiT-Small、Swin-Tiny 和额外 CNN 的完整 ImageNet、多 software seeds 与硬件 seeds。
 6. 视觉主结论锁定后，再把相同 generic graph 和目标转移到 LLM；LLM 的 outlier/token-tail 机制不替代 CNN/ViT 证据。

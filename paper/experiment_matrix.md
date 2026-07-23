@@ -104,8 +104,8 @@ ADC bits, coverage and data:
 | RAOQ-P | Published-protocol RAOQ sanity check | paper-compatible | A-shift + W-reshape + BitAug |
 | RAOQ-G | Coverage-matched RAOQ on the declared graph | locked LMSE | A-shift + W-reshape + BitAug |
 | EGC-C | Graph configuration only | proposed graph score | none |
-| EGC-R | Graph risk only | locked LMSE | three-path mean + hardware-excess risk |
-| EGC-QAT | Complete method | proposed graph score | three-path mean + hardware-excess risk |
+| EGC-R | Graph risk only | locked LMSE | four-state controls + hardware-excess risk |
+| EGC-QAT | Complete method | proposed graph score | four-state controls + hardware-excess risk |
 | RAOQ-G+EGC | Orthogonality check | proposed graph score | RAOQ components + EGC-QAT |
 
 RAOQ-P is not a direct winner if it protects first/last layers or changes
@@ -143,9 +143,26 @@ the operand graph and confounds RAOQ components with a new range policy.
 
 Formal ranking additionally matches the number of differentiated forwards.
 Until that compute-matched control is present, a native two-forward RAOQ-G
-pilot and a three-path EGC-QAT pilot may screen stability but cannot establish
+pilot and a four-state EGC-QAT pilot may screen stability but cannot establish
 superiority. Training throughput, peak memory, optimizer steps, target-hardware
 forwards, auxiliary forwards, and total differentiated forwards are reported.
+
+### Method identity lock
+
+`EGC-QAT` in the main table refers only to the fixed, predeclared objective in
+Eq. (4) of `paper/sections/method.tex`: hardware task/KD loss, matched Clean-Q
+and Adapted-FP controls, and hardware-excess CVaR on the declared graph. One
+shared coefficient set, scheduler, teacher, source checkpoint protocol, and
+forward budget is frozen before V3. Architecture-specific fixed weights cannot
+be combined post hoc into one method row.
+
+Projected-dual variants with `kl`, `loss_excess`, or `hybrid` path constraints
+are named ablations, not aliases for `EGC-QAT`. Current 8192/2048 pilots do not
+improve ResNet-50 and DeiT-Small consistently, so they cannot replace the
+fixed-definition main method without a new V2 lock and a fresh formal matrix.
+Every formal `config.json` must record an immutable method-version string and
+the full objective specification; rows with different definitions are never
+pooled.
 
 ### Headline gate
 

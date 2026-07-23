@@ -65,8 +65,10 @@ We sample $K$ hardware states per mini-batch while retaining one ADC precision. 
 
 Let $\mathcal{J}_i^r=\lambda_{\mathrm{task}}\ell_i^r+
 \lambda_{\mathrm{KD}}T^2\mathrm{KL}(p_i^T\|p_i^r)$ denote the usual task and
-teacher loss on path $r$. Our objective assigns a term to every gap in
-Eq.~\eqref{eq:gap-decomposition} and an upper-tail risk to the graph gap:
+teacher loss on path $r$. The decomposition in
+Eq.~\eqref{eq:gap-decomposition} is an audit identity, not a guarantee that one
+regularizer independently optimizes each gap. A fixed-weight realization uses
+matched path terms and an upper-tail risk targeted at the graph gap:
 \begin{align}
 \mathcal{L}={}&\frac{1}{K}\sum_{h=1}^{K}\mathbb{E}_i[\mathcal{J}_{i,h}^{\mathrm{hw}}]
 +\lambda_{\mathrm{CQ}}\mathbb{E}_i[\mathcal{J}_i^{\mathrm{cq}}]\nonumber\\
@@ -85,6 +87,9 @@ the clean W/A path from being sacrificed to one hardware state, while the
 optional $\lambda_{\mathrm{FP}}$ term prevents hardware adaptation from
 damaging the merged full-precision model. Setting both to zero recovers
 hardware-only mean QAT; setting $\beta=0$ removes the proposed tail term.
+These terms are optimization proxies whose effects must be established by
+four-state reevaluation; Eq.~\eqref{eq:gap-decomposition} alone does not imply
+that they recover the Base-FP checkpoint.
 The empirical CVaR is the mean of the largest
 $\lceil(1-\tau)NK\rceil$ excess values in a mini-batch
 \cite{rockafellar2000optimization}. We compare mean-QAT ($\beta=0$), raw-loss

@@ -75,6 +75,44 @@ Uniformly increasing the tile count can reduce this variance approximately as
 $1/T$ while increasing conversions as $Tb_xb_w$. Exact or lower-noise counts
 therefore have a conversion cost and do not establish generic AIMC accuracy.
 
+\paragraph{Four-state loss audit.}
+On one labeled mini-batch, let $\ell_{\mathrm{base}}$,
+$\ell_{\mathrm{adapt}}$, $\ell_{\mathrm{cq}}$, and
+$\ell_{\mathrm{hw},h}$ be cross-entropy on the four matched states. Define the
+signed adjacent measurements
+\begin{equation}
+\begin{aligned}
+c_{\mathrm{adapt}}&=\ell_{\mathrm{adapt}}
+ -\mathrm{stopgrad}(\ell_{\mathrm{base}}),\\
+c_{\mathrm{W/A}}&=\ell_{\mathrm{cq}}
+ -\mathrm{stopgrad}(\ell_{\mathrm{adapt}}),\\
+c_{\mathrm{graph}}&=\frac{1}{K}\sum_h
+ \left[\ell_{\mathrm{hw},h}-\mathrm{stopgrad}(\ell_{\mathrm{cq}})\right].
+\end{aligned}
+\label{eq:path-constraints}
+\end{equation}
+Stop-gradient changes derivatives but not values, so the measurements telescope
+exactly:
+\begin{equation}
+c_{\mathrm{adapt}}+c_{\mathrm{W/A}}+c_{\mathrm{graph}}
+=\frac{1}{K}\sum_h\ell_{\mathrm{hw},h}-\ell_{\mathrm{base}}.
+\label{eq:path-telescope}
+\end{equation}
+If their expected values satisfy nonnegative budgets $\epsilon_j$, then
+$\mathbb{E}\ell_{\mathrm{hw}}\leq
+\mathbb{E}\ell_{\mathrm{base}}+\sum_j\epsilon_j$. Moreover, a misclassified
+example has true-class probability at most $1/2$, hence
+\begin{equation}
+\Pr(\hat y_{\mathrm{hw}}\neq y)
+\leq\frac{\mathbb{E}\ell_{\mathrm{hw}}}{\log 2}
+\leq\frac{\mathbb{E}\ell_{\mathrm{base}}+\sum_j\epsilon_j}{\log 2}.
+\label{eq:ce-error-bound}
+\end{equation}
+This is a loose population upper bound, not a claim that reducing mini-batch
+cross-entropy must improve top-1. It justifies recording signed CE increments
+and explains why a beneficial Adapted-FP change should not be penalized solely
+for differing from the frozen teacher.
+
 \paragraph{Task risk and perplexity.}
 A first-order network expansion gives
 $\delta z\approx\sum_lJ_{>l}e_l$, motivating the projected term in

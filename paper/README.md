@@ -1,6 +1,11 @@
 # AAAI-27 Draft
 
-This directory is an anonymous, hardware-general manuscript draft. The challenge report remains in `report/` as an evidence archive. Small-data diagnostics may appear only when explicitly labeled as pilots and are excluded from model-quality claims; quantitative prose must have a scoped row in `claim_evidence_matrix.csv`.
+This directory is an anonymous manuscript draft spanning multiple declared
+execution-graph contracts. It does not claim validity for unmodeled hardware.
+The challenge report remains in `report/` as an evidence archive. Small-data
+diagnostics may appear only when explicitly labeled as pilots and are excluded
+from model-quality claims; quantitative prose must have a scoped row in
+`claim_evidence_matrix.csv`.
 
 The narrative source of truth is
 `docs/plans/2026-07-22-aaai-paper-reorganization-design.md`, and the executable
@@ -10,6 +15,10 @@ token-tail and scale-transfer study. The manuscript can be structurally
 organized before it is empirically submission-ready, but those states must
 never be conflated.
 
+`paper/aaai_submission_readiness.md` is the concise current-state entry point:
+it fixes the contribution hierarchy, argument chain, main/appendix split,
+formal evidence gate, negative-result boundary, and next execution order.
+
 ## Current Evidence State
 
 The manuscript is organized around execution-graph-conditioned QAT and builds
@@ -17,6 +26,14 @@ as a seven-page PDF including references. ResNet-50, DeiT-Small, and Swin-Tiny
 V0 runs currently establish only complete routing and conversion-node
 telemetry; the two-sample ResNet range calibration is likewise diagnostic.
 Neither result is a task-quality claim.
+
+Full 50,000-image FP anchors are available for ResNet-50 and DeiT-Small.
+Generic low-bit-ADC QAT remains pilot-only. Local/projected/global range
+selection, matched-margin training, and KL/CE/hybrid path-dual controllers all
+have cross-architecture negative evidence and are retained as scoped
+ablations. They must not be pooled into a positive `EGC-QAT` row. The fixed
+main-method definition, coverage-matched RAOQ-G, and equal-forward controls
+must be locked together before formal execution.
 
 The remaining submission gate is the complete ImageNet train/evaluation matrix
 in `experiment_matrix.md`: three software seeds, at least five direct hardware

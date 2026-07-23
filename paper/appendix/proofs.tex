@@ -43,6 +43,18 @@ $\|g\odot e\|_2^2$. This is a diagonal-Fisher approximation, not an identity;
 it avoids cancellation between coordinates at the cost of discarding their
 correlations.
 
+\paragraph{Four-state telescope and error bound.}
+The three stop-gradient operators in Eq.~\eqref{eq:path-constraints} leave
+forward values unchanged. Expanding their sum cancels
+$\ell_{\mathrm{adapt}}$ and $\ell_{\mathrm{cq}}$, proving
+Eq.~\eqref{eq:path-telescope}. Taking expectations and applying the three
+constraint budgets gives the first inequality in
+Eq.~\eqref{eq:ce-error-bound}. If top-1 prediction is wrong, some competing
+class has probability at least the true-class probability, so the latter is at
+most $1/2$. Thus
+$\mathbf{1}\{\hat y\neq y\}\leq-\log p_y/\log 2$. Taking expectations proves
+the remaining inequality.
+
 \paragraph{Matched perplexity identity.}
 For the same valid token set, write
 $d_i=\mathrm{NLL}_{i,\mathrm{hw}}-\mathrm{NLL}_{i,\mathrm{cq}}$.

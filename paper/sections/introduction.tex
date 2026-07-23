@@ -44,9 +44,9 @@ We call the resulting method execution-graph-conditioned QAT (EGC-QAT). Our
 contributions are threefold. First, we formulate one declared ADC execution
 graph as the contract shared by calibration, QAT, telemetry, and deployment,
 and show analytically and by counterexample why changing conversion placement
-changes the optimized function. Second, we couple a hardware-supported
-configuration selector with a three-path loss decomposition and matched
-hardware-excess risk on that graph. Gradient sensitivity, distillation, and
+changes the optimized function. Second, we formulate hardware-supported
+configuration and four-state, three-gap training with matched hardware-excess
+risk on that graph. Gradient sensitivity, distillation, and
 CVaR are standard components; the contribution is the graph-conditioned
 configuration and excess construction that prevents unsupported controls and
 clean-example difficulty from entering the hardware objective. Third, we
