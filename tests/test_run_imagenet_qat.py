@@ -708,6 +708,14 @@ def test_parser_accepts_legacy_path_kl_target_aliases():
     assert args.path_graph_target == 0.03
 
 
+def test_parser_accepts_hybrid_path_constraint_metric():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        ["--path-constraint-metric", "hybrid"]
+    )
+
+    assert args.path_constraint_metric == "hybrid"
+
+
 def test_adaptive_path_dual_rejects_fixed_path_penalties():
     args = run_imagenet_qat.build_argparser().parse_args(
         [
@@ -1235,6 +1243,70 @@ def test_multi_state_qat_loss_retains_kl_constraint_ablation():
     )
     assert torch.isfinite(constraints).all()
     assert torch.all(constraints >= -1e-6)
+
+
+def test_hybrid_path_constraints_use_task_excess_then_path_kl():
+    class ToyClassifier(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = torch.nn.Linear(4, 3)
+
+        def forward(self, pixel_values):
+            return SimpleNamespace(logits=self.fc(pixel_values))
+
+    primary = run_imagenet_qat.QATConfig(
+        backend="aimc",
+        input_bits=4,
+        weight_bits=4,
+        adc_bits=3,
+        adc_mode="fixed",
+        adc_step=0.25,
+        tile_rows=2,
+        fast_ops=False,
+    )
+    model = ToyClassifier()
+    run_imagenet_qat.wrap_qat_model(model, primary)
+    inputs = {"pixel_values": torch.randn(5, 4)}
+    labels = torch.tensor([0, 1, 2, 0, 1])
+    run_imagenet_qat.set_qat_config(
+        model, run_imagenet_qat.full_precision_qat_config(primary)
+    )
+    model.eval()
+    with torch.no_grad():
+        teacher_logits = model(**inputs).logits
+    run_imagenet_qat.set_qat_config(model, primary)
+    dual_weights = torch.tensor([0.5, 0.75, 1.25])
+
+    output = run_imagenet_qat.compute_multi_state_qat_loss(
+        model,
+        inputs,
+        labels,
+        primary_config=primary,
+        hardware_configs=(primary,),
+        teacher_logits=teacher_logits,
+        path_dual_weights=dual_weights,
+        path_constraint_metric="hybrid",
+    )
+
+    assert isinstance(output, run_imagenet_qat.PathConstrainedQATOutput)
+    assert output.constraint_metric == "hybrid"
+    torch.testing.assert_close(
+        output.fp_constraint,
+        torch.zeros_like(output.fp_constraint),
+    )
+    assert output.clean_constraint >= -1e-6
+    assert output.graph_constraint >= -1e-6
+    constraints = torch.stack(
+        (
+            output.fp_constraint,
+            output.clean_constraint,
+            output.graph_constraint,
+        )
+    )
+    torch.testing.assert_close(
+        output.loss,
+        output.hardware_task_loss + torch.dot(dual_weights, constraints),
+    )
 
 
 def test_path_constraints_do_not_treat_dropout_as_adaptation_drift():

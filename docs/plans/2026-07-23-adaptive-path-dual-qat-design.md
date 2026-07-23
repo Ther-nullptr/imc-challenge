@@ -135,6 +135,25 @@ can penalize a beneficial Adapted-FP change. They are retained under
 `--path-constraint-metric kl` for controlled comparison, not used as the
 default method.
 
+## Hybrid Constraint
+
+The cross-architecture pilots motivate a third, explicitly mixed controller:
+
+```text
+c_FP    = ell_F - stopgrad(ell_B)
+c_Clean = T^2 KL(stopgrad(p_F) || p_Q)
+c_Graph = mean_h T^2 KL(stopgrad(p_Q) || p_H(h)).
+```
+
+The signed FP term permits an adapted model to improve task NLL relative to the
+frozen Base-FP teacher. The two downstream KL terms instead constrain
+prediction drift introduced by operand quantization and graph execution. This
+preserves the exact CE telescope as a separately reported diagnostic, but the
+mixed constraints themselves do not telescope and must not be described as an
+exact loss decomposition. The option is exposed as
+`--path-constraint-metric hybrid` and requires direct comparison with both
+single-metric controllers.
+
 ## Optimization Scope
 
 Under the usual convexity, bounded-domain, and bounded stochastic-gradient

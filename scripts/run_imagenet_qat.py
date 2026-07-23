@@ -195,7 +195,7 @@ def build_argparser() -> argparse.ArgumentParser:
     parser.add_argument("--path-dual-max-weight", type=float, default=4.0)
     parser.add_argument(
         "--path-constraint-metric",
-        choices=("loss_excess", "kl"),
+        choices=("loss_excess", "kl", "hybrid"),
         default="loss_excess",
     )
     parser.add_argument(
@@ -934,7 +934,7 @@ def compute_multi_state_qat_loss(
         raise ValueError("matched_logit_weight must be nonnegative")
     if matched_margin_weight < 0.0:
         raise ValueError("matched_margin_weight must be nonnegative")
-    if path_constraint_metric not in {"loss_excess", "kl"}:
+    if path_constraint_metric not in {"loss_excess", "kl", "hybrid"}:
         raise ValueError(
             f"unsupported path constraint metric: {path_constraint_metric}"
         )
@@ -980,7 +980,15 @@ def compute_multi_state_qat_loss(
     model.eval()
     use_path_dual = path_dual_weights is not None
     use_path_kl = use_path_dual and path_constraint_metric == "kl"
-    use_path_loss_excess = use_path_dual and path_constraint_metric == "loss_excess"
+    use_path_distribution_kl = use_path_dual and path_constraint_metric in {
+        "kl",
+        "hybrid",
+    }
+    use_path_loss_excess = use_path_dual and path_constraint_metric in {
+        "loss_excess",
+        "hybrid",
+    }
+    use_graph_loss_excess = use_path_dual and path_constraint_metric == "loss_excess"
     clean_losses = None
     clean_logits = None
     clean_task_loss = None
@@ -1038,7 +1046,7 @@ def compute_multi_state_qat_loss(
             if use_path_dual:
                 if adapted_fp_logits is None or clean_logits is None:
                     raise AssertionError("paired path logits were not computed")
-                if use_path_kl:
+                if use_path_distribution_kl:
                     clean_constraint = distillation_kl(
                         clean_logits,
                         adapted_fp_logits.detach(),
@@ -1075,7 +1083,7 @@ def compute_multi_state_qat_loss(
                     hardware_logits, labels, reduction="none"
                 )
                 excess_losses.append(hardware_excess(hardware_losses, clean_losses))
-            if matched_logit_weight or use_path_kl:
+            if matched_logit_weight or use_path_distribution_kl:
                 if clean_logits is None:
                     raise AssertionError("matched clean logits were not computed")
                 matched_logit_losses.append(
@@ -1085,7 +1093,7 @@ def compute_multi_state_qat_loss(
                         temperature,
                     )
                 )
-            if use_path_loss_excess:
+            if use_graph_loss_excess:
                 if clean_path_task_loss is None:
                     raise AssertionError("clean path task loss was not computed")
                 graph_path_constraints.append(
@@ -1120,10 +1128,14 @@ def compute_multi_state_qat_loss(
         if use_path_dual:
             if clean_constraint is None:
                 raise AssertionError("adaptive path constraints were not computed")
-            if use_path_kl:
+            if path_constraint_metric == "kl":
                 if fp_preservation_loss is None or not matched_logit_losses:
                     raise AssertionError("path KL constraints were not computed")
                 fp_constraint = fp_preservation_loss
+                graph_constraint = torch.stack(matched_logit_losses).mean()
+            elif path_constraint_metric == "hybrid":
+                if fp_constraint is None or not matched_logit_losses:
+                    raise AssertionError("hybrid path constraints were not computed")
                 graph_constraint = torch.stack(matched_logit_losses).mean()
             else:
                 if fp_constraint is None or not graph_path_constraints:
