@@ -193,9 +193,32 @@ def build_argparser() -> argparse.ArgumentParser:
     parser.add_argument("--path-dual-lr", type=float, default=0.05)
     parser.add_argument("--path-dual-initial-weight", type=float, default=0.25)
     parser.add_argument("--path-dual-max-weight", type=float, default=4.0)
-    parser.add_argument("--path-fp-kl-target", type=float, default=0.01)
-    parser.add_argument("--path-clean-kl-target", type=float, default=0.02)
-    parser.add_argument("--path-graph-kl-target", type=float, default=0.03)
+    parser.add_argument(
+        "--path-constraint-metric",
+        choices=("loss_excess", "kl"),
+        default="loss_excess",
+    )
+    parser.add_argument(
+        "--path-fp-target",
+        "--path-fp-kl-target",
+        dest="path_fp_target",
+        type=float,
+        default=0.0,
+    )
+    parser.add_argument(
+        "--path-clean-target",
+        "--path-clean-kl-target",
+        dest="path_clean_target",
+        type=float,
+        default=0.0,
+    )
+    parser.add_argument(
+        "--path-graph-target",
+        "--path-graph-kl-target",
+        dest="path_graph_target",
+        type=float,
+        default=0.0,
+    )
     parser.add_argument(
         "--adc-bitaug-bits",
         default="",
@@ -551,12 +574,12 @@ def validate_adaptive_path_dual(args: argparse.Namespace) -> None:
     if not 0.0 <= args.path_dual_initial_weight <= args.path_dual_max_weight:
         raise ValueError("path dual initial weight must lie within its projection")
     targets = (
-        args.path_fp_kl_target,
-        args.path_clean_kl_target,
-        args.path_graph_kl_target,
+        args.path_fp_target,
+        args.path_clean_target,
+        args.path_graph_target,
     )
     if any(target < 0.0 for target in targets):
-        raise ValueError("path KL targets must be nonnegative")
+        raise ValueError("path constraint targets must be nonnegative")
 
 
 def parse_int_list(value: str) -> tuple[int, ...]:
@@ -854,9 +877,10 @@ def build_hardware_state_configs(
 class PathConstrainedQATOutput:
     loss: torch.Tensor
     hardware_task_loss: torch.Tensor
-    fp_kl: torch.Tensor
-    clean_kl: torch.Tensor
-    graph_kl: torch.Tensor
+    constraint_metric: str
+    fp_constraint: torch.Tensor
+    clean_constraint: torch.Tensor
+    graph_constraint: torch.Tensor
 
 
 def update_path_dual_weights(
@@ -896,6 +920,7 @@ def compute_multi_state_qat_loss(
     cvar_weight: float = 0.0,
     cvar_tau: float = 0.9,
     path_dual_weights: torch.Tensor | None = None,
+    path_constraint_metric: str = "loss_excess",
 ) -> torch.Tensor | PathConstrainedQATOutput:
     if not hardware_configs:
         raise ValueError("at least one hardware state is required")
@@ -909,6 +934,10 @@ def compute_multi_state_qat_loss(
         raise ValueError("matched_logit_weight must be nonnegative")
     if matched_margin_weight < 0.0:
         raise ValueError("matched_margin_weight must be nonnegative")
+    if path_constraint_metric not in {"loss_excess", "kl"}:
+        raise ValueError(
+            f"unsupported path constraint metric: {path_constraint_metric}"
+        )
     if path_dual_weights is not None:
         if path_dual_weights.shape != (3,):
             raise ValueError("path_dual_weights must contain three values")
@@ -950,25 +979,37 @@ def compute_multi_state_qat_loss(
     ]
     model.eval()
     use_path_dual = path_dual_weights is not None
+    use_path_kl = use_path_dual and path_constraint_metric == "kl"
+    use_path_loss_excess = use_path_dual and path_constraint_metric == "loss_excess"
     clean_losses = None
     clean_logits = None
     clean_task_loss = None
+    clean_path_task_loss = None
     adapted_fp_logits = None
+    adapted_path_task_loss = None
     fp_preservation_loss = None
+    fp_constraint = None
     clean_constraint = None
     try:
         if fp_preservation_weight or use_path_dual:
             set_qat_config(model, full_precision_qat_config(primary_config))
             restore_rng_state()
             adapted_fp_logits = model(**inputs).logits
-            fp_preservation_loss = compute_qat_loss(
-                adapted_fp_logits,
-                labels,
-                teacher_logits=teacher_logits,
-                ce_weight=0.0,
-                distill_weight=1.0,
-                temperature=temperature,
-            )
+            if fp_preservation_weight or use_path_kl:
+                fp_preservation_loss = compute_qat_loss(
+                    adapted_fp_logits,
+                    labels,
+                    teacher_logits=teacher_logits,
+                    ce_weight=0.0,
+                    distill_weight=1.0,
+                    temperature=temperature,
+                )
+            if use_path_loss_excess:
+                if teacher_logits is None:
+                    raise AssertionError("path teacher logits were not provided")
+                base_path_task_loss = F.cross_entropy(teacher_logits.detach(), labels)
+                adapted_path_task_loss = F.cross_entropy(adapted_fp_logits, labels)
+                fp_constraint = adapted_path_task_loss - base_path_task_loss.detach()
         if (
             clean_quant_weight
             or cvar_weight
@@ -997,15 +1038,24 @@ def compute_multi_state_qat_loss(
             if use_path_dual:
                 if adapted_fp_logits is None or clean_logits is None:
                     raise AssertionError("paired path logits were not computed")
-                clean_constraint = distillation_kl(
-                    clean_logits,
-                    adapted_fp_logits.detach(),
-                    temperature,
-                )
+                if use_path_kl:
+                    clean_constraint = distillation_kl(
+                        clean_logits,
+                        adapted_fp_logits.detach(),
+                        temperature,
+                    )
+                else:
+                    if adapted_path_task_loss is None:
+                        raise AssertionError("adapted path task loss was not computed")
+                    clean_path_task_loss = F.cross_entropy(clean_logits, labels)
+                    clean_constraint = (
+                        clean_path_task_loss - adapted_path_task_loss.detach()
+                    )
         task_losses = []
         excess_losses = []
         matched_logit_losses = []
         matched_margin_losses = []
+        graph_path_constraints = []
         for hardware_config in hardware_configs:
             set_qat_config(model, hardware_config)
             restore_rng_state()
@@ -1025,7 +1075,7 @@ def compute_multi_state_qat_loss(
                     hardware_logits, labels, reduction="none"
                 )
                 excess_losses.append(hardware_excess(hardware_losses, clean_losses))
-            if matched_logit_weight or use_path_dual:
+            if matched_logit_weight or use_path_kl:
                 if clean_logits is None:
                     raise AssertionError("matched clean logits were not computed")
                 matched_logit_losses.append(
@@ -1034,6 +1084,13 @@ def compute_multi_state_qat_loss(
                         clean_logits.detach(),
                         temperature,
                     )
+                )
+            if use_path_loss_excess:
+                if clean_path_task_loss is None:
+                    raise AssertionError("clean path task loss was not computed")
+                graph_path_constraints.append(
+                    F.cross_entropy(hardware_logits, labels)
+                    - clean_path_task_loss.detach()
                 )
             if matched_margin_weight:
                 if clean_logits is None:
@@ -1061,24 +1118,29 @@ def compute_multi_state_qat_loss(
             )
         path_output = None
         if use_path_dual:
-            if (
-                fp_preservation_loss is None
-                or clean_constraint is None
-                or not matched_logit_losses
-            ):
+            if clean_constraint is None:
                 raise AssertionError("adaptive path constraints were not computed")
-            graph_constraint = torch.stack(matched_logit_losses).mean()
+            if use_path_kl:
+                if fp_preservation_loss is None or not matched_logit_losses:
+                    raise AssertionError("path KL constraints were not computed")
+                fp_constraint = fp_preservation_loss
+                graph_constraint = torch.stack(matched_logit_losses).mean()
+            else:
+                if fp_constraint is None or not graph_path_constraints:
+                    raise AssertionError("path loss constraints were not computed")
+                graph_constraint = torch.stack(graph_path_constraints).mean()
             constraints = torch.stack(
-                (fp_preservation_loss, clean_constraint, graph_constraint)
+                (fp_constraint, clean_constraint, graph_constraint)
             )
             dual_weights = path_dual_weights.detach().to(constraints)
             loss = loss + torch.dot(dual_weights, constraints)
             path_output = PathConstrainedQATOutput(
                 loss=loss,
                 hardware_task_loss=hardware_task_loss,
-                fp_kl=fp_preservation_loss,
-                clean_kl=clean_constraint,
-                graph_kl=graph_constraint,
+                constraint_metric=path_constraint_metric,
+                fp_constraint=fp_constraint,
+                clean_constraint=clean_constraint,
+                graph_constraint=graph_constraint,
             )
         if excess_losses:
             loss = loss + cvar_weight * empirical_cvar(
@@ -1580,9 +1642,9 @@ def main() -> None:
             )
             path_dual_targets = torch.tensor(
                 (
-                    args.path_fp_kl_target,
-                    args.path_clean_kl_target,
-                    args.path_graph_kl_target,
+                    args.path_fp_target,
+                    args.path_clean_target,
+                    args.path_graph_target,
                 ),
                 device=device,
                 dtype=torch.float32,
@@ -1670,6 +1732,7 @@ def main() -> None:
                         cvar_weight=args.cvar_weight,
                         cvar_tau=args.cvar_tau,
                         path_dual_weights=path_dual_weights,
+                        path_constraint_metric=args.path_constraint_metric,
                     )
                     if args.adaptive_path_dual:
                         if not isinstance(multi_state_output, PathConstrainedQATOutput):
@@ -1760,9 +1823,9 @@ def main() -> None:
                         raise AssertionError("path dual state is missing")
                     path_constraints = torch.stack(
                         (
-                            path_output.fp_kl,
-                            path_output.clean_kl,
-                            path_output.graph_kl,
+                            path_output.fp_constraint,
+                            path_output.clean_constraint,
+                            path_output.graph_constraint,
                         )
                     ).detach()
                     update_path_dual_weights(
@@ -1815,12 +1878,13 @@ def main() -> None:
                     "path_dual_fp_weight": weight_values[0],
                     "path_dual_clean_weight": weight_values[1],
                     "path_dual_graph_weight": weight_values[2],
-                    "path_fp_kl_mean": constraint_values[0],
-                    "path_clean_kl_mean": constraint_values[1],
-                    "path_graph_kl_mean": constraint_values[2],
+                    "path_fp_constraint_mean": constraint_values[0],
+                    "path_clean_constraint_mean": constraint_values[1],
+                    "path_graph_constraint_mean": constraint_values[2],
                 }
                 path_state = {
                     "epoch": epoch,
+                    "constraint_metric": args.path_constraint_metric,
                     "constraint_batches": path_constraint_batches,
                     "weights": {
                         "fp": weight_values[0],

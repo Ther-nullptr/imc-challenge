@@ -15,29 +15,40 @@ constraint is evaluated between adjacent paths of the declared deployment
 graph. It does not change ADC precision, tile mapping, layer coverage, or the
 inference function.
 
-## Paired Constraints
+## Exact Loss-Excess Constraints
 
-For temperature `T`, let `p_B`, `p_F`, `p_Q`, and `p_H` denote Base-FP,
-Adapted-FP, Clean-Q, and hardware predictive distributions on the same input
-with software randomness replayed. Define
+Let `ell_B`, `ell_F`, `ell_Q`, and `ell_H(h)` be label cross-entropy on the
+Base-FP, Adapted-FP, Clean-Q, and sampled hardware paths for the same batch.
+The default signed constraints are
 
 ```text
-c_FP    = T^2 KL(p_B || p_F)
-c_Clean = T^2 KL(stopgrad(p_F) || p_Q)
-c_Graph = mean_h T^2 KL(stopgrad(p_Q) || p_H(h)).
+c_FP    = ell_F - stopgrad(ell_B)
+c_Clean = ell_Q - stopgrad(ell_F)
+c_Graph = mean_h [ell_H(h) - stopgrad(ell_Q)].
 ```
 
-The stop-gradient targets prevent a downstream path from reducing its penalty
-by moving the reference path. The primal problem is
+The detach operations change gradients but not values. Therefore the three
+measurements telescope exactly on every batch:
+
+```text
+c_FP + c_Clean + c_Graph = mean_h ell_H(h) - ell_B.
+```
+
+This identity aligns the controller with the reported four-state loss
+decomposition and permits beneficial upstream adaptation to have a negative
+increment. It avoids penalizing every predictive-distribution change merely
+because it differs from the frozen teacher.
 
 The paired model forwards use eval-mode module semantics while retaining
 autograd, and every module's original training flag is restored afterward.
 This covers explicit dropout as well as functional dropout keyed directly on a
 parent module's `training` flag, and it prevents batch-normalization updates.
-Otherwise an eval teacher versus a train-mode adapted path can create a large
-false `c_FP` even when their parameters are identical. Hardware, Clean-Q, and
+Otherwise an eval teacher versus a train-mode adapted path can create a false
+path discrepancy even when parameters are identical. Hardware, Clean-Q, and
 Adapted-FP therefore compare deterministic software states; declared hardware
 randomness remains controlled by the execution-graph seed protocol.
+
+The primal problem is
 
 ```text
 min_theta E[L_task(HW)]
@@ -65,7 +76,39 @@ may remain as an orthogonal tail term; fixed FP/Clean/matched penalties are
 mutually exclusive with the controller so that a reported multiplier has an
 unambiguous meaning.
 
-## Link To Prediction Stability
+## Loss And Error Bound
+
+If the three expected constraints satisfy their budgets, the telescoping
+identity gives
+
+```text
+E[ell_H] <= E[ell_B] + epsilon_FP + epsilon_Clean + epsilon_Graph.
+```
+
+For multiclass top-1 prediction, every error has true-class probability at
+most `1/2`, so its cross-entropy is at least `log(2)`. Consequently
+
+```text
+P(H is wrong) <= E[ell_H] / log(2)
+              <= (E[ell_B] + sum_j epsilon_j) / log(2).
+```
+
+The bound is usually loose, but it makes the relationship between the
+controlled quantity and task error explicit. It does not imply that a lower
+finite-sample CE always improves top-1 accuracy; held-out four-state
+evaluation remains mandatory. Averaging hardware states controls their mean,
+not the worst state, so tail claims require CVaR or a maximum-state constraint.
+
+## KL Ablation
+
+For temperature `T`, an optional ablation replaces the signed CE increments
+with adjacent predictive KL terms:
+
+```text
+c_FP    = T^2 KL(p_B || p_F)
+c_Clean = T^2 KL(stopgrad(p_F) || p_Q)
+c_Graph = mean_h T^2 KL(stopgrad(p_Q) || p_H(h)).
+```
 
 Pinsker's inequality gives
 
@@ -87,6 +130,13 @@ than half the margin. This is a sufficient per-example condition, not a claim
 that batch-average KL guarantees accuracy. Multiple hardware states require
 the condition per state or an explicitly stated worst-state bound.
 
+Unlike loss excess, these KL terms do not telescope to task degradation and
+can penalize a beneficial Adapted-FP change. They are retained under
+`--path-constraint-metric kl` for controlled comparison, not used as the
+default method.
+
+## Optimization Scope
+
 Under the usual convexity, bounded-domain, and bounded stochastic-gradient
 assumptions, projected primal-dual updates with diminishing step sizes give
 the standard ergodic objective/constraint-violation convergence rate. Neural
@@ -106,9 +156,9 @@ inverse compensation is used at inference.
 
 ## Evidence Gate
 
-1. Unit tests verify exact Lagrangian composition, detached dual updates,
-   nonnegative bounded projection, finite gradients, and primary-config
-   restoration.
+1. Unit tests verify exact CE telescoping, the KL ablation, Lagrangian
+   composition, detached dual updates, nonnegative bounded projection, finite
+   gradients, and primary-config restoration.
 2. ResNet-50 and DeiT-Small use one shared target/update rule and matched
    differentiated-forward budget; architecture-specific dual hyperparameters
    are forbidden after lock.

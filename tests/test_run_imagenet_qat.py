@@ -670,6 +670,30 @@ def test_parser_exposes_adaptive_path_dual_controls():
             "0.25",
             "--path-dual-max-weight",
             "4.0",
+            "--path-constraint-metric",
+            "loss_excess",
+            "--path-fp-target",
+            "0.01",
+            "--path-clean-target",
+            "0.02",
+            "--path-graph-target",
+            "0.03",
+        ]
+    )
+
+    assert args.adaptive_path_dual is True
+    assert args.path_dual_lr == 0.05
+    assert args.path_dual_initial_weight == 0.25
+    assert args.path_dual_max_weight == 4.0
+    assert args.path_constraint_metric == "loss_excess"
+    assert args.path_fp_target == 0.01
+    assert args.path_clean_target == 0.02
+    assert args.path_graph_target == 0.03
+
+
+def test_parser_accepts_legacy_path_kl_target_aliases():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
             "--path-fp-kl-target",
             "0.01",
             "--path-clean-kl-target",
@@ -679,13 +703,9 @@ def test_parser_exposes_adaptive_path_dual_controls():
         ]
     )
 
-    assert args.adaptive_path_dual is True
-    assert args.path_dual_lr == 0.05
-    assert args.path_dual_initial_weight == 0.25
-    assert args.path_dual_max_weight == 4.0
-    assert args.path_fp_kl_target == 0.01
-    assert args.path_clean_kl_target == 0.02
-    assert args.path_graph_kl_target == 0.03
+    assert args.path_fp_target == 0.01
+    assert args.path_clean_target == 0.02
+    assert args.path_graph_target == 0.03
 
 
 def test_adaptive_path_dual_rejects_fixed_path_penalties():
@@ -734,7 +754,7 @@ def test_adaptive_path_dual_rejects_fixed_path_penalties():
                 "--mode",
                 "qat_finetune",
                 "--adaptive-path-dual",
-                "--path-graph-kl-target",
+                "--path-graph-target",
                 "-0.1",
             ],
             "targets",
@@ -1149,9 +1169,9 @@ def test_multi_state_qat_loss_returns_three_path_lagrangian_terms():
     assert isinstance(output, run_imagenet_qat.PathConstrainedQATOutput)
     constraints = torch.stack(
         (
-            output.fp_kl,
-            output.clean_kl,
-            output.graph_kl,
+            output.fp_constraint,
+            output.clean_constraint,
+            output.graph_constraint,
         )
     )
     torch.testing.assert_close(
@@ -1159,11 +1179,62 @@ def test_multi_state_qat_loss_returns_three_path_lagrangian_terms():
         output.hardware_task_loss + torch.dot(dual_weights, constraints),
     )
     assert torch.isfinite(constraints).all()
-    assert torch.all(constraints >= 0.0)
+    base_task_loss = torch.nn.functional.cross_entropy(teacher_logits, labels)
+    torch.testing.assert_close(
+        constraints.sum(),
+        output.hardware_task_loss - base_task_loss,
+    )
+    assert output.constraint_metric == "loss_excess"
     output.loss.backward()
     assert model.fc.module.weight.grad is not None
     assert torch.isfinite(model.fc.module.weight.grad).all()
     assert model.fc.config == primary
+
+
+def test_multi_state_qat_loss_retains_kl_constraint_ablation():
+    class ToyClassifier(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = torch.nn.Linear(4, 3)
+
+        def forward(self, pixel_values):
+            return SimpleNamespace(logits=self.fc(pixel_values))
+
+    primary = run_imagenet_qat.QATConfig(
+        backend="aimc",
+        input_bits=4,
+        weight_bits=4,
+        adc_bits=3,
+        adc_mode="fixed",
+        adc_step=0.25,
+        tile_rows=2,
+        fast_ops=False,
+    )
+    model = ToyClassifier()
+    run_imagenet_qat.wrap_qat_model(model, primary)
+
+    output = run_imagenet_qat.compute_multi_state_qat_loss(
+        model,
+        {"pixel_values": torch.randn(5, 4)},
+        torch.tensor([0, 1, 2, 0, 1]),
+        primary_config=primary,
+        hardware_configs=(primary,),
+        teacher_logits=torch.randn(5, 3),
+        path_dual_weights=torch.ones(3),
+        path_constraint_metric="kl",
+    )
+
+    assert isinstance(output, run_imagenet_qat.PathConstrainedQATOutput)
+    assert output.constraint_metric == "kl"
+    constraints = torch.stack(
+        (
+            output.fp_constraint,
+            output.clean_constraint,
+            output.graph_constraint,
+        )
+    )
+    assert torch.isfinite(constraints).all()
+    assert torch.all(constraints >= -1e-6)
 
 
 def test_path_constraints_do_not_treat_dropout_as_adaptation_drift():
@@ -1218,7 +1289,10 @@ def test_path_constraints_do_not_treat_dropout_as_adaptation_drift():
     )
 
     assert isinstance(output, run_imagenet_qat.PathConstrainedQATOutput)
-    torch.testing.assert_close(output.fp_kl, torch.zeros_like(output.fp_kl))
+    torch.testing.assert_close(
+        output.fp_constraint,
+        torch.zeros_like(output.fp_constraint),
+    )
     assert model.stochastic.training is True
     assert model.fc.config == primary
 
