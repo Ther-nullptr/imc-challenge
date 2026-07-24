@@ -1,4 +1,5 @@
 #!/usr/bin/env python
+# ruff: noqa: E402
 from __future__ import annotations
 
 import argparse
@@ -43,6 +44,11 @@ def build_argparser() -> argparse.ArgumentParser:
     parser.add_argument("--tile-rows", type=int, default=128)
     parser.add_argument("--adc-bits", type=int, default=6)
     parser.add_argument("--adc-step", type=float, default=1.0)
+    parser.add_argument(
+        "--adc-rounding",
+        choices=("nearest", "floor"),
+        default="nearest",
+    )
     parser.add_argument("--alpha", type=float, default=0.1)
     parser.add_argument("--ir-drop", type=float, default=0.0)
     parser.add_argument("--warmup", type=int, default=10)
@@ -79,6 +85,7 @@ def main() -> None:
         adc_bits=args.adc_bits,
         adc_mode="fixed",
         adc_step=args.adc_step,
+        adc_rounding=args.adc_rounding,
         alpha=args.alpha,
         ir_drop=args.ir_drop,
         seed=args.seed,
@@ -127,6 +134,7 @@ def main() -> None:
         "tile_rows": args.tile_rows,
         "adc_bits": args.adc_bits,
         "adc_step": args.adc_step,
+        "adc_rounding": args.adc_rounding,
         "alpha": args.alpha,
         "ir_drop": args.ir_drop,
         "reference_ms": reference_ms,

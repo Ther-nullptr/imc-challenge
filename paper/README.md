@@ -35,6 +35,16 @@ ablations. They must not be pooled into a positive `EGC-QAT` row. The fixed
 main-method definition, coverage-matched RAOQ-G, and equal-forward controls
 must be locked together before formal execution.
 
+The RAOQ construct is now protocol-locked to one affine LSQ+ quantizer across
+both stages, physical-row hardware-`k` ranges, floor rounding, and contract
+hash continuity. Positive log-scale coordinates and zero-decay quantizer
+optimizer groups keep the learned W/A steps feasible without being claimed as
+a method contribution. A corrected 2,048-image ResNet-50 pilot quantizes all
+54 eligible operators, maps 52 after the declared first/last exceptions, and
+passes those construct checks but fails task recovery. It is negative screening
+evidence; the published 512-row, 40+40-epoch full-ImageNet RAOQ-P row remains
+pending.
+
 The remaining submission gate is the complete ImageNet train/evaluation matrix
 in `experiment_matrix.md`: three software seeds, at least five direct hardware
 reevaluations per checkpoint, direct FP/CQ controls, and the declared CNN+ViT

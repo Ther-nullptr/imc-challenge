@@ -53,6 +53,26 @@ def test_adc_observer_accumulates_exact_code_and_error_metrics():
     )
 
 
+def test_adc_observer_reports_directional_floor_bias_in_lsb():
+    pre_adc = torch.tensor([-1.2, -0.2, 0.2, 1.2])
+    result = adc_quantize(
+        pre_adc,
+        bits=3,
+        mode="fixed",
+        step=1.0,
+        rounding="floor",
+        ste=False,
+    )
+    observer = ADCObserver("floor", adc_bits=3)
+
+    observer.update(pre_adc, result)
+    summary = observer.summary()
+
+    assert math.isclose(summary["mean_error"], -0.5, abs_tol=1e-6)
+    assert math.isclose(summary["mean_abs_error"], 0.5, abs_tol=1e-6)
+    assert math.isclose(summary["mean_error_lsb"], -0.5, abs_tol=1e-6)
+
+
 def test_adc_observer_reset_clears_streaming_state():
     pre_adc = torch.linspace(-2.0, 2.0, 17)
     result = adc_quantize(pre_adc, bits=3, mode="fixed", clip=1.0, ste=False)

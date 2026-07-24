@@ -26,14 +26,17 @@ from imc_challenge.qat import (
     DEFAULT_QAT_TARGET_TYPES,
     QATConfig,
     QATWrapper,
+    activation_quantizer_contract,
     adc_observer_summaries,
     disable_adc_observers,
     enable_adc_observers,
     finish_input_range_calibration,
     input_range_summaries,
+    mark_boundary_layers_digital,
     reset_hardware_random_states,
     set_qat_config,
     start_input_range_calibration,
+    validate_lsq_weight_scale_checkpoint,
     wrap_qat_model,
 )
 from imc_challenge.range_calibration import calibrate_model_gain_shifts
@@ -76,9 +79,47 @@ def build_argparser() -> argparse.ArgumentParser:
     parser.add_argument("--input-bits", type=int, default=8)
     parser.add_argument("--weight-bits", type=int, default=8)
     parser.add_argument(
+        "--weight-quantization-granularity",
+        choices=["tensor", "channel"],
+        default="channel",
+    )
+    parser.add_argument(
+        "--weight-quantizer",
+        choices=["absmax_ste", "lsq_plus"],
+        default="absmax_ste",
+        help="Dynamic absmax STE or LSQ+ learnable symmetric weight step size.",
+    )
+    parser.add_argument(
+        "--scale-parameterization",
+        choices=["direct", "log"],
+        default="direct",
+        help="Direct LSQ parameters or an equivalent positive log-scale coordinate.",
+    )
+    parser.add_argument(
+        "--digital-boundary-layers",
+        action="store_true",
+        help="Keep the first and last quantized operators on the digital path.",
+    )
+    parser.add_argument(
         "--linear-input-granularity",
         choices=["tensor", "row", "static"],
         default="tensor",
+    )
+    parser.add_argument(
+        "--raoq-affine-activation",
+        action="store_true",
+        help="Use the affine activation quantizer shared by both RAOQ stages.",
+    )
+    parser.add_argument(
+        "--raoq-learnable-affine",
+        action="store_true",
+        help="Train the RAOQ/LSQ+ activation scale and offset.",
+    )
+    parser.add_argument(
+        "--raoq-affine-init",
+        choices=["minmax", "mse_grid"],
+        default="minmax",
+        help="Initialize LSQ+ affine parameters by bounds or deterministic MSE search.",
     )
     parser.add_argument(
         "--raoq-a-shift",
@@ -101,14 +142,44 @@ def build_argparser() -> argparse.ArgumentParser:
         help="Calibrate static activation ranges or preserve ranges loaded from the initial checkpoint.",
     )
     parser.add_argument(
+        "--raoq-protocol-stage",
+        choices=["none", "clean", "adc", "adc_eval"],
+        default="none",
+        help="Validate a protocol-locked RAOQ clean, ADC-QAT, or ADC-eval stage.",
+    )
+    parser.add_argument(
+        "--raoq-protocol-variant",
+        choices=["published", "coverage_matched"],
+        default="published",
+        help=(
+            "Published RAOQ-P boundary mapping or the all-eligible RAOQ-G "
+            "mapping used for direct method comparisons."
+        ),
+    )
+    parser.add_argument(
         "--calibrate-raoq-a-shift-ranges",
         action="store_true",
         help="Preserve checkpoint input ranges and calibrate only missing RAOQ affine bounds.",
     )
     parser.add_argument("--adc-bits", type=int, default=None)
     parser.add_argument("--adc-mode", choices=["dynamic", "fixed"], default="dynamic")
+    parser.add_argument(
+        "--adc-rounding",
+        choices=["nearest", "floor"],
+        default="nearest",
+        help="ADC code rounding; RAOQ uses floor while generic hardware defaults to nearest.",
+    )
     parser.add_argument("--adc-clip", type=float, default=None)
     parser.add_argument("--adc-step", type=float, default=None)
+    parser.add_argument(
+        "--adc-hardware-k",
+        type=float,
+        default=None,
+        help=(
+            "RAOQ hardware clipping parameter used with mapped ranges and the "
+            "physical tile-rows value to derive each tile's ADC step."
+        ),
+    )
     parser.add_argument(
         "--adc-range-model", choices=["absolute", "mapped"], default="absolute"
     )
@@ -174,6 +245,8 @@ def build_argparser() -> argparse.ArgumentParser:
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--num-workers", type=int, default=2)
     parser.add_argument("--lr", type=float, default=5e-5)
+    parser.add_argument("--weight-scale-lr-factor", type=float, default=1.0)
+    parser.add_argument("--activation-qparam-lr-factor", type=float, default=1.0)
     parser.add_argument("--optimizer", choices=["adamw", "sgd"], default="adamw")
     parser.add_argument("--momentum", type=float, default=0.9)
     parser.add_argument("--weight-decay", type=float, default=0.01)
@@ -323,6 +396,81 @@ def trainable_parameters(model: torch.nn.Module, classifier_only: bool):
     return [param for param in model.parameters() if param.requires_grad]
 
 
+def qat_optimizer_parameter_groups(
+    model: torch.nn.Module,
+    *,
+    classifier_only: bool,
+    base_lr: float,
+    weight_scale_lr_factor: float,
+    activation_qparam_lr_factor: float,
+) -> list[dict[str, object]]:
+    if base_lr <= 0.0:
+        raise ValueError("base_lr must be positive")
+    if weight_scale_lr_factor <= 0.0:
+        raise ValueError("weight-scale-lr-factor must be positive")
+    if activation_qparam_lr_factor <= 0.0:
+        raise ValueError("activation-qparam-lr-factor must be positive")
+
+    selected = list(trainable_parameters(model, classifier_only))
+    selected_ids = {id(parameter) for parameter in selected}
+    weight_scale_ids: set[int] = set()
+    activation_qparam_ids: set[int] = set()
+    for module in model.modules():
+        if not isinstance(module, QATWrapper):
+            continue
+        if (
+            module.config.weight_quantizer == "lsq_plus"
+            and module._lsq_weight_scale.requires_grad
+        ):
+            weight_scale_ids.add(id(module._lsq_weight_scale))
+        if module.config.raoq_affine_learnable:
+            activation_qparam_ids.update(
+                (
+                    id(module._raoq_affine_scale),
+                    id(module._raoq_affine_offset),
+                )
+            )
+
+    weight_scales = [
+        parameter for parameter in selected if id(parameter) in weight_scale_ids
+    ]
+    activation_qparams = [
+        parameter for parameter in selected if id(parameter) in activation_qparam_ids
+    ]
+    quantizer_ids = weight_scale_ids | activation_qparam_ids
+    model_parameters = [
+        parameter for parameter in selected if id(parameter) not in quantizer_ids
+    ]
+    groups: list[dict[str, object]] = []
+    if model_parameters:
+        groups.append({"params": model_parameters, "group_name": "model"})
+    if weight_scales:
+        groups.append(
+            {
+                "params": weight_scales,
+                "group_name": "weight_scale",
+                "lr": base_lr * weight_scale_lr_factor,
+                "weight_decay": 0.0,
+            }
+        )
+    if activation_qparams:
+        groups.append(
+            {
+                "params": activation_qparams,
+                "group_name": "activation_qparam",
+                "lr": base_lr * activation_qparam_lr_factor,
+                "weight_decay": 0.0,
+            }
+        )
+    if {id(parameter) for group in groups for parameter in group["params"]} != (
+        selected_ids
+    ):
+        raise AssertionError(
+            "optimizer parameter grouping lost or duplicated parameters"
+        )
+    return groups
+
+
 def make_optimizer(
     parameters,
     *,
@@ -446,13 +594,21 @@ def make_qat_config(args, alpha: float) -> QATConfig:
     config = QATConfig(
         input_bits=args.input_bits,
         weight_bits=args.weight_bits,
+        weight_quantization_granularity=args.weight_quantization_granularity,
+        weight_quantizer=args.weight_quantizer,
+        scale_parameterization=args.scale_parameterization,
         linear_input_granularity=args.linear_input_granularity,
+        raoq_affine_activation=args.raoq_affine_activation,
+        raoq_affine_learnable=args.raoq_learnable_affine,
+        raoq_affine_init=args.raoq_affine_init,
         raoq_a_shift=args.raoq_a_shift,
         raoq_a_shift_patterns=parse_patterns(args.raoq_a_shift_layer_patterns),
         adc_bits=args.adc_bits,
         adc_mode=args.adc_mode,
+        adc_rounding=args.adc_rounding,
         adc_clip=args.adc_clip,
         adc_step=args.adc_step,
+        adc_hardware_k=args.adc_hardware_k,
         adc_range_model=args.adc_range_model,
         backend=args.backend,
         aimc_datapath=args.aimc_datapath,
@@ -484,6 +640,10 @@ def make_qat_config(args, alpha: float) -> QATConfig:
     )
     if config.generic_max_partial_elements <= 0:
         raise ValueError("generic-max-partial-elements must be positive")
+    if config.raoq_affine_learnable and not (
+        config.raoq_affine_activation or config.raoq_a_shift
+    ):
+        raise ValueError("learnable RAOQ affine parameters require affine activation")
     if config.weight_programming_noise_std < 0.0:
         raise ValueError("weight-programming-noise-std must be nonnegative")
     if config.aimc_datapath == "generic_tile" and config.adc_range_model == "mapped":
@@ -492,11 +652,18 @@ def make_qat_config(args, alpha: float) -> QATConfig:
         if (
             config.adc_mode != "fixed"
             or config.adc_step is not None
-            or config.adc_clip is None
+            or (config.adc_clip is None) == (config.adc_hardware_k is None)
         ):
             raise ValueError(
-                "mapped ADC ranges require fixed mode, adc_clip, and no adc_step"
+                "mapped ADC ranges require fixed mode, no adc_step, and exactly "
+                "one of adc_clip or adc_hardware_k"
             )
+    if config.adc_hardware_k is not None and config.adc_hardware_k <= 0.0:
+        raise ValueError("adc-hardware-k must be positive")
+    if config.adc_hardware_k is not None and (
+        config.aimc_datapath != "generic_tile" or config.adc_range_model != "mapped"
+    ):
+        raise ValueError("ADC hardware k requires generic mapped ADC ranges")
     if config.aimc_datapath == "jia_bpbs":
         if config.adc_range_model != "absolute":
             raise ValueError("Jia BPBS does not use generic mapped ADC ranges")
@@ -519,6 +686,85 @@ def validate_data_protocol(args: argparse.Namespace) -> str:
     ):
         raise ValueError("--formal-full-data rejects --train-limit and --val-limit")
     return "formal_full" if args.formal_full_data else "pilot_or_diagnostic"
+
+
+def validate_raoq_protocol(args: argparse.Namespace) -> None:
+    stage = args.raoq_protocol_stage
+    if stage == "none":
+        return
+    if args.linear_input_granularity != "static":
+        raise ValueError("RAOQ protocol stages require static activation ranges")
+    if not args.raoq_affine_activation:
+        raise ValueError(
+            "RAOQ protocol stages require the shared affine activation quantizer"
+        )
+    if not args.raoq_learnable_affine:
+        raise ValueError(
+            "RAOQ protocol stages require learnable LSQ+ affine parameters"
+        )
+    if args.raoq_affine_init != "mse_grid":
+        raise ValueError("RAOQ protocol stages require LSQ+ MSE initialization")
+    if args.weight_quantization_granularity != "tensor":
+        raise ValueError("RAOQ CNN protocol stages require per-tensor weights")
+    if args.weight_quantizer != "lsq_plus":
+        raise ValueError("RAOQ protocol stages require LSQ+ weight quantization")
+    if args.raoq_protocol_variant == "published":
+        if not args.digital_boundary_layers:
+            raise ValueError(
+                "published RAOQ CNN stages require digital boundary layers"
+            )
+    elif args.raoq_protocol_variant == "coverage_matched":
+        if args.digital_boundary_layers:
+            raise ValueError(
+                "coverage-matched RAOQ requires all eligible layers mapped"
+            )
+    else:
+        raise ValueError(
+            f"unsupported RAOQ protocol variant: {args.raoq_protocol_variant}"
+        )
+    if stage == "clean":
+        if args.mode != "qat_finetune":
+            raise ValueError("RAOQ clean stage requires mode=qat_finetune")
+        if args.backend != "fake":
+            raise ValueError("RAOQ clean stage requires backend=fake")
+        if args.raoq_a_shift:
+            raise ValueError("RAOQ clean stage runs without A-shift")
+        if args.static_input_range_source != "calibrate":
+            raise ValueError("RAOQ clean stage must calibrate its affine quantizer")
+        if args.calibrate_raoq_a_shift_ranges:
+            raise ValueError("RAOQ clean stage uses ordinary range calibration")
+        if args.adc_bits is not None:
+            raise ValueError("RAOQ clean stage must not enable ADC quantization")
+        return
+    if stage not in {"adc", "adc_eval"}:
+        raise ValueError(f"unsupported RAOQ protocol stage: {stage}")
+    expected_mode = "qat_finetune" if stage == "adc" else "ptq_eval"
+    if args.mode != expected_mode:
+        raise ValueError(f"RAOQ {stage} stage requires mode={expected_mode}")
+    if args.backend != "aimc":
+        raise ValueError("RAOQ ADC stage requires backend=aimc")
+    if not args.raoq_a_shift:
+        raise ValueError("RAOQ ADC stage requires A-shift")
+    if args.initial_model_state is None:
+        raise ValueError("RAOQ ADC stage requires a clean-stage checkpoint")
+    if args.static_input_range_source != "checkpoint":
+        raise ValueError("RAOQ ADC stage must load checkpoint activation ranges")
+    if args.calibrate_raoq_a_shift_ranges:
+        raise ValueError("RAOQ ADC stage must not recalibrate affine ranges")
+    if args.adc_bits is None:
+        raise ValueError("RAOQ ADC stage requires low-bit ADC quantization")
+    if args.adc_mode != "fixed":
+        raise ValueError("RAOQ ADC stage requires a fixed ADC range")
+    if args.adc_rounding != "floor":
+        raise ValueError("RAOQ ADC stage requires floor-STE ADC quantization")
+    if args.adc_range_model != "mapped" or args.adc_hardware_k is None:
+        raise ValueError("RAOQ ADC stage requires mapped hardware-k ADC ranges")
+    if args.adc_clip is not None or args.adc_step is not None:
+        raise ValueError("RAOQ ADC stage derives range only from hardware k")
+    if not math.isclose(args.adc_hardware_k, 4.0, rel_tol=0.0, abs_tol=1e-12):
+        raise ValueError("RAOQ ADC stage requires the published hardware k=4")
+    if args.raoq_protocol_variant == "published" and args.tile_rows != 512:
+        raise ValueError("published RAOQ ADC stages require 512 physical rows")
 
 
 def validate_range_selection(args: argparse.Namespace) -> None:
@@ -695,7 +941,10 @@ def checkpoint_input_range_rows(
                 "layer_name": wrapper.layer_name,
                 "input_range": wrapper.get_input_range(),
             }
-            if wrapper._uses_raoq_a_shift() and not args.calibrate_raoq_a_shift_ranges:
+            if (
+                wrapper._uses_raoq_affine_activation()
+                and not args.calibrate_raoq_a_shift_ranges
+            ):
                 minimum, maximum = wrapper.get_raoq_a_shift_range()
                 row.update(
                     {
@@ -703,6 +952,14 @@ def checkpoint_input_range_rows(
                         "raoq_a_shift_max": maximum,
                     }
                 )
+                if wrapper.config.raoq_affine_learnable:
+                    scale, offset = wrapper.get_raoq_affine_parameters()
+                    row.update(
+                        {
+                            "raoq_affine_scale": float(scale.detach().item()),
+                            "raoq_affine_offset": float(offset.detach().item()),
+                        }
+                    )
             rows.append(row)
     except RuntimeError as exc:
         raise ValueError(
@@ -1171,19 +1428,14 @@ def weight_kurtosis_loss(
     model: torch.nn.Module, *, reduction: str = "mean"
 ) -> torch.Tensor:
     from imc_challenge.qat import QATWrapper
-    from imc_challenge.quantization import fake_quantize
 
     losses = []
     for module in model.modules():
         if not isinstance(module, QATWrapper):
             continue
-        weight = fake_quantize(
-            module.module.weight,
-            module.config.weight_bits,
-            per_channel_axis=0,
-        )
+        weight = module._quantize_weight(module.module.weight)
         centered = weight - weight.mean()
-        std = centered.detach().std().clamp_min(1e-6)
+        std = centered.std(unbiased=False).clamp_min(1e-6)
         losses.append(torch.mean((centered / std).pow(4)))
     if not losses:
         return torch.zeros((), device=next(model.parameters()).device)
@@ -1195,9 +1447,54 @@ def weight_kurtosis_loss(
     raise ValueError(f"unsupported kurtosis reduction: {reduction}")
 
 
+def execution_path_coverage(
+    coverage_details: dict[str, object],
+    *,
+    digital_layer_names: tuple[str, ...],
+) -> dict[str, int | float]:
+    layers = coverage_details.get("layers")
+    if not isinstance(layers, list):
+        raise ValueError("coverage details must contain layer rows")
+    wrapped = [row for row in layers if bool(row["wrapped"])]
+    wrapped_names = {str(row["layer_name"]) for row in wrapped}
+    digital_names = set(digital_layer_names)
+    missing = digital_names - wrapped_names
+    if missing:
+        raise ValueError(
+            "digital execution paths are absent from coverage rows: "
+            + ", ".join(sorted(missing))
+        )
+
+    mapped = [row for row in wrapped if str(row["layer_name"]) not in digital_names]
+    digital = [row for row in wrapped if str(row["layer_name"]) in digital_names]
+    mapped_parameters = sum(int(row["parameters"]) for row in mapped)
+    mapped_macs = sum(int(row["macs"]) for row in mapped)
+    digital_parameters = sum(int(row["parameters"]) for row in digital)
+    digital_macs = sum(int(row["macs"]) for row in digital)
+    module_denominator = int(coverage_details["quantizable_modules"])
+    parameter_denominator = int(coverage_details["quantizable_parameters"])
+    mac_denominator = int(coverage_details["profiled_macs"])
+    return {
+        "mapped_modules": len(mapped),
+        "mapped_module_ratio": (
+            len(mapped) / module_denominator if module_denominator else 1.0
+        ),
+        "mapped_parameters": mapped_parameters,
+        "mapped_parameter_ratio": (
+            mapped_parameters / parameter_denominator if parameter_denominator else 1.0
+        ),
+        "mapped_macs": mapped_macs,
+        "mapped_mac_ratio": mapped_macs / mac_denominator if mac_denominator else 1.0,
+        "digital_quantized_modules": len(digital),
+        "digital_quantized_parameters": digital_parameters,
+        "digital_quantized_macs": digital_macs,
+    }
+
+
 def main() -> None:
     args = build_argparser().parse_args()
     data_protocol = validate_data_protocol(args)
+    validate_raoq_protocol(args)
     validate_range_selection(args)
     validate_adaptive_path_dual(args)
     torch.manual_seed(args.seed)
@@ -1244,11 +1541,16 @@ def main() -> None:
         primary_qat_config,
         exclude_name_patterns=protected_patterns,
     )
+    digital_boundary_layer_names = (
+        mark_boundary_layers_digital(model) if args.digital_boundary_layers else ()
+    )
     initial_state_provenance = (
         load_initial_model_state(model, args.initial_model_state)
         if args.initial_model_state is not None
         else {}
     )
+    if args.raoq_protocol_stage in {"adc", "adc_eval"}:
+        validate_lsq_weight_scale_checkpoint(model)
     profile_raw_batch = next(iter(val_loader))[:1]
     profile_inputs, _, _ = collate(profile_raw_batch)
     profile_inputs = {
@@ -1277,6 +1579,12 @@ def main() -> None:
     coverage = {
         key: value for key, value in coverage_details.items() if key != "layers"
     }
+    coverage.update(
+        execution_path_coverage(
+            coverage_details,
+            digital_layer_names=digital_boundary_layer_names,
+        )
+    )
     adc_semantics = (
         "bpbs_unsigned_count"
         if args.aimc_datapath == "jia_bpbs"
@@ -1293,6 +1601,7 @@ def main() -> None:
         | {
             "adc_semantics": adc_semantics,
             "data_protocol": data_protocol,
+            "digital_boundary_layer_names": digital_boundary_layer_names,
             "effective_hardware_config": asdict(primary_qat_config),
             **initial_state_provenance,
         }
@@ -1467,6 +1776,11 @@ def main() -> None:
         set_qat_config(model, primary_qat_config)
         reset_hardware_random_states(model)
 
+    trace.write_json(
+        "activation_quantizer_contract.json",
+        activation_quantizer_contract(model),
+    )
+
     if args.calibrate_adc_gain_shifts:
         if args.range_calibration_batches <= 0:
             raise ValueError("range-calibration-batches must be positive")
@@ -1626,7 +1940,13 @@ def main() -> None:
             pin_memory=device.type == "cuda",
         )
         optimizer = make_optimizer(
-            trainable_parameters(model, args.classifier_only),
+            qat_optimizer_parameter_groups(
+                model,
+                classifier_only=args.classifier_only,
+                base_lr=args.lr,
+                weight_scale_lr_factor=args.weight_scale_lr_factor,
+                activation_qparam_lr_factor=args.activation_qparam_lr_factor,
+            ),
             name=args.optimizer,
             lr=args.lr,
             momentum=args.momentum,
@@ -1951,6 +2271,10 @@ def main() -> None:
         print(metrics)
 
     trace.write_csv("runtime_metrics.csv", runtime_rows)
+    trace.write_json(
+        "activation_quantizer_contract_final.json",
+        activation_quantizer_contract(model),
+    )
     if args.save_checkpoint:
         torch.save(model.state_dict(), trace.run_dir / "model_state.pt")
     trace.finalize()

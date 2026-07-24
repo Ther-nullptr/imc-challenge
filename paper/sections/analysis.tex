@@ -24,12 +24,17 @@ $\phi_\alpha(x)=s[\alpha(x/s)^3+(1-\alpha)x/s]$ with $|x/s|\leq1$,
 |\phi_\alpha(x)-x|\leq \frac{2|\alpha|s}{3\sqrt{3}}.
 \label{eq:cubic-bound}
 \end{equation}
-For a signed uniform ADC, rounding and clipping decompose as
+For a signed uniform ADC, let $r\in\{\mathrm{nearest},\mathrm{floor}\}$ and
+$\eta_r=1/2$ or $1$, respectively.  Rounding and clipping decompose as
 \begin{equation}
-|Q_{b,\Delta}(p)-p|\leq \frac{\Delta}{2}
+|Q^r_{b,\Delta}(p)-p|\leq \eta_r\Delta
 +(p-R_+)_{+}+(-R_- -p)_{+}.
 \label{eq:adc-bound}
 \end{equation}
+Away from clipping, if the fractional code is uniform, nearest rounding is
+zero mean whereas floor has mean error $-\Delta/2$. Thus floor error can add
+directionally across tiles even when its magnitude obeys
+Eq.~\eqref{eq:adc-bound}.
 Summing this bound over the physical nodes in
 Eq.~\eqref{eq:placement-errors} explains the range trade-off: a smaller step
 reduces unsaturated error but can enlarge a clipping tail at every tile. This
@@ -40,15 +45,38 @@ Eq.~\eqref{eq:range-score}.
 Write a tile/channel partial sum as $p=\beta_l s_{lto}z$, with mapped weight
 scale $s_{lto}$. Away from clipping, Eq.~\eqref{eq:mapped-range} gives
 \begin{equation}
-c=\mathrm{round}\!\left(\frac{q_{\max}z}{\lambda_{\mathrm{ADC}}}\right),
+c=\mathcal{R}_r\!\left(\frac{q_{\max}z}{\lambda_{\mathrm{ADC}}}\right),
 \qquad |\hat p-p|\leq
-\frac{\lambda_{\mathrm{ADC}}\beta_ls_{lto}}{2q_{\max}}.
+\frac{\eta_r\lambda_{\mathrm{ADC}}\beta_ls_{lto}}{q_{\max}}.
 \label{eq:mapped-invariance}
 \end{equation}
 Positive remapping changes the physical error scale but not the ideal code.
-However, $z$ still depends on model statistics, row count, and dataflow. Hence a
+For a hardware-$k$ codebook, the physical array row count, including unused
+rows in a partially occupied tile, determines the step.  The logical active
+row count may replace it only when row partition or the ADC reference is an
+explicit graph control.  Moreover, $z$ still depends on model statistics and
+dataflow. Hence a
 multiplier calibrated for an 8-bit completed MVM, one ViT, or one tile size is
 not transferable by invariance alone to a low-bit CNN tile or BPBS count.
+
+\paragraph{Positive quantizer coordinates.}
+Learned LSQ/LSQ+ steps obey $s>0$. Optimizing a raw step without projection can
+leave this feasible set, while replacing it by an absolute value folds the
+coordinate at zero. We instead use the equivalent coordinate
+\begin{equation}
+\begin{aligned}
+s&=\exp(\rho),&
+\frac{\partial\mathcal{L}}{\partial\rho}
+&=s\frac{\partial\mathcal{L}}{\partial s},\\
+s_{t+1}&=s_t\exp(-\eta_tu_t)>0.&
+\end{aligned}
+\label{eq:positive-scale}
+\end{equation}
+where $u_t$ is any finite optimizer update direction for $\rho$. The
+parameterization is a bijection onto the same positive-scale family and hence
+does not change the quantizer's representable forward functions. Quantizer
+coordinates use separate learning-rate groups without weight decay. This
+establishes scale feasibility, not convergence or task-accuracy recovery.
 
 \paragraph{BPBS exactness and cost.}
 Let $q_{\max}=2^{b_{\mathrm{adc}}}-1$ and each tile activate at most

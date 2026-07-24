@@ -45,16 +45,19 @@ The current framework exposes both layers through two distinct execution graphs:
 
 - `generic_tile` quantizes operand codes, forms a multi-bit tile partial sum,
   applies continuous array effects, then converts that signed partial sum with
-  a hardware-static ADC codebook. Its `adc_clip/adc_step` parameters are not
-  reused by BPBS.
+  a hardware-static ADC codebook. Rounding (`nearest` or `floor`) is explicit;
+  a hardware-`k` range uses the physical `tile_rows`, including unused rows in
+  a partially occupied final tile. Its `adc_clip/adc_step/adc_hardware_k`
+  parameters are not reused by BPBS.
 - `jia_bpbs` decomposes two's-complement input and weight codes, forms one
   unsigned binary population count per input-bit/weight-bit plane, converts
   every count, and performs digital BPBS reconstruction. Input/weight code
   faults occur before the binary column operation. ADC gain, offset, and
   endpoint-corrected residual INL are mapping-static code-boundary effects;
   read noise advances dynamically per conversion.
-- The BPBS path rejects generic cubic, IR-drop, dynamic tensor-range, A-shift,
-  and inverse-gain controls unless a hardware-specific model is added. This
+- The BPBS path rejects generic cubic, IR-drop, dynamic tensor-range,
+  hardware-`k`, A-shift, and inverse-gain controls unless a hardware-specific
+  model is added. This
   prevents unsupported generic errors from being silently injected into the
   JSSC dataflow.
 - `effective_hardware_config` and `adc_semantics` in new run artifacts record

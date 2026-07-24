@@ -27,6 +27,9 @@ class ADCObserver:
         self.num_negative_saturated = 0
         self.signal_squared_sum = 0.0
         self.error_squared_sum = 0.0
+        self.error_sum = 0.0
+        self.absolute_error_sum = 0.0
+        self.normalized_error_sum = 0.0
         self.effective_step_sum = 0.0
         self.effective_step_values = 0
         self.qmin: int | None = None
@@ -124,6 +127,9 @@ class ADCObserver:
         self.num_negative_saturated += other.num_negative_saturated
         self.signal_squared_sum += other.signal_squared_sum
         self.error_squared_sum += other.error_squared_sum
+        self.error_sum += other.error_sum
+        self.absolute_error_sum += other.absolute_error_sum
+        self.normalized_error_sum += other.normalized_error_sum
         self.effective_step_sum += other.effective_step_sum
         self.effective_step_values += other.effective_step_values
         self._merge_reservoir(other._abs_reservoir, other._reservoir_seen)
@@ -156,12 +162,20 @@ class ADCObserver:
         self.num_positive_saturated += int(high.sum().item())
         self.num_negative_saturated += int(low.sum().item())
         self.signal_squared_sum += float(pre.square().sum().item())
-        self.error_squared_sum += float((quantized - pre).square().sum().item())
+        error = quantized - pre
+        self.error_squared_sum += float(error.square().sum().item())
+        self.error_sum += float(error.sum().item())
+        self.absolute_error_sum += float(error.abs().sum().item())
 
         step = getattr(result, "effective_step", None)
         if step is None:
             step = getattr(result, "count_step")
-        step_tensor = torch.as_tensor(step, dtype=torch.float64)
+        step_tensor = torch.as_tensor(
+            step,
+            device=pre.device,
+            dtype=torch.float64,
+        ).clamp_min(1e-12)
+        self.normalized_error_sum += float((error / step_tensor).sum().item())
         self.effective_step_sum += float(step_tensor.mean().item()) * count
         self.effective_step_values += count
         self._update_reservoir(pre_adc)
@@ -211,6 +225,9 @@ class ADCObserver:
             "code_utilization": used_codes / levels,
             "sqnr_db": sqnr_db,
             "nmse": nmse,
+            "mean_error": self.error_sum / count if count else 0.0,
+            "mean_abs_error": self.absolute_error_sum / count if count else 0.0,
+            "mean_error_lsb": self.normalized_error_sum / count if count else 0.0,
             "p99_abs": self._percentile(0.99),
             "p999_abs": self._percentile(0.999),
             "p9999_abs": self._percentile(0.9999),

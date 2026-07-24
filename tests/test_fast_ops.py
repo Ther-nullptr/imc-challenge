@@ -1,3 +1,4 @@
+import pytest
 import torch
 from torch import nn
 
@@ -43,8 +44,10 @@ def test_fused_fixed_adc_cpu_fallback_matches_reference_and_ste():
     assert torch.allclose(x.grad, torch.ones_like(x))
 
 
+@pytest.mark.parametrize("rounding", ("nearest", "floor"))
 def test_fused_fixed_adc_cuda_uses_triton_and_matches_reference_when_available(
     monkeypatch,
+    rounding,
 ):
     if not torch.cuda.is_available() or not fast_ops.has_triton_fast_ops():
         return
@@ -57,6 +60,7 @@ def test_fused_fixed_adc_cuda_uses_triton_and_matches_reference_when_available(
         mode="fixed",
         step=step,
         gain_shift=1,
+        rounding=rounding,
     )
 
     def reject_fallback(*args, **kwargs):
@@ -68,6 +72,7 @@ def test_fused_fixed_adc_cuda_uses_triton_and_matches_reference_when_available(
         bits=6,
         step=step,
         gain_shift=1,
+        rounding=rounding,
     )
 
     assert torch.equal(actual.codes, expected.codes)

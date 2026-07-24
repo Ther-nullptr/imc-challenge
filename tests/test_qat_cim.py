@@ -20,11 +20,13 @@ from imc_challenge.qat import (
     QATConfig,
     QATLoRALinear,
     QATWrapper,
+    activation_quantizer_contract,
     disable_adc_observers,
     enable_adc_observers,
     finish_input_range_calibration,
     finish_smoothquant_calibration,
     merge_qat_lora_adapters,
+    set_qat_config,
     set_qat_lora_enabled,
     start_input_range_calibration,
     start_smoothquant_calibration,
@@ -114,6 +116,32 @@ def test_qat_fake_linear_uses_per_row_activation_scale():
     assert torch.equal(actual, expected)
 
 
+def test_qat_linear_supports_raoq_per_tensor_weight_quantization():
+    layer = nn.Linear(3, 2, bias=False)
+    with torch.no_grad():
+        layer.weight.copy_(torch.tensor([[0.01, -0.01, 0.02], [1.0, -0.5, 0.25]]))
+    wrapper = QATWrapper(
+        layer,
+        QATConfig(
+            backend="fake",
+            input_bits=8,
+            weight_bits=4,
+            weight_quantization_granularity="tensor",
+            fast_ops=False,
+        ),
+        "linear",
+    )
+    x = torch.tensor([[1.0, -1.0, 0.5]])
+
+    actual = wrapper(x)
+    expected = F.linear(
+        fake_quantize(x, bits=8),
+        fake_quantize(layer.weight, bits=4),
+    )
+
+    assert torch.equal(actual, expected)
+
+
 def test_float_backend_and_disabled_adapter_replay_original_base_model():
     torch.manual_seed(7)
     model = wrap_qat_model(
@@ -166,6 +194,408 @@ def test_raoq_activation_shift_preserves_affine_quantized_linear_without_adc():
     expected = F.linear(affine_quantized, weight, layer.bias)
 
     assert torch.allclose(actual, expected, atol=1e-5, rtol=1e-5)
+
+
+def test_raoq_clean_affine_quantizer_matches_adc_off_shift_contract():
+    layer = nn.Linear(4, 2, bias=True)
+    with torch.no_grad():
+        layer.weight.copy_(
+            torch.tensor([[1.0, -0.5, 0.25, 0.75], [-0.25, 0.5, 1.0, -1.0]])
+        )
+        layer.bias.copy_(torch.tensor([0.1, -0.2]))
+    wrapper = QATWrapper(
+        layer,
+        QATConfig(
+            input_bits=4,
+            weight_bits=8,
+            backend="fake",
+            linear_input_granularity="static",
+            raoq_affine_activation=True,
+            fast_ops=False,
+        ),
+        "linear",
+    )
+    calibration = torch.tensor([[-1.0, 0.0, 1.0, 3.0]])
+    start_input_range_calibration(wrapper, std_alpha=0.01)
+    wrapper(calibration)
+    finish_input_range_calibration(wrapper)
+    x = torch.tensor([[-2.0, 0.5, 2.0, 5.0]])
+
+    clean_contract = activation_quantizer_contract(wrapper)
+    clean_output = wrapper(x)
+    wrapper.config = replace(
+        wrapper.config,
+        backend="aimc",
+        raoq_a_shift=True,
+        tile_rows=2,
+    )
+    shifted_contract = activation_quantizer_contract(wrapper)
+    shifted_output = wrapper(x)
+
+    assert clean_contract["sha256"] == shifted_contract["sha256"]
+    assert clean_contract["rows"][0]["quantizer"] == "raoq_affine"
+    assert torch.allclose(shifted_output, clean_output, atol=1e-5, rtol=1e-5)
+
+
+def test_raoq_lsq_affine_quantizer_matches_paper_ste_gradients():
+    x = torch.tensor([-2.0, 0.2, 1.6, 5.0], requires_grad=True)
+    scale = torch.tensor(1.0, requires_grad=True)
+    offset = torch.tensor(0.0, requires_grad=True)
+
+    shifted, correction = quantization.raoq_activation_shift(
+        x,
+        bits=2,
+        scale=scale,
+        offset=offset,
+    )
+    affine = shifted + correction
+    affine.sum().backward()
+
+    assert torch.equal(affine, torch.tensor([0.0, 0.0, 2.0, 3.0]))
+    assert torch.allclose(x.grad, torch.tensor([0.0, 1.0, 1.0, 0.0]))
+    assert scale.grad == pytest.approx(3.2)
+    assert offset.grad == pytest.approx(2.0)
+
+
+def test_raoq_lsq_gradient_scale_preserves_forward_and_scales_qparams_only():
+    x = torch.tensor([-2.0, 0.2, 1.6, 5.0], requires_grad=True)
+    scale = torch.tensor(1.0, requires_grad=True)
+    offset = torch.tensor(0.0, requires_grad=True)
+
+    shifted, correction = quantization.raoq_activation_shift(
+        x,
+        bits=2,
+        scale=scale,
+        offset=offset,
+        parameter_gradient_scale=0.25,
+    )
+    affine = shifted + correction
+    affine.sum().backward()
+
+    assert torch.equal(affine, torch.tensor([0.0, 0.0, 2.0, 3.0]))
+    assert torch.allclose(x.grad, torch.tensor([0.0, 1.0, 1.0, 0.0]))
+    assert scale.grad == pytest.approx(0.8)
+    assert offset.grad == pytest.approx(0.5)
+
+
+def test_lsq_plus_weight_quantizer_matches_paper_ste_gradients():
+    weight = torch.tensor([-3.0, -0.2, 0.6, 2.0], requires_grad=True)
+    scale = torch.tensor(1.0, requires_grad=True)
+
+    quantized = quantization.lsq_weight_fake_quantize(
+        weight,
+        bits=2,
+        scale=scale,
+        parameter_gradient_scale=0.25,
+    )
+    quantized.sum().backward()
+
+    assert torch.equal(quantized, torch.tensor([-2.0, 0.0, 1.0, 1.0]))
+    assert torch.allclose(weight.grad, torch.tensor([0.0, 1.0, 1.0, 0.0]))
+    assert scale.grad == pytest.approx(-0.1)
+
+
+def test_lsq_plus_weight_scale_uses_gaussian_initialization_and_enters_contract():
+    layer = nn.Linear(2, 2, bias=False)
+    with torch.no_grad():
+        layer.weight.copy_(torch.tensor([[-2.0, 0.0], [1.0, 3.0]]))
+    wrapper = QATWrapper(
+        layer,
+        QATConfig(
+            backend="fake",
+            weight_bits=4,
+            weight_quantization_granularity="tensor",
+            weight_quantizer="lsq_plus",
+            fast_ops=False,
+        ),
+        "linear",
+    )
+    weight = layer.weight.detach().float()
+    mean = weight.mean()
+    std = weight.std(unbiased=False)
+    expected = torch.maximum((mean - 3.0 * std).abs(), (mean + 3.0 * std).abs())
+    expected = expected / 8
+
+    output = wrapper(torch.tensor([[1.0, -1.0]]))
+    output.sum().backward()
+    contract = activation_quantizer_contract(wrapper)
+
+    assert wrapper.get_lsq_weight_scale().item() == pytest.approx(expected.item())
+    assert wrapper._lsq_weight_scale.grad is not None
+    assert contract["rows"][0]["weight_quantizer"] == "lsq_plus"
+    assert contract["rows"][0]["weight_scale"] == pytest.approx(expected.item())
+
+
+def test_log_parameterization_preserves_lsq_scale_and_positive_feasible_set():
+    layer = nn.Linear(2, 2, bias=False)
+    with torch.no_grad():
+        layer.weight.copy_(torch.tensor([[-2.0, 0.0], [1.0, 3.0]]))
+    wrapper = QATWrapper(
+        layer,
+        QATConfig(
+            backend="fake",
+            weight_bits=4,
+            weight_quantization_granularity="tensor",
+            weight_quantizer="lsq_plus",
+            scale_parameterization="log",
+            fast_ops=False,
+        ),
+        "linear",
+    )
+    weight = layer.weight.detach().float()
+    mean = weight.mean()
+    std = weight.std(unbiased=False)
+    expected = torch.maximum((mean - 3.0 * std).abs(), (mean + 3.0 * std).abs()) / 8
+
+    torch.testing.assert_close(wrapper.get_lsq_weight_scale(), expected)
+    torch.testing.assert_close(wrapper._lsq_weight_scale.detach(), expected.log())
+
+    optimizer = torch.optim.SGD([wrapper._lsq_weight_scale], lr=2.5e-4)
+    wrapper._lsq_weight_scale.grad = torch.full_like(
+        wrapper._lsq_weight_scale, 10_000.0
+    )
+    optimizer.step()
+
+    effective = wrapper.get_lsq_weight_scale()
+    assert torch.isfinite(effective).all()
+    assert torch.all(effective > 0.0)
+
+
+def test_scale_parameterization_is_checkpointed_and_mismatch_is_rejected():
+    log_config = QATConfig(
+        backend="fake",
+        weight_quantizer="lsq_plus",
+        scale_parameterization="log",
+    )
+    source = QATWrapper(nn.Linear(3, 2), log_config, "linear")
+    state = source.state_dict()
+    replay = QATWrapper(nn.Linear(3, 2), log_config, "linear")
+
+    replay.load_state_dict(state, strict=True)
+
+    torch.testing.assert_close(
+        replay.get_lsq_weight_scale(), source.get_lsq_weight_scale()
+    )
+    contract = activation_quantizer_contract(replay)
+    assert contract["rows"][0]["scale_parameterization"] == "log"
+
+    incompatible = QATWrapper(
+        nn.Linear(3, 2),
+        replace(log_config, scale_parameterization="direct"),
+        "linear",
+    )
+    with pytest.raises(RuntimeError, match="scale parameterization"):
+        incompatible.load_state_dict(state, strict=True)
+
+
+def test_raoq_hardware_k_uses_nominal_lsq_weight_full_scale(monkeypatch):
+    layer = nn.Linear(2, 1, bias=False)
+    with torch.no_grad():
+        layer.weight.copy_(torch.tensor([[-1.0, 1.0]]))
+    wrapper = QATWrapper(
+        layer,
+        QATConfig(
+            backend="aimc",
+            input_bits=8,
+            weight_bits=4,
+            weight_quantization_granularity="tensor",
+            weight_quantizer="lsq_plus",
+            linear_input_granularity="static",
+            adc_bits=8,
+            adc_mode="fixed",
+            adc_rounding="floor",
+            adc_hardware_k=4.0,
+            adc_range_model="mapped",
+            tile_rows=2,
+            fast_ops=False,
+        ),
+        "linear",
+    )
+    with torch.no_grad():
+        wrapper._input_range.fill_(1.0)
+        wrapper._lsq_weight_scale.fill_(0.5)
+    observed = {}
+
+    def capture_config(x, weight, bias, config, **kwargs):
+        observed["weight_range"] = config.adc_weight_range
+        return F.linear(x, weight, bias)
+
+    monkeypatch.setattr(qat_module, "analog_tile_linear", capture_config)
+
+    wrapper(torch.tensor([[0.25, -0.5]]))
+
+    assert torch.as_tensor(observed["weight_range"]).item() == pytest.approx(3.5)
+
+
+def test_raoq_wrapper_uses_lsq_activation_gradient_scale(monkeypatch):
+    wrapper = QATWrapper(
+        nn.Linear(3, 2, bias=False),
+        QATConfig(
+            backend="fake",
+            input_bits=4,
+            linear_input_granularity="static",
+            raoq_affine_activation=True,
+            raoq_affine_learnable=True,
+        ),
+        layer_name="linear",
+    )
+    with torch.no_grad():
+        wrapper._raoq_affine_scale.fill_(0.25)
+        wrapper._raoq_affine_offset.zero_()
+    observed = {}
+    original = quantization.raoq_activation_shift
+
+    def capture_gradient_scale(*args, **kwargs):
+        observed["value"] = kwargs["parameter_gradient_scale"]
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(qat_module, "raoq_activation_shift", capture_gradient_scale)
+
+    wrapper(torch.randn(2, 3))
+
+    assert observed["value"] == pytest.approx(1.0 / (2 * 3 * 15) ** 0.5)
+
+
+def test_boundary_layers_remain_quantized_but_use_the_digital_path():
+    hardware = QATConfig(
+        backend="aimc",
+        adc_bits=6,
+        adc_mode="fixed",
+        adc_clip=1.0,
+        weight_quantizer="lsq_plus",
+    )
+    model = wrap_qat_model(
+        nn.Sequential(
+            nn.Linear(3, 4),
+            nn.ReLU(),
+            nn.Linear(4, 2),
+            nn.Linear(2, 1),
+        ),
+        hardware,
+    )
+
+    marked = qat_module.mark_boundary_layers_digital(model)
+    set_qat_config(model, hardware)
+    contract = activation_quantizer_contract(model)
+
+    assert marked == ("0", "3")
+    assert isinstance(model[0], QATWrapper)
+    assert isinstance(model[3], QATWrapper)
+    assert model[0].config.backend == "fake"
+    assert model[0].config.adc_bits is None
+    assert model[2].config.backend == "aimc"
+    assert model[2].config.adc_bits == 6
+    assert model[3].config.backend == "fake"
+    assert [row["execution_path"] for row in contract["rows"]] == [
+        "digital",
+        "mapped",
+        "digital",
+    ]
+    assert all(row["weight_quantizer"] == "lsq_plus" for row in contract["rows"])
+
+
+def test_raoq_learnable_affine_parameters_initialize_and_enter_contract():
+    wrapper = QATWrapper(
+        nn.Linear(3, 2, bias=False),
+        QATConfig(
+            backend="fake",
+            input_bits=4,
+            weight_bits=8,
+            linear_input_granularity="static",
+            raoq_affine_activation=True,
+            raoq_affine_learnable=True,
+            fast_ops=False,
+        ),
+        "fc",
+    )
+    calibration = torch.tensor([[-1.0, 0.0, 3.0]])
+    start_input_range_calibration(wrapper, std_alpha=0.01)
+    wrapper(calibration)
+    finish_input_range_calibration(wrapper)
+
+    scale, offset = wrapper.get_raoq_affine_parameters()
+    output = wrapper(torch.tensor([[-0.5, 0.5, 2.0]]))
+    output.sum().backward()
+    contract = activation_quantizer_contract(wrapper)
+
+    assert scale.item() == pytest.approx(4.0 / 15.0)
+    assert offset.item() == pytest.approx(-1.0)
+    assert wrapper._raoq_affine_scale.grad is not None
+    assert wrapper._raoq_affine_offset.grad is not None
+    assert contract["rows"][0]["affine_scale"] == pytest.approx(4.0 / 15.0)
+    assert contract["rows"][0]["affine_offset"] == pytest.approx(-1.0)
+
+
+def test_log_parameterization_stores_effective_affine_calibration_scale():
+    wrapper = QATWrapper(
+        nn.Linear(3, 2, bias=False),
+        QATConfig(
+            backend="fake",
+            input_bits=4,
+            linear_input_granularity="static",
+            raoq_affine_activation=True,
+            raoq_affine_learnable=True,
+            scale_parameterization="log",
+            fast_ops=False,
+        ),
+        "fc",
+    )
+    calibration = torch.tensor([[-1.0, 0.0, 3.0]])
+
+    start_input_range_calibration(wrapper, std_alpha=0.01)
+    wrapper(calibration)
+    finish_input_range_calibration(wrapper)
+
+    scale, offset = wrapper.get_raoq_affine_parameters()
+    assert scale.item() == pytest.approx(4.0 / 15.0)
+    assert offset.item() == pytest.approx(-1.0)
+    assert wrapper._raoq_affine_scale.item() == pytest.approx(
+        torch.tensor(4.0 / 15.0).log().item()
+    )
+
+
+def test_raoq_mse_grid_initialization_reduces_outlier_quantization_error():
+    calibration = torch.tensor(
+        [[-1.0, -0.5, 0.0, 0.5, 1.0] * 32 + [50.0]],
+        dtype=torch.float32,
+    )
+    minmax = QATWrapper(
+        nn.Linear(calibration.shape[-1], 1, bias=False),
+        QATConfig(
+            backend="fake",
+            input_bits=4,
+            linear_input_granularity="static",
+            raoq_affine_activation=True,
+            raoq_affine_learnable=True,
+            raoq_affine_init="minmax",
+        ),
+        "minmax",
+    )
+    mse_grid = QATWrapper(
+        nn.Linear(calibration.shape[-1], 1, bias=False),
+        replace(minmax.config, raoq_affine_init="mse_grid"),
+        "mse_grid",
+    )
+    for wrapper in (minmax, mse_grid):
+        start_input_range_calibration(wrapper, std_alpha=0.01)
+        wrapper(calibration)
+        finish_input_range_calibration(wrapper)
+
+    def reconstruction_mse(wrapper):
+        scale, offset = wrapper.get_raoq_affine_parameters()
+        shifted, correction = quantization.raoq_activation_shift(
+            calibration,
+            bits=4,
+            scale=scale,
+            offset=offset,
+        )
+        return F.mse_loss(shifted + correction, calibration)
+
+    assert reconstruction_mse(mse_grid) < reconstruction_mse(minmax)
+    assert (
+        mse_grid.get_raoq_affine_parameters()[0]
+        < minmax.get_raoq_affine_parameters()[0]
+    )
 
 
 def test_raoq_activation_shift_rejects_jia_bpbs_semantics():
@@ -300,6 +730,97 @@ def test_static_raoq_mapped_range_uses_shifted_dac_magnitude():
     assert torch.as_tensor(mapped_range).item() == pytest.approx(32.0 / 15.0)
 
 
+def test_raoq_hardware_k_derives_paper_adc_full_scale():
+    wrapper = QATWrapper(
+        nn.Linear(8, 1, bias=False),
+        QATConfig(
+            input_bits=4,
+            weight_bits=4,
+            backend="aimc",
+            tile_rows=8,
+            linear_input_granularity="static",
+            raoq_affine_activation=True,
+            raoq_a_shift=True,
+            adc_bits=6,
+            adc_mode="fixed",
+            adc_hardware_k=4.0,
+            adc_range_model="mapped",
+        ),
+        "linear",
+    )
+    start_input_range_calibration(wrapper, std_alpha=0.01)
+    wrapper(torch.tensor([[-1.0, 0.0, 1.0, 3.0, -1.0, 0.0, 1.0, 3.0]]))
+    finish_input_range_calibration(wrapper)
+    weight = torch.ones(1, 8)
+
+    clip = cim_simulator._adc_clip_for_weight_mapping(
+        wrapper._cim_config(weight),
+        weight,
+    )
+
+    assert torch.as_tensor(clip).item() == pytest.approx(7.75)
+
+
+def test_raoq_hardware_k_rejects_absolute_range_api():
+    cfg = CIMConfig(
+        adc_bits=8,
+        adc_mode="fixed",
+        adc_range_model="absolute",
+        adc_hardware_k=4.0,
+    )
+
+    with pytest.raises(ValueError, match="mapped ADC range"):
+        cim_simulator._adc_clip_for_weight_mapping(cfg, torch.ones(1, 8))
+
+
+def test_raoq_hardware_k_uses_physical_rows_for_partial_last_tile():
+    cfg = CIMConfig(
+        tile_rows=8,
+        input_bits=4,
+        adc_bits=6,
+        adc_mode="fixed",
+        adc_range_model="mapped",
+        adc_input_range=32.0 / 15.0,
+        adc_weight_range=1.0,
+        adc_hardware_k=4.0,
+        adc_input_code_ratio=15.0 / 8.0,
+    )
+    weight_tiles = torch.ones(1, 2, 8)
+    weight_tiles[:, 1].mul_(0.25)
+
+    clip = cim_simulator._adc_clip_for_weight_mapping(
+        cfg,
+        weight_tiles,
+        tile_axis=1,
+    )
+
+    assert torch.as_tensor(clip).item() == pytest.approx(7.75)
+
+
+def test_raoq_hardware_k_vectorized_path_matches_reference():
+    torch.manual_seed(44)
+    x = torch.randn(2, 10)
+    weight = torch.randn(3, 10)
+    config = CIMConfig(
+        tile_rows=8,
+        input_bits=4,
+        weight_bits=4,
+        adc_bits=6,
+        adc_mode="fixed",
+        adc_rounding="floor",
+        adc_range_model="mapped",
+        adc_input_range=2.0,
+        adc_weight_range=weight.abs().amax(),
+        adc_hardware_k=4.0,
+        adc_input_code_ratio=15.0 / 8.0,
+    )
+
+    reference = analog_tile_linear_reference(x, weight, None, config)
+    vectorized = analog_tile_linear_vectorized(x, weight, None, config)
+
+    assert torch.equal(vectorized, reference)
+
+
 def test_static_raoq_activation_shift_preserves_quantized_conv2d_without_adc():
     layer = nn.Conv2d(1, 2, kernel_size=2, bias=True)
     with torch.no_grad():
@@ -400,6 +921,22 @@ def test_legacy_non_raoq_checkpoint_loads_without_new_shift_buffers():
     assert torch.isnan(replay._raoq_a_shift_max)
 
 
+def test_raoq_checkpoint_rejects_missing_lsq_plus_weight_scales():
+    config = QATConfig(
+        backend="fake",
+        weight_quantization_granularity="tensor",
+        weight_quantizer="lsq_plus",
+    )
+    source = QATWrapper(nn.Linear(3, 2), config, "linear")
+    state = source.state_dict()
+    state.pop("_lsq_weight_scale")
+    replay = QATWrapper(nn.Linear(3, 2), config, "linear")
+    replay.load_state_dict(state, strict=True)
+
+    with pytest.raises(ValueError, match="missing LSQ\\+ weight scales"):
+        qat_module.validate_lsq_weight_scale_checkpoint(replay)
+
+
 def test_fixed_adc_quantization_uses_configured_clip_not_tensor_absmax():
     x = torch.tensor([-1.0, -0.2, 0.2, 1.0])
 
@@ -410,6 +947,30 @@ def test_fixed_adc_quantization_uses_configured_clip_not_tensor_absmax():
     assert y.max() <= 1.0
     assert y_scaled.max() == y.max()
     assert y_scaled.min() == torch.tensor(-4.0 / 3.0)
+
+
+def test_fixed_adc_floor_rounding_matches_raoq_codebook():
+    x = torch.tensor([-1.2, -0.2, 0.2, 1.2])
+
+    nearest = quantization.adc_quantize(
+        x,
+        bits=3,
+        mode="fixed",
+        step=1.0,
+        rounding="nearest",
+        ste=False,
+    )
+    floor = quantization.adc_quantize(
+        x,
+        bits=3,
+        mode="fixed",
+        step=1.0,
+        rounding="floor",
+        ste=False,
+    )
+
+    assert torch.equal(nearest.codes, torch.tensor([-1, 0, 0, 1]))
+    assert torch.equal(floor.codes, torch.tensor([-2, -1, 0, 1]))
 
 
 def test_fixed_adc_quantization_requires_hardware_range():

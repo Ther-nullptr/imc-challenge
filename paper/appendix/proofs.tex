@@ -4,7 +4,25 @@
 For $z\in[-1,1]$, define $r(z)=z^3-z$. Its stationary points satisfy $r'(z)=3z^2-1=0$, hence $z=\pm1/\sqrt{3}$. Evaluating these points and the endpoints gives $\max_{|z|\leq1}|r(z)|=2/(3\sqrt{3})$. Multiplication by $|\alpha|s$ proves Eq.~\eqref{eq:cubic-bound}.
 
 \paragraph{ADC rounding and clipping.}
-Let $\Pi_{[R_-,R_+]}(p)$ be projection onto the representable interval. Round-to-nearest contributes at most $\Delta/2$ after projection. Projection contributes exactly $(p-R_+)_{+}+(-R_- -p)_{+}$. The triangle inequality proves Eq.~\eqref{eq:adc-bound}. The same argument applies to unsigned count conversion after replacing the interval.
+Let $\Pi_{[R_-,R_+]}(p)$ be projection onto the representable interval.
+Round-to-nearest contributes at most $\Delta/2$ after projection, while floor
+contributes less than $\Delta$. Projection contributes exactly
+$(p-R_+)_{+}+(-R_- -p)_{+}$. The triangle inequality proves
+Eq.~\eqref{eq:adc-bound}. Away from clipping, write
+$p/\Delta=n+u$ with $u\sim\mathrm{Uniform}[0,1)$. Floor error is
+$-\Delta u$, whose expectation is $-\Delta/2$; nearest partitions the unit
+interval symmetrically and has zero mean. The same magnitude argument applies
+to unsigned count conversion after replacing the interval.
+
+\paragraph{Positive quantizer coordinates.}
+The exponential is a bijection from $\mathbb{R}$ to $\mathbb{R}_{>0}$, so
+$s=\exp(\rho)$ represents every feasible quantizer step and no infeasible one.
+The chain rule gives the middle identity in
+Eq.~\eqref{eq:positive-scale}. For a finite optimizer direction $u_t$,
+exponentiating $\rho_{t+1}=\rho_t-\eta_tu_t$ yields
+$s_{t+1}=s_t\exp(-\eta_tu_t)>0$, including when $u_t$ contains finite momentum
+or adaptive preconditioning. This argument proves positivity only; it imposes
+no descent or convergence property on the nonconvex QAT objective.
 
 \paragraph{Conversion-placement non-equivalence.}
 Equation~\eqref{eq:placement-errors} follows by subtracting the same ideal sum

@@ -21,6 +21,42 @@ where `M` is the row-parallel accumulation dimension, `bx` and `bw` are activati
 
 This means our legacy `adc_fake_quantize(y, bits)` with tensor-adaptive absmax scale is optimistic for hardware ADC studies. It is still useful as a diagnostic upper bound, but formal ADC claims should use fixed `clip` or fixed `step`.
 
+### Two-stage quantizer identity
+
+Algorithm 1 does not introduce a new activation quantizer when A-shift is
+enabled. Both stages use the same affine LSQ+ quantizer
+`QX(x; sx, beta)`. The ADC stage changes the array operand from `QX(x)` to
+`QX(x) - 2^(bx-1)` and applies the corresponding digital offset correction.
+Consequently:
+
+- `sx` and `beta` must be learned and checkpointed in the clean stage;
+- stage two must load those exact parameters before its first forward;
+- calibrating new affine bounds only after enabling A-shift changes `QX` and is
+  not a faithful RAOQ baseline;
+- an initial activation-quantizer contract hash must match the final clean-stage
+  hash, while the final ADC-stage hash may change as LSQ+ parameters train.
+
+The implementation initializes `sx` and `beta` with a deterministic numerical
+approximation to the LSQ+ MSE objective. It applies the LSQ activation
+gradient factor `1 / sqrt(N_F Q_P)` to both parameters without changing their
+forward values. Omitting this factor caused non-finite affine parameters in an
+earlier diagnostic and is not an admissible training implementation.
+
+### Physical row dimension and rounding
+
+In Equation 3, `M` is the selected array's physical row-parallel dimension.
+For a deployment declared as a 128-row generic tile, a partially occupied last
+tile still uses `M=128`; silently replacing it by the number of nonzero logical
+rows gives that tile a finer programmable ADC range and is optimistic. A
+different row partition is a separate, explicitly declared hardware
+configuration.
+
+RAOQ uses `floor`, not round-to-nearest, for ADC codes. Away from clipping, a
+roughly uniform fractional code produces an expected floor error near
+`-0.5 LSB`, whereas nearest rounding is approximately zero mean. The floor
+term is therefore directional and can accumulate across digitally summed
+tiles; it must not be modeled only as zero-mean quantization noise.
+
 ### Architecture scope
 
 The fixed signed `clip/step` model above applies to the generic multi-bit
@@ -44,6 +80,8 @@ ADC error has two components:
 
 - Quantization noise: too few ADC levels or too large a fixed step.
 - Clipping error: fixed range too small for a layer's partial-sum distribution.
+- Directional rounding error: floor conversion contributes an approximately
+  `-0.5 LSB` bias when fractional codes are not concentrated at integers.
 
 RAOQ shows there is no universal clipping value that is optimal for all models and layers. A hardware-friendly implementation therefore needs either a fixed design point plus model adaptation, or a per-layer/per-tile hardware calibration policy that is declared explicitly.
 
@@ -67,10 +105,31 @@ Implemented:
 
 - `adc_mode=dynamic`: legacy tensor-adaptive fake quantization.
 - `adc_mode=fixed`: fixed ADC quantization requiring `adc_clip` or `adc_step`.
-- `--raoq-a-shift`: unsigned-to-signed A-shift with training-calibrated static
-  affine bounds, exact digital offset correction for Linear and Conv2d, and an
-  A-shift-aware mapped DAC range. Layer regexes restrict it to nonlinear-fed
-  operators for a coverage-matched RAOQ baseline.
+- `--raoq-affine-activation`, `--raoq-learnable-affine`, and
+  `--raoq-affine-init mse_grid`: one checkpointed LSQ+ activation quantizer for
+  both stages.
+- `--raoq-a-shift`: unsigned-to-signed code shift with exact digital offset
+  correction for Linear and Conv2d and an A-shift-aware mapped DAC range.
+- `--adc-hardware-k` and `--adc-rounding floor`: Equation 3 range construction
+  using physical `tile_rows` and Equation 2 code rounding.
+- `--weight-quantization-granularity tensor`: the published CNN/encoder operand
+  setting.
+- `--weight-quantizer lsq_plus`, `--scale-parameterization log`, and separate
+  zero-decay quantizer optimizer groups: checkpointed positive LSQ/LSQ+ scales
+  without changing the represented positive-scale family.
+- `--digital-boundary-layers`: quantize first/last CNN operators while keeping
+  their execution path digital, so quantized and physically mapped coverage
+  are reported separately.
+- `--raoq-protocol-stage clean|adc|adc_eval` with
+  `--raoq-protocol-variant published|coverage_matched`: rejects quantizer
+  changes, range recalibration, dynamic ADC range, nearest rounding, non-`k=4`
+  ranges, and missing clean-stage checkpoints. The published variant requires
+  first/last digital exceptions and 512 physical rows in ADC stages; the
+  coverage-matched variant rejects those exceptions and maps every eligible
+  operator on the declared generic row size.
+- `activation_quantizer_contract*.json`: hashes layer names, quantizer type,
+  affine/weight parameters, scale coordinate, W/A bits, granularity, and
+  execution path at stage boundaries.
 - `--adc-bitaug-bits` and `--adc-bitaug-weight`: sampled auxiliary ADC-bit loss during QAT.
 - `--adc-bitaug-sampling uniform` and `--adc-bitaug-schedule cosine`: the
   paper's one-candidate-per-step sampling and decaying `lambda_b` protocol.
@@ -78,10 +137,10 @@ Implemented:
   of quantized weights during the clean-QAT stage.
 - `--initial-model-state`: strict stage-two initialization from the clean-QAT
   state, with the resolved path and SHA-256 stored in run provenance.
-- `--calibrate-raoq-a-shift-ranges`: preserve every static input range from the
-  hashed clean-Q checkpoint while calibrating only the affine minimum/maximum
-  required by newly enabled A-shift. This prevents stage-two RAOQ setup from
-  silently changing the already locked operand-quantization graph.
+- The fixed-range floor ADC uses a fused Triton path on supported CUDA tensors.
+  At shape `[8,128,768] x [768,768]`, the complete vectorized generic-tile
+  forward is reference-exact and 4.24x faster than the reference loop; this is
+  an operator-only measurement.
 
 Implemented but not yet a formal result:
 
@@ -93,9 +152,10 @@ Implemented but not yet a formal result:
   complete EGC objective can use hardware, clean-Q, and adapted-FP forwards.
   Formal superiority therefore requires an explicit total-forward-matched
   control; unequal-forward V1 runs are diagnostic only.
-- Coverage-matched RAOQ-G must use the RAOQ-only range path above. Re-running
-  full input-range calibration after the W-reshape stage is not an admissible
-  baseline because it changes both A-shift and the symmetric activation ranges.
+- `--calibrate-raoq-a-shift-ranges` remains only for historical diagnostics
+  that migrate a symmetric checkpoint. It is explicitly rejected by strict
+  RAOQ stages because Algorithm 1 reuses the affine `QX` rather than calibrating
+  a new A-shift quantizer.
 - Conv2d offset correction is spatially aware when zero padding is present.
   A scalar `correction * sum(weight)` is exact only where the complete kernel
   overlaps real input; applying it at padded borders caused the first ResNet
@@ -107,15 +167,74 @@ Implemented but not yet a formal result:
   path is graph-aware, but it must not be labeled RAOQ ADC-LoRA without that
   initialization and a matched reproduction.
 
+### Current construct and optimization evidence
+
+An exact one-step audit exposed an optimizer-coordinate failure in the earlier
+direct-scale implementation. On the first ADC mini-batch, the largest raw
+LSQ+ weight-scale gradient was about `9.47e3`; an unconstrained SGD update
+crossed zero, subsequent gradients grew by orders of magnitude, and affine
+parameters eventually became non-finite. Multiplying the direct-scale gradient
+by a constant only delayed the failure.
+
+The corrected implementation stores each positive step as `s = exp(rho)`.
+This represents the same positive forward-scale family and guarantees
+`s_next = s * exp(-eta * update) > 0` for every finite update. Weight scales and
+activation scale/offset parameters are placed in separate optimizer groups
+with zero weight decay and independently declared learning-rate factors. This
+is a numerical feasibility control, not a RAOQ component or an accuracy
+argument.
+
+The latest ResNet-50 construct-only pilot uses W8A8, per-tensor W/A, LSQ+
+weight and affine activation quantizers, a physical 128-row tile, ADC8, `k=4`,
+and floor rounding. All 54 eligible operators are quantized. The published
+first/last exceptions leave two operators on the digital quantized path and 52
+on the array path, equal to `3,969,122,304 / 4,089,184,256 = 97.06%` of
+profiled MACs:
+
+| Stage | Pilot budget | 2,048-image top-1 | Interpretation |
+|---|---:|---:|---|
+| Clean LSQ+ + active-`QW` W-reshape | 3 epochs, 2,048 train | 61.28 / 63.43 / 63.09 | finite; pilot-specific weight-scale LR factor `1e4` |
+| ADC + A-shift + BitAug | 3 epochs, 2,048 train | 0.05 / 0.20 / 0.10 | finite but no task recovery |
+
+The clean final and ADC initial quantizer hashes are both
+`272bdc15b8ff88cd4ec726661598141fca7d4e3a4e3f90d39f71cbfb1026d0a7`.
+The schema-v3 contract includes quantizer type, scale parameterization, learned
+W/A scales, and execution path. The clean-final activation scales span
+`0.006178--0.750714`, and weight scales span `0.004053--0.009228`. At the end
+of ADC training, the ranges remain finite and positive at
+`0.006178--0.750379` and `0.004053--0.016290`, respectively.
+
+The ADC run reports aggregate saturation `2.457e-5`, 27.79 dB SQNR, 0.001665
+NMSE, and `-0.490 LSB` mean error. This verifies execution, stage continuity,
+positive-scale feasibility, and the expected floor direction. It does not
+establish RAOQ effectiveness: the clean stage is already far below the
+full-precision anchor, and the ADC stage does not recover task accuracy.
+
+An independent 8-train/8-validation wiring run selects the
+`coverage_matched` variant and records 54/54 mapped operators,
+`4,089,184,256 / 4,089,184,256` profiled mapped MACs, and no digital
+exceptions. This verifies that RAOQ-G is executable under the all-eligible
+mapping contract; the sample budget provides no task-quality evidence.
+
+The earlier 78.03/0.15 pilot did not apply the published digital boundary
+exceptions and computed W-reshape from a different dynamic-absmax weight
+quantizer rather than the active LSQ `QW`; the earlier 40.14% diagnostic also
+used the logical active-row count to shrink the final tile's ADC range. Both are
+superseded historical diagnostics and must not appear in a baseline table.
+
 ## Practical Recommendation
 
 For final ADC experiments, report both:
 
 1. Dynamic ADC as a diagnostic upper bound.
-2. Fixed ADC with declared `adc_clip` or `adc_step` as hardware-faithful evidence.
+2. Fixed ADC with declared physical row dimension and `k`, `adc_clip`, or
+   `adc_step` as hardware-faithful evidence.
 
 For pilot screening, use a small training-only split to calibrate the fixed ADC
-range, then run complete ImageNet after locking the method. The historical
+state, then run complete ImageNet after locking the method. A formal RAOQ-P
+row still requires its complete 40-epoch clean plus 40-epoch ADC schedule,
+batch 256 (or a declared distributed equivalent), full ImageNet, and published
+mapping exceptions. The historical
 DeiT-Tiny sweep below protected eleven front blocks and is therefore a range
 diagnostic only, not admissible evidence for the near-full-coverage claim:
 

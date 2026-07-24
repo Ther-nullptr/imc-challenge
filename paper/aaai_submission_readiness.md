@@ -43,9 +43,12 @@
 主文保留四类直接服务实验的结论：
 
 1. `sum_t Q(p_t) != Q(sum_t p_t)` 的 placement non-equivalence；
-2. ADC rounding/clipping 分解与 mapped-range clipping-resolution trade-off；
+2. ADC rounding/clipping 分解、floor 的定向约 `-0.5 LSB` 偏置与 mapped-range clipping-resolution trade-off；
 3. 四状态有符号 CE 增量的精确望远镜恒等式，以及宽松的 CE-to-error 上界；
 4. BPBS exact-count 条件与匹配 token 集上的 PPL ratio 恒等式。
+
+另有 `s=exp(rho)` 的正尺度可行域结论用于审计 LSQ/LSQ+ 数值实现；它
+不作为算法创新，也不提供收敛或精度保证。
 
 理论只能解释为什么需要 graph、四状态和 tail audit；优化有效性必须由 held-out 结果证明。
 
@@ -59,6 +62,15 @@ A-shift、W-reshape、BitAug、ADC-LoRA、固定 ADC range 和两阶段训练属
 
 - `RAOQ-P`：论文协议复现，允许其原始 first/last exceptions，不参与 coverage-matched 排名；
 - `RAOQ-G`：相同 execution graph、W/A/ADC bits、coverage、clean-Q hash、data order 和 differentiated-forward budget 的直接基线。
+
+RAOQ 的 clean/ADC 两阶段必须复用同一个 LSQ+ affine activation
+quantizer；第二阶段只增加 code shift 与 digital correction，不能重新校准
+affine bounds。其 ADC 使用 floor，并由物理 array row dimension 与 `k`
+推导步长；末 tile 的 active rows 不能隐式改变固定满量程。实现通过
+clean-final/ADC-initial contract hash 和 `1/sqrt(N_F Q_P)` 参数梯度缩放锁定
+这些语义。正尺度采用 log coordinate，并把 weight/activation quantizer
+parameters 放在无 weight decay 的独立 optimizer groups；这是数值实现
+控制，不是 RAOQ 或本文方法的新组件。
 
 在 RAOQ-G 正式结果完成前，任何 pilot 都不能支持“优于 RAOQ”。
 
@@ -130,14 +142,18 @@ A-shift、W-reshape、BitAug、ADC-LoRA、固定 ADC range 和两阶段训练属
 - 当前 10k 最优 pilot：ResNet-50 HW 71.85，总 gap 8.50；DeiT-Small HW 76.92，总 gap 0.60。均未通过 headline gate。
 - Candidate-complete/guarded selector、matched-margin、KL dual、CE-excess dual、hybrid dual 均未跨 ResNet/DeiT 一致改善。
 - ResNet mapped range 的 `clip=2/3/4/5/6` top-1 为 `35.21/70.61/73.00/67.04/59.13`，证明全局量程存在非单调 clipping-resolution trade-off，但不证明 per-layer selector 有效。
+- 修正后的 RAOQ construct-only pilot 量化全部 54 层，首尾 2 层走数字路径，52 层阵列映射、97.06% profiled MAC；3-epoch clean 最终 63.09 top-1，3-epoch ADC 最终 0.10。schema-v3 stage hash 一致，所有尺度保持有限正数；ADC saturation `2.46e-5`、SQNR 27.79 dB、NMSE 0.001665、mean error `-0.490 LSB`。它只验证数值可执行性和协议连续性。
+- 独立 RAOQ-G V0 wiring run 明确选择 `coverage_matched`，得到 54/54 阵列映射和 100% profiled-MAC coverage；8+8 图预算只支持 routing/artifact claim。
+- 上一版 78.03/0.15 pilot 未锁定首尾数字边界，且 W-reshape 未使用当前实际 LSQ `QW`，已降级为历史诊断。
+- 相同物理范围的 nearest 对照把 mean error 降到近零、SQNR 从 20.84 提到 26.97 dB，但未恢复任务精度；floor 偏置不是唯一退化来源。
 - TinyLlama ideal BPBS exact-count full-data row 只验证独立 architecture/codebook path；它不能证明 generic nonideal EGC-QAT 或 tail objective。
-- Generic CUDA 5.54x、detached-STE 1.10x、BPBS exact-count 381.62x 都是指定 shape 的 operator-only 结果。
+- Generic CUDA nearest 5.54x、generic floor 4.24x、detached-STE 1.10x、BPBS exact-count 381.62x 都是指定 shape 的 operator-only 结果。
 
 ## 7. 下一步执行锁
 
 1. 停止 selector 和 dual 自由度 sweep；保留为负消融。
-2. 先验证 RAOQ-G A-shift 的构造等价性：ADC-off/Clean-Q 前后输出、static range hash 和 coverage 必须一致。
-3. 从同一 hashed clean-Q checkpoint 分叉 V-GQAT、固定 EGC-R/EGC-QAT 和 RAOQ-G，锁定 data order、optimizer、scheduler、teacher 与 differentiated forwards。
+2. RAOQ 公共构造检查已完成：同一 affine `QX`、contract hash continuity、positive scales、physical-`M` range、floor telemetry，以及量化覆盖与物理映射覆盖分离均有测试；短预算 RAOQ-P-style pilot 保留为负证据，coverage-matched RAOQ-G 仍待正式运行。
+3. 先按论文 40+40/full-ImageNet 预算完成 RAOQ-P sanity row；再从同一 hashed clean-Q checkpoint 分叉 V-GQAT、固定 EGC-R/EGC-QAT 和 RAOQ-G，锁定 data order、optimizer、scheduler、teacher 与 differentiated forwards。
 4. 用 32k train/10k disjoint eval 单 seed 做唯一一次 V2 决策；任何方法若同时破坏 Adapted-FP/Clean-Q，直接淘汰。
 5. 只有 CNN/ViT 同方向后才运行第二 CNN、DeiT-Tiny、Swin-Tiny 和 ADC4/8 端点。
 6. 方法身份与噪声参数锁定后，启动完整 ImageNet 3x5 formal matrix；失败 rows 必须进入汇总。

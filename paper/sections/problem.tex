@@ -13,13 +13,14 @@ All mapped operators in one run share $b_{\mathrm{adc}}$. Layer-specific $h_l$ i
 
 The generic tiled instance partitions the reduction dimension into row tiles $t$. Each tile forms one multi-bit partial sum and converts it before a digital tile sum:
 \begin{equation}
-\hat y_l=b_l+\sum_t D_l\!\left(Q_{b_{\mathrm{adc}},\Delta_l}(A_l p_{l,t})\right).
+\hat y_l=b_l+\sum_t D_l\!\left(Q^{r_l}_{b_{\mathrm{adc}},\Delta_l}(A_l p_{l,t})\right).
 \label{eq:generic}
 \end{equation}
 Here $A_l$ and $D_l$ are a hardware-supported linear reference and its digital rescaling, not a nonlinear inverse response. The signed ADC uses $q_{\min}=-2^{b-1}$, $q_{\max}=2^{b-1}-1$, and
 \begin{equation}
-Q_{b,\Delta}(p)=\Delta\,\mathrm{clip}(\mathrm{round}(p/\Delta),q_{\min},q_{\max}).
+Q^r_{b,\Delta}(p)=\Delta\,\mathrm{clip}(\mathcal{R}_r(p/\Delta),q_{\min},q_{\max}),
 \end{equation}
+where $r$ is an explicit round-to-nearest or floor policy in $h_l$.
 For hardware whose reference follows the DAC and conductance-mapping scales, we use one normalized multiplier $\lambda_{\mathrm{ADC}}$ but a physical range for every row tile $t$ and output channel $o$:
 \begin{equation}
 R_{lto}=\lambda_{\mathrm{ADC}}\,\beta_l
@@ -28,6 +29,10 @@ R_{lto}=\lambda_{\mathrm{ADC}}\,\beta_l
 \label{eq:mapped-range}
 \end{equation}
 where $\beta_l$ is the frozen static DAC input range and $s_{lto}=\max_{r\in t}|Q_w(W_{l,or})|$ is the mapped weight scale. This mapped-range contract is scale equivariant and differs from assigning one absolute output clip to all channels. It is also distinct from the count-domain range below.
+For a hardware-$k$ instance, $\Delta_{lto}$ instead follows the declared
+physical array dimension $M$ and quantizer code maxima.  Zero-padded rows in a
+partially occupied final tile do not reduce $M$ unless row partition or
+reference reprogramming is explicitly present in $\mathcal{H}_l$.
 
 The Jia-style BPBS instance instead decomposes two's-complement integer operands as $q_x=\sum_i\gamma_i^x x_i$ and $q_w=\sum_j\gamma_j^w w_j$, with negative sign-bit coefficients. For tile $t$, input bit $i$, and weight bit $j$, the array produces a binary count $c_{tij}\in[0,N_t]$. Every count is converted by an unsigned codebook before digital reconstruction:
 \begin{align}
@@ -54,7 +59,8 @@ For an NVM mapping, programming variation is an optional, separately named mappi
 \end{equation}
 It is not folded into ADC read noise and is not applied to an SRAM case study without a corresponding device model.
 The evaluation records saturation, positive and negative clipping, code
-utilization, conversion-level SQNR and NMSE, and high quantiles of the
+utilization, conversion-level SQNR and NMSE, signed and absolute error in LSB,
+and high quantiles of the
 pre-conversion value at the nodes defined by $G_l$. We distinguish module,
 parameter, and profiled eligible-MAC coverage. In particular,
 \begin{equation}

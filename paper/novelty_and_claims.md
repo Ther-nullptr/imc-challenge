@@ -15,7 +15,9 @@ RAOQ 是强基线，不是本文方法的别名。以下内容必须归功于 RA
 - W-reshape/kurtosis regularization；
 - BitAug；
 - ADC-LoRA；
-- 两阶段 clean QAT 再 ADC QAT 的训练思路。
+- 两阶段 clean QAT 再 ADC QAT 的训练思路；
+- 同一个 LSQ+ affine `QX` 在两阶段复用、floor ADC 以及由物理 array
+  dimension 和 `k` 推导固定步长的具体协议。
 
 论文报告两种 RAOQ：
 
@@ -27,9 +29,9 @@ RAOQ 是强基线，不是本文方法的别名。以下内容必须归功于 RA
 
 如果 EGC-QAT 只在叠加 RAOQ 后有效，而不能优于 RAOQ-G，则论文只能声称“execution-graph framework 与 RAOQ 兼容”，不能声称新的 QAT 方法优于 RAOQ。
 
-协议锁定如下。RAOQ-P 的 ResNet-50 W8A8 复现保留论文的 per-tensor W/A、首尾层不映射、`40 epoch clean QAT + 40 epoch ADC QAT`、batch 256、SGD momentum 0.9、weight decay `1e-4`、初始学习率 `0.002` 与 cosine scheduler。第一阶段使用逐层求和的 quantized-weight kurtosis，`lambda_kappa=0.00011`；第二阶段使用 target ADC loss，加上从相对位宽 `{-1,+1,+2}` 中每步均匀抽取一个的 BitAug loss，`lambda_b` 从 1 cosine 降到 0。
+协议锁定如下。RAOQ-P 的 ResNet-50 W8A8 复现保留论文的 per-tensor W/A、首尾层不映射、物理 512-row array、`40 epoch clean QAT + 40 epoch ADC QAT`、batch 256、SGD momentum 0.9、weight decay `1e-4`、初始学习率 `0.002` 与 cosine scheduler。第一阶段 MSE 初始化并学习 LSQ+ affine `QX(x;s_x,beta)`，使用逐层求和的 quantized-weight kurtosis，`lambda_kappa=0.00011`；第二阶段必须从同一 `QX` 参数启动，只将 array operand 改成 `QX(x)-2^(b_x-1)`，使用由物理 `M` 和 `k=4` 决定的 floor ADC、target ADC loss，以及从相对位宽 `{-1,+1,+2}` 中每步均匀抽取一个的 BitAug loss，`lambda_b` 从 1 cosine 降到 0。二阶段重新校准 affine bounds 或按末 tile active rows 自动缩量程均不属于该协议。
 
-RAOQ-G 保留该两阶段结构，但把 operand quantizer、覆盖率、execution graph、数据顺序、优化预算和 task/KD loss 锁成与 EGC-QAT 相同。所有二阶段方法必须从同一个 clean-Q checkpoint 启动，并在 artifact 中记录 checkpoint 路径和 SHA-256。target ADC6 时 BitAug 候选是 ADC5/7/8；它只是训练增强，部署仍为统一 ADC6。正式优劣比较还必须匹配 total differentiated forwards；在此之前的原生 RAOQ-G/三路径 EGC pilot 只能筛选稳定性。
+RAOQ-G 保留该两阶段结构，但把 operand quantizer、覆盖率、execution graph、物理 row dimension、数据顺序、优化预算和 task/KD loss 锁成与 EGC-QAT 相同。所有二阶段方法必须从同一个 clean-Q checkpoint 启动，并在 artifact 中记录 checkpoint 路径、文件 SHA-256 和逐层 activation-quantizer contract hash；clean-final 与 ADC-initial hash 必须相等。LSQ/LSQ+ 参数梯度使用 `1/sqrt(N_F Q_P)` 缩放。target ADC6 时 BitAug 候选是 ADC5/7/8；它只是训练增强，部署仍为统一 ADC6。正式优劣比较还必须匹配 total differentiated forwards；在此之前的原生 RAOQ-G/三路径 EGC pilot 只能筛选稳定性。
 
 ## 3. 本文真正的创新
 
@@ -180,7 +182,27 @@ matched-margin 对 Clean-Q-correct 样本的 clean-to-HW flip indicator 给出�
 
 ResNet-50 的全局 mapped-range multiplier 也呈非单调边界：`clip=2/3/4/5/6` 的 2k top-1 分别为 `35.21/70.61/73.00/67.04/59.13`。这排除了“统一缩窄量程即可提升 SQNR”的简单解释，并指向 layer/tile 间 clipping-resolution 异质性；它不证明任何 per-layer selector 已经有效。
 
-RAOQ 仍是强 baseline。兼容 execution graph、去除不兼容 A-shift 后的一轮 RAOQ-G pilot 得到 ResNet HW 70.07、DeiT HW 75.39；ResNet 的 Adapted-FP/Clean-Q 同时降到 51.17/50.00，因而被四态 gate 拒绝。完整 A-shift 在当前 generic mapped-range 语义上更出现 ResNet/DeiT HW 0.10/0.93 的不兼容反例。这些结果不能用来声称 RAOQ 普遍较弱；RAOQ-P 仍需按论文协议复现，RAOQ-G 仍需与 EGC 使用共享 clean-Q 初始化和 matched differentiated-forward budget。
+RAOQ 仍是强 baseline。此前“二阶段才校准 affine A-shift range”“末
+tile 按 active rows 自动缩量程”的 pilots 改变了论文的量化器或硬件
+满量程；上一版 78.03 top-1 pilot 还未锁定首尾数字边界，W-reshape 也
+没有使用当前真正参与前向的 LSQ `QW`。这些结果全部降级为历史诊断，
+不能进入 RAOQ 表。
+
+最新的 ResNet-50 construct-only pilot 使用 per-tensor W8A8、LSQ+
+weight/affine activation quantizers、物理 tile128、ADC8、`k=4` 和 floor。
+全部 54 个 eligible operators 都量化，其中首尾 2 层走数字量化路径，
+52 层映射到阵列，对应 97.06% profiled MAC。3-epoch/2,048-image clean
+阶段各 epoch top-1 为 61.28/63.43/63.09；随后 3-epoch ADC + A-shift +
+BitAug 为 0.05/0.20/0.10，未恢复任务精度。clean-final 与 ADC-initial
+schema-v3 contract hash 同为
+`272bdc15b8ff88cd4ec726661598141fca7d4e3a4e3f90d39f71cbfb1026d0a7`。
+最终 activation/weight scales 仍为有限正数；ADC aggregate saturation
+为 `2.46e-5`、SQNR 27.79 dB、NMSE 0.001665、mean error
+`-0.490 LSB`。这只验证协议连续性、正尺度训练的数值可执行性和 floor
+directional bias，不证明 RAOQ 或本文方法有效。`s=exp(rho)` 是保持正
+尺度可行域的实现控制，不作为本文创新点。RAOQ-P 仍需物理 512 rows、
+40+40 epoch 完整 ImageNet；RAOQ-G 仍需共享 clean-Q 初始化和 matched
+differentiated-forward budget。
 
 对应 artifacts：
 
@@ -189,7 +211,8 @@ RAOQ 仍是强 baseline。兼容 execution graph、去除不兼容 A-shift 后�
 - DeiT-Small matched-margin：`results/runs_v1_vision/20260723-043308-imagenet-qat-reeval-6bbbc01a`；
 - ResNet/DeiT guarded 10k：`results/runs_v1_vision/20260723-050909-imagenet-qat-ptq_eval-aimc-13fb371c`、`results/runs_v1_vision/20260723-050927-imagenet-qat-ptq_eval-aimc-b2d65af8`；
 - ResNet/DeiT candidate-complete：`results/runs_v1_vision/20260723-044844-imagenet-qat-ptq_eval-aimc-2ba1e764`、`results/runs_v1_vision/20260723-044932-imagenet-qat-ptq_eval-aimc-f6d287c8`；
-- compatible RAOQ-G：`results/runs_v1_vision/20260723-024417-imagenet-qat-reeval-8439e2fc`、`results/runs_v1_vision/20260723-024454-imagenet-qat-reeval-fc848857`。
+- corrected RAOQ construct：`results/raoq_protocol_pilots/20260724-185745-imagenet-qat-qat_finetune-fake-9ba7ff80`、`results/raoq_protocol_pilots/20260724-185942-imagenet-qat-qat_finetune-aimc-3bccf0eb`；
+- physical-`M` floor/nearest diagnostics：`results/construct_validity/20260723-135006-imagenet-qat-ptq_eval-aimc-e5cfd075`、`results/construct_validity/20260723-135139-imagenet-qat-ptq_eval-aimc-c580a464`；
 - CE-excess dual + KD：`results/runs_v1_vision/20260723-110232-imagenet-qat-qat_finetune-aimc-92abb120`、`results/runs_v1_vision/20260723-110258-imagenet-qat-qat_finetune-aimc-44b5a91a`；
 - hybrid dual + KD/constant：`results/runs_v1_vision/20260723-110939-imagenet-qat-qat_finetune-aimc-a05ec717`、`results/runs_v1_vision/20260723-111005-imagenet-qat-qat_finetune-aimc-16586a8d`；
 - hybrid dual + KD/cosine：`results/runs_v1_vision/20260723-111341-imagenet-qat-qat_finetune-aimc-7b4f8fb3`、`results/runs_v1_vision/20260723-111432-imagenet-qat-qat_finetune-aimc-e8aff23b`；

@@ -96,11 +96,14 @@ vanilla graph QAT, and local calibration to support an incremental method claim.
 An EGC-QAT+RAOQ-G row tests orthogonality but cannot replace the EGC-QAT versus
 RAOQ-G comparison. Both direct methods replay the same hashed clean-QAT
 checkpoint. In RAOQ-G, stage one applies the layer-summed quantized-weight
-kurtosis penalty without ADCs; stage two enables semantically valid A-shift and
-the target ADC loss plus one uniformly sampled neighboring-bit loss whose
-weight cosine-decays from one to zero. We match total differentiated forwards
-for formal ranking and report native-method compute separately. ResNet-50 and
-DeiT-Small carry the headline claim.
+kurtosis penalty without ADCs and learns one per-tensor LSQ+ affine activation
+quantizer. Stage two must start with an identical quantizer-contract hash,
+subtract the A-shift center code without recalibration, and use floor ADC codes
+with a step derived from the declared physical row dimension and hardware
+$k$. It optimizes the target ADC loss plus one uniformly sampled
+neighboring-bit loss whose weight cosine-decays from one to zero. We match
+total differentiated forwards for formal ranking and report native-method
+compute separately. ResNet-50 and DeiT-Small carry the headline claim.
 Hyperparameters are selected with DeiT-Tiny and a training-only calibration
 split; the locked method then transfers to Swin-Tiny. Dynamic range, mixed ADC
 precision, clean-layer protection, and inverse compensation are diagnostic
@@ -108,11 +111,26 @@ oracles and cannot enter the main ranking.
 
 Mechanism ablations isolate graph placement, local-MSE/projected/hybrid
 configuration, mean/raw-loss/excess CVaR under equal forward budgets, the two
-path controls, error lifetime, tile rows, and ADC4/6/8. A component must improve
-both task quality and its predicted mechanism. In a 2,048-image DeiT-Small
-rejection test, RAOQ A-shift raises mean ADC SQNR over twelve GELU-fed MLP
-projections from 24.38 to 26.67 dB, yet lowers hardware top-1 from 17.29\% to
-14.16\%. This rejects SQNR alone as a winner criterion, not RAOQ on full data.
+path controls, error lifetime, tile rows, ADC4/6/8, and floor versus nearest
+rounding at the same physical range. A component must improve both task quality
+and its predicted mechanism. In the corrected 2,048-image ResNet-50 construct
+test, nearest rounding changes aggregate mean ADC error from $-0.489$ LSB to
+approximately zero and SQNR from 20.84 to 26.97 dB, but neither unadapted path
+has useful task accuracy. This validates the directional-bias mechanism while
+rejecting ADC SQNR alone as a winner criterion; it is not a full-data judgment
+of RAOQ.
+
+A separate construct-only ResNet-50 pilot checks the corrected training path
+on 2,048 train and validation images. All 54 eligible operators remain W8A8
+quantized; the published boundary exception leaves 52 operators and 97.06\% of
+profiled MACs on the physical tile path. Three clean epochs end at 63.09\%
+top-1, and three ADC8 epochs with 128 physical rows, $k=4$, floor conversion,
+A-shift, and BitAug end at 0.10\%. The clean-final and ADC-initial schema-v3
+quantizer hashes match, every learned scale remains finite and positive, and
+the final ADC telemetry gives $2.46{\times}10^{-5}$ saturation, 27.79 dB SQNR,
+0.00166 NMSE, and $-0.490$ LSB mean error. This verifies numerical
+executability and contract continuity, not effectiveness. The 512-row,
+40+40-epoch full-ImageNet RAOQ-P result remains pending.
 
 Direct full-data FP evaluation establishes the matched anchors: ResNet-50
 reaches 80.15\% top-1 and 94.50\% top-5, while DeiT-Small reaches 77.14\%

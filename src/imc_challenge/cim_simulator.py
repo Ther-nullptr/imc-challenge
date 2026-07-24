@@ -37,10 +37,14 @@ class CIMConfig:
     linear_input_granularity: Literal["tensor", "row", "static"] = "tensor"
     adc_bits: int | None = None
     adc_mode: Literal["dynamic", "fixed"] = "dynamic"
+    adc_rounding: Literal["nearest", "floor"] = "nearest"
     adc_clip: float | None = None
     adc_step: float | None = None
+    adc_hardware_k: float | None = None
     adc_range_model: Literal["absolute", "mapped"] = "absolute"
     adc_input_range: float | torch.Tensor | None = None
+    adc_weight_range: float | torch.Tensor | None = None
+    adc_input_code_ratio: float = 1.0
     adc_gain_shift: int = 0
     alpha: float = 0.0
     granularity: Granularity = "tensor"
@@ -80,26 +84,56 @@ def _has_adc_code_nonidealities(cfg: CIMConfig) -> bool:
 
 
 def _adc_clip_for_weight_mapping(
-    cfg: CIMConfig, weight: torch.Tensor, *, tile_axis: int | None = None
+    cfg: CIMConfig,
+    weight: torch.Tensor,
+    *,
+    tile_axis: int | None = None,
 ) -> float | torch.Tensor | None:
     if cfg.adc_range_model == "absolute":
+        if cfg.adc_hardware_k is not None:
+            raise ValueError("ADC hardware k requires a mapped ADC range")
         return cfg.adc_clip
     if cfg.adc_range_model != "mapped":
         raise ValueError(f"unsupported ADC range model: {cfg.adc_range_model}")
     if cfg.adc_mode != "fixed" or cfg.adc_step is not None:
         raise ValueError("mapped ADC ranges require fixed mode without adc_step")
-    if cfg.adc_clip is None or cfg.adc_input_range is None:
-        raise ValueError("mapped ADC ranges require adc_clip and adc_input_range")
+    if cfg.adc_input_range is None:
+        raise ValueError("mapped ADC ranges require adc_input_range")
+    if (cfg.adc_clip is None) == (cfg.adc_hardware_k is None):
+        raise ValueError(
+            "mapped ADC ranges require exactly one of adc_clip or hardware k"
+        )
 
-    weight_range = weight.detach().abs().amax(dim=-1)
-    if tile_axis is not None:
-        weight_range = weight_range.transpose(0, tile_axis)
     input_range = torch.as_tensor(
         cfg.adc_input_range, device=weight.device, dtype=weight.dtype
     )
-    normalized_bound = torch.as_tensor(
-        cfg.adc_clip, device=weight.device, dtype=weight.dtype
-    )
+    if cfg.adc_hardware_k is None:
+        weight_range = weight.detach().abs().amax(dim=-1)
+        if tile_axis is not None:
+            weight_range = weight_range.transpose(0, tile_axis)
+        normalized_bound = torch.as_tensor(
+            cfg.adc_clip, device=weight.device, dtype=weight.dtype
+        )
+    else:
+        if cfg.adc_hardware_k <= 0.0:
+            raise ValueError("ADC hardware k must be positive")
+        if cfg.adc_bits is None:
+            raise ValueError("ADC hardware k requires adc_bits")
+        if cfg.adc_weight_range is None:
+            raise ValueError("ADC hardware k requires a nominal weight range")
+        weight_range = torch.as_tensor(
+            cfg.adc_weight_range,
+            device=weight.device,
+            dtype=weight.dtype,
+        )
+        qmax = (1 << (cfg.adc_bits - 1)) - 1
+        adc_endpoint_factor = 2.0 * qmax / (1 << cfg.adc_bits)
+        normalized_bound = (
+            adc_endpoint_factor
+            * cfg.tile_rows
+            * cfg.adc_input_code_ratio
+            / cfg.adc_hardware_k
+        )
     return (normalized_bound * input_range * weight_range).clamp_min(1e-12)
 
 
@@ -213,6 +247,7 @@ def analog_tile_linear_reference(
                 clip=_adc_clip_for_weight_mapping(cfg, w_tile),
                 step=cfg.adc_step,
                 gain_shift=cfg.adc_gain_shift,
+                rounding=cfg.adc_rounding,
                 code_transform=code_transform
                 if _has_adc_code_nonidealities(cfg)
                 else None,
@@ -393,7 +428,11 @@ def analog_tile_linear_vectorized(
                     noises, dim=-2
                 )
 
-            adc_clip = _adc_clip_for_weight_mapping(cfg, weight_chunk, tile_axis=1)
+            adc_clip = _adc_clip_for_weight_mapping(
+                cfg,
+                weight_chunk,
+                tile_axis=1,
+            )
             if not _has_adc_code_nonidealities(cfg):
                 adc_step = cfg.adc_step
                 if adc_step is None:
@@ -408,6 +447,7 @@ def analog_tile_linear_vectorized(
                     bits=cfg.adc_bits,
                     step=adc_step,
                     gain_shift=cfg.adc_gain_shift,
+                    rounding=cfg.adc_rounding,
                 )
             else:
                 adc_result = adc_quantize(
@@ -417,6 +457,7 @@ def analog_tile_linear_vectorized(
                     clip=adc_clip,
                     step=cfg.adc_step,
                     gain_shift=cfg.adc_gain_shift,
+                    rounding=cfg.adc_rounding,
                     code_transform=code_transform,
                 )
             if adc_observer is not None:

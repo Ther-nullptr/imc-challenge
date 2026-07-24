@@ -54,12 +54,19 @@ Primary configuration:
 - ADC precision: one uniform low-bit ADC setting per run;
 - main ADC widths: 4, 6, and 8 bits;
 - row tiles: 128 primary, 32/64/256 ablation;
+- the generic hardware-`k` model uses the declared physical row count for every
+  tile, including a partially occupied final tile;
+- ADC code rounding is part of the graph contract and never changed silently;
 - all eligible `Linear` and `Conv2d` modules mapped;
 - no protected clean layers, mixed ADC precision, dynamic inference range,
   nonlinear inverse compensation, or separate digital LoRA output;
 - bias added after digital tile reconstruction;
 - static range and transfer state frozen before validation;
 - dynamic read state advances per read.
+
+Quantized coverage and physical mapping coverage are separate metrics. RAOQ-P
+keeps its published first/last digital exceptions while still quantizing those
+operators; RAOQ-G and the headline proposed rows map every eligible operator.
 
 W6A6 is a secondary stress setting after the W8A8/ADC6 method is locked. W4A4
 is a failure-boundary experiment and does not need to meet the near-baseline
@@ -118,28 +125,49 @@ for RAOQ-G+EGC, is insufficient.
 RAOQ-P follows the published ResNet-50 W8A8 recipe: a 40-epoch LSQ+ stage
 without ADC quantization uses batch 256, SGD with momentum 0.9 and weight decay
 `1e-4`, initial learning rate `0.002` with cosine annealing, and the layer-summed
-quantized-weight kurtosis penalty with `lambda_kappa=0.00011`. A second 40-epoch
-stage starts from that checkpoint, enables the paper-compatible static ADC
-model and A-shift, and uses the target ADC loss plus one uniformly sampled
-BitAug loss from offsets `{-1,+1,+2}`. `lambda_b` starts at 1 and follows a
-cosine schedule to zero. Published per-tensor CNN quantization and first/last
-layer mapping exceptions are retained and reported, so RAOQ-P is a reproduction
-check rather than a coverage-matched competitor.
+quantized-weight kurtosis penalty with `lambda_kappa=0.00011`. The penalty is
+computed from the active LSQ-quantized `QW`, with population standard deviation,
+rather than a second dynamic-absmax quantizer. Its per-tensor affine activation
+quantizer `QX(x; sx, beta)` is MSE-initialized and learned in this stage. A
+second 40-epoch stage starts from that exact checkpoint, changes the array
+operand to `QX(x)-2^(bx-1)`, and applies the corresponding digital offset
+correction; it does not calibrate a new activation quantizer. The ADC uses the paper's
+`clip(floor(y/delta_a), -2^(ba-1), 2^(ba-1)-1)` and physical-array
+`delta_a` derived from `k=4`. The target ADC loss is combined with one
+uniformly sampled BitAug loss from offsets `{-1,+1,+2}`; `lambda_b` starts at 1
+and follows a cosine schedule to zero. Published per-tensor CNN quantization,
+512-row hardware setting, and first/last layer mapping exceptions are retained
+and reported, so RAOQ-P is a reproduction check rather than a coverage-matched
+competitor.
 
 RAOQ-G preserves the two-stage algorithm but replaces only the deployment
 contract. Its clean-Q stage and all direct methods use the same W8A8 operand
 quantizers, all-eligible mapping, data order, optimizer budget, task/KD loss, and
 saved initialization state. The state path and SHA-256 are recorded in every
 stage-two artifact. W-reshape is a layer sum in stage one. Stage two uses the
-declared generic graph, one uniform target ADC width, semantically valid static
-A-shift, and one uniformly sampled neighboring BitAug precision per iteration;
+declared generic graph, one uniform target ADC width, floor rounding, a
+physical `tile_rows` value in the hardware-`k` equation, semantically valid
+static A-shift, and one uniformly sampled neighboring BitAug precision per iteration;
 for target ADC6 the candidates are ADC5/7/8. The target remains ADC6 at
 deployment, so this training augmentation is not mixed-ADC inference.
 
-When A-shift is enabled only in stage two, its affine bounds are calibrated on
-training data while the hashed stage-one static input ranges are preserved
-exactly. Full activation-range recalibration is forbidden because it changes
-the operand graph and confounds RAOQ components with a new range policy.
+The executable protocol exposes these as distinct, mutually checked variants:
+`published` requires first/last digital exceptions and 512 physical rows in
+the ADC stage; `coverage_matched` rejects those exceptions and uses the generic
+row count declared for every direct method. Both require hardware `k=4`.
+
+At the stage boundary, the final clean-stage activation-quantizer hash must
+equal the initial ADC-stage hash. Enabling A-shift changes only the code shift
+and digital reconstruction. Any new affine-bound or symmetric-range
+calibration is forbidden because it changes `QX` and confounds RAOQ with a new
+operand quantizer. LSQ/LSQ+ parameter gradients use `1/sqrt(N_F Q_P)` scaling.
+Positive steps use the equivalent coordinate `s=exp(rho)` and quantizer
+parameters use independently declared, zero-weight-decay optimizer groups.
+This is a numerical implementation control, not a method component; its
+learning-rate factors must be locked before V3. The schema-v3 stage hash
+includes these scale coordinates and the mapped/digital execution path.
+Small-batch pilots may linearly scale the learning rate, but such runs are
+screening diagnostics and never count as the published RAOQ-P schedule.
 
 Formal ranking additionally matches the number of differentiated forwards.
 Until that compute-matched control is present, a native two-forward RAOQ-G
@@ -199,7 +227,9 @@ Run dense ablations on DeiT-Tiny and confirm the principal trend on ResNet-50:
     graph-conditioned QAT where the model family supports it.
 
 Required mechanism plots report top-1 gap, saturation, code utilization,
-conversion NMSE/SQNR, and the upper tail of per-example hardware-excess CE.
+conversion NMSE/SQNR, signed mean ADC error in LSB, and the upper tail of
+per-example hardware-excess CE. Floor-versus-nearest is a mechanism control:
+nearest is not labeled RAOQ, and neither control may change the physical range.
 
 ## 8. RQ3: Transfer
 

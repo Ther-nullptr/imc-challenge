@@ -11,6 +11,8 @@ venv/
 # Local datasets and large experiment runs
 /data/
 /results/runs*/
+/results/construct_validity/
+/results/raoq_protocol_pilots/
 *.ckpt
 *.pt
 *.pth

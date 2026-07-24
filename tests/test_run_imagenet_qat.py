@@ -85,6 +85,539 @@ def test_make_qat_config_exposes_raoq_activation_shift_baseline():
     assert cfg.raoq_a_shift_patterns == (r"mlp\.fc2$",)
 
 
+def test_make_qat_config_exposes_raoq_clean_affine_quantizer():
+    parser = run_imagenet_qat.build_argparser()
+    args = parser.parse_args(
+        [
+            "--backend",
+            "fake",
+            "--raoq-affine-activation",
+            "--raoq-learnable-affine",
+            "--raoq-affine-init",
+            "mse_grid",
+            "--raoq-a-shift-layer-patterns",
+            r"mlp\.fc2$",
+        ]
+    )
+
+    cfg = run_imagenet_qat.make_qat_config(args, alpha=0.0)
+
+    assert cfg.raoq_affine_activation is True
+    assert cfg.raoq_affine_learnable is True
+    assert cfg.raoq_affine_init == "mse_grid"
+    assert cfg.raoq_a_shift is False
+    assert cfg.raoq_a_shift_patterns == (r"mlp\.fc2$",)
+
+
+def test_make_qat_config_exposes_weight_quantization_granularity():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
+            "--weight-quantization-granularity",
+            "tensor",
+            "--weight-quantizer",
+            "lsq_plus",
+            "--digital-boundary-layers",
+        ]
+    )
+
+    cfg = run_imagenet_qat.make_qat_config(args, alpha=0.0)
+
+    assert cfg.weight_quantization_granularity == "tensor"
+    assert cfg.weight_quantizer == "lsq_plus"
+    assert args.digital_boundary_layers is True
+
+
+def test_raoq_clean_protocol_requires_affine_quantization_without_shift():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
+            "--raoq-protocol-stage",
+            "clean",
+            "--mode",
+            "qat_finetune",
+            "--backend",
+            "fake",
+            "--linear-input-granularity",
+            "static",
+            "--weight-quantization-granularity",
+            "tensor",
+            "--weight-quantizer",
+            "lsq_plus",
+            "--digital-boundary-layers",
+            "--raoq-affine-activation",
+            "--raoq-learnable-affine",
+            "--raoq-affine-init",
+            "mse_grid",
+        ]
+    )
+
+    run_imagenet_qat.validate_raoq_protocol(args)
+
+
+def test_raoq_coverage_matched_protocol_requires_all_eligible_mapping():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
+            "--raoq-protocol-stage",
+            "clean",
+            "--raoq-protocol-variant",
+            "coverage_matched",
+            "--mode",
+            "qat_finetune",
+            "--backend",
+            "fake",
+            "--linear-input-granularity",
+            "static",
+            "--weight-quantization-granularity",
+            "tensor",
+            "--weight-quantizer",
+            "lsq_plus",
+            "--raoq-affine-activation",
+            "--raoq-learnable-affine",
+            "--raoq-affine-init",
+            "mse_grid",
+        ]
+    )
+
+    run_imagenet_qat.validate_raoq_protocol(args)
+
+
+def test_raoq_coverage_matched_protocol_rejects_digital_boundary_exceptions():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
+            "--raoq-protocol-stage",
+            "clean",
+            "--raoq-protocol-variant",
+            "coverage_matched",
+            "--mode",
+            "qat_finetune",
+            "--backend",
+            "fake",
+            "--linear-input-granularity",
+            "static",
+            "--weight-quantization-granularity",
+            "tensor",
+            "--weight-quantizer",
+            "lsq_plus",
+            "--digital-boundary-layers",
+            "--raoq-affine-activation",
+            "--raoq-learnable-affine",
+            "--raoq-affine-init",
+            "mse_grid",
+        ]
+    )
+
+    with pytest.raises(ValueError, match="all eligible layers mapped"):
+        run_imagenet_qat.validate_raoq_protocol(args)
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "message"),
+    [
+        (["--raoq-a-shift"], "without A-shift"),
+        (["--backend", "aimc"], "backend=fake"),
+    ],
+)
+def test_raoq_clean_protocol_rejects_quantizer_contract_mismatch(extra_args, message):
+    base = [
+        "--raoq-protocol-stage",
+        "clean",
+        "--mode",
+        "qat_finetune",
+        "--backend",
+        "fake",
+        "--linear-input-granularity",
+        "static",
+        "--weight-quantization-granularity",
+        "tensor",
+        "--weight-quantizer",
+        "lsq_plus",
+        "--digital-boundary-layers",
+        "--raoq-affine-activation",
+        "--raoq-learnable-affine",
+        "--raoq-affine-init",
+        "mse_grid",
+    ]
+    if extra_args == ["--backend", "aimc"]:
+        base[base.index("fake")] = "aimc"
+        extra_args = []
+    args = run_imagenet_qat.build_argparser().parse_args(base + extra_args)
+
+    with pytest.raises(ValueError, match=message):
+        run_imagenet_qat.validate_raoq_protocol(args)
+
+
+def test_raoq_clean_protocol_rejects_missing_affine_quantizer():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
+            "--raoq-protocol-stage",
+            "clean",
+            "--mode",
+            "qat_finetune",
+            "--backend",
+            "fake",
+            "--linear-input-granularity",
+            "static",
+        ]
+    )
+
+    with pytest.raises(ValueError, match="affine activation"):
+        run_imagenet_qat.validate_raoq_protocol(args)
+
+
+def test_raoq_clean_protocol_rejects_fixed_affine_quantizer():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
+            "--raoq-protocol-stage",
+            "clean",
+            "--mode",
+            "qat_finetune",
+            "--backend",
+            "fake",
+            "--linear-input-granularity",
+            "static",
+            "--raoq-affine-activation",
+        ]
+    )
+
+    with pytest.raises(ValueError, match="learnable"):
+        run_imagenet_qat.validate_raoq_protocol(args)
+
+
+def test_raoq_clean_protocol_rejects_minmax_affine_initialization():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
+            "--raoq-protocol-stage",
+            "clean",
+            "--mode",
+            "qat_finetune",
+            "--backend",
+            "fake",
+            "--linear-input-granularity",
+            "static",
+            "--raoq-affine-activation",
+            "--raoq-learnable-affine",
+        ]
+    )
+
+    with pytest.raises(ValueError, match="MSE"):
+        run_imagenet_qat.validate_raoq_protocol(args)
+
+
+def test_raoq_protocol_rejects_per_channel_cnn_weights():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
+            "--raoq-protocol-stage",
+            "clean",
+            "--mode",
+            "qat_finetune",
+            "--backend",
+            "fake",
+            "--linear-input-granularity",
+            "static",
+            "--raoq-affine-activation",
+            "--raoq-learnable-affine",
+            "--raoq-affine-init",
+            "mse_grid",
+            "--weight-quantization-granularity",
+            "channel",
+        ]
+    )
+
+    with pytest.raises(ValueError, match="per-tensor weights"):
+        run_imagenet_qat.validate_raoq_protocol(args)
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "message"),
+    [
+        (["--digital-boundary-layers"], "LSQ\\+ weight quantization"),
+        (["--weight-quantizer", "lsq_plus"], "digital boundary layers"),
+    ],
+)
+def test_raoq_protocol_rejects_missing_weight_or_boundary_contract(extra_args, message):
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
+            "--raoq-protocol-stage",
+            "clean",
+            "--mode",
+            "qat_finetune",
+            "--backend",
+            "fake",
+            "--linear-input-granularity",
+            "static",
+            "--weight-quantization-granularity",
+            "tensor",
+            "--raoq-affine-activation",
+            "--raoq-learnable-affine",
+            "--raoq-affine-init",
+            "mse_grid",
+            *extra_args,
+        ]
+    )
+
+    with pytest.raises(ValueError, match=message):
+        run_imagenet_qat.validate_raoq_protocol(args)
+
+
+def test_raoq_adc_protocol_locks_clean_checkpoint_quantizer():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
+            "--raoq-protocol-stage",
+            "adc",
+            "--mode",
+            "qat_finetune",
+            "--backend",
+            "aimc",
+            "--linear-input-granularity",
+            "static",
+            "--weight-quantization-granularity",
+            "tensor",
+            "--weight-quantizer",
+            "lsq_plus",
+            "--digital-boundary-layers",
+            "--raoq-affine-activation",
+            "--raoq-learnable-affine",
+            "--raoq-affine-init",
+            "mse_grid",
+            "--raoq-a-shift",
+            "--static-input-range-source",
+            "checkpoint",
+            "--initial-model-state",
+            "clean-raoq.pt",
+            "--adc-bits",
+            "6",
+            "--adc-mode",
+            "fixed",
+            "--adc-rounding",
+            "floor",
+            "--adc-hardware-k",
+            "4.0",
+            "--adc-range-model",
+            "mapped",
+            "--tile-rows",
+            "512",
+        ]
+    )
+
+    run_imagenet_qat.validate_raoq_protocol(args)
+
+
+def test_raoq_adc_eval_protocol_replays_without_training():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
+            "--raoq-protocol-stage",
+            "adc_eval",
+            "--mode",
+            "ptq_eval",
+            "--backend",
+            "aimc",
+            "--linear-input-granularity",
+            "static",
+            "--weight-quantization-granularity",
+            "tensor",
+            "--weight-quantizer",
+            "lsq_plus",
+            "--digital-boundary-layers",
+            "--raoq-affine-activation",
+            "--raoq-learnable-affine",
+            "--raoq-affine-init",
+            "mse_grid",
+            "--raoq-a-shift",
+            "--static-input-range-source",
+            "checkpoint",
+            "--initial-model-state",
+            "clean-raoq.pt",
+            "--adc-bits",
+            "6",
+            "--adc-mode",
+            "fixed",
+            "--adc-rounding",
+            "floor",
+            "--adc-hardware-k",
+            "4.0",
+            "--adc-range-model",
+            "mapped",
+            "--tile-rows",
+            "512",
+        ]
+    )
+
+    run_imagenet_qat.validate_raoq_protocol(args)
+
+
+def test_raoq_adc_protocol_rejects_range_recalibration():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
+            "--raoq-protocol-stage",
+            "adc",
+            "--mode",
+            "qat_finetune",
+            "--backend",
+            "aimc",
+            "--linear-input-granularity",
+            "static",
+            "--weight-quantization-granularity",
+            "tensor",
+            "--weight-quantizer",
+            "lsq_plus",
+            "--digital-boundary-layers",
+            "--raoq-affine-activation",
+            "--raoq-learnable-affine",
+            "--raoq-affine-init",
+            "mse_grid",
+            "--raoq-a-shift",
+            "--static-input-range-source",
+            "checkpoint",
+            "--calibrate-raoq-a-shift-ranges",
+            "--initial-model-state",
+            "clean-raoq.pt",
+            "--adc-bits",
+            "6",
+            "--adc-mode",
+            "fixed",
+            "--adc-rounding",
+            "floor",
+            "--adc-hardware-k",
+            "4.0",
+            "--adc-range-model",
+            "mapped",
+        ]
+    )
+
+    with pytest.raises(ValueError, match="must not recalibrate"):
+        run_imagenet_qat.validate_raoq_protocol(args)
+
+
+def test_raoq_published_adc_protocol_requires_512_physical_rows():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
+            "--raoq-protocol-stage",
+            "adc",
+            "--mode",
+            "qat_finetune",
+            "--backend",
+            "aimc",
+            "--linear-input-granularity",
+            "static",
+            "--weight-quantization-granularity",
+            "tensor",
+            "--weight-quantizer",
+            "lsq_plus",
+            "--digital-boundary-layers",
+            "--raoq-affine-activation",
+            "--raoq-learnable-affine",
+            "--raoq-affine-init",
+            "mse_grid",
+            "--raoq-a-shift",
+            "--static-input-range-source",
+            "checkpoint",
+            "--initial-model-state",
+            "clean-raoq.pt",
+            "--adc-bits",
+            "8",
+            "--adc-mode",
+            "fixed",
+            "--adc-rounding",
+            "floor",
+            "--adc-hardware-k",
+            "4.0",
+            "--adc-range-model",
+            "mapped",
+            "--tile-rows",
+            "128",
+        ]
+    )
+
+    with pytest.raises(ValueError, match="512 physical rows"):
+        run_imagenet_qat.validate_raoq_protocol(args)
+
+
+def test_raoq_adc_protocol_rejects_nonpublished_hardware_k():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
+            "--raoq-protocol-stage",
+            "adc",
+            "--raoq-protocol-variant",
+            "coverage_matched",
+            "--mode",
+            "qat_finetune",
+            "--backend",
+            "aimc",
+            "--linear-input-granularity",
+            "static",
+            "--weight-quantization-granularity",
+            "tensor",
+            "--weight-quantizer",
+            "lsq_plus",
+            "--raoq-affine-activation",
+            "--raoq-learnable-affine",
+            "--raoq-affine-init",
+            "mse_grid",
+            "--raoq-a-shift",
+            "--static-input-range-source",
+            "checkpoint",
+            "--initial-model-state",
+            "clean-raoq.pt",
+            "--adc-bits",
+            "8",
+            "--adc-mode",
+            "fixed",
+            "--adc-rounding",
+            "floor",
+            "--adc-hardware-k",
+            "3.0",
+            "--adc-range-model",
+            "mapped",
+        ]
+    )
+
+    with pytest.raises(ValueError, match="hardware k=4"):
+        run_imagenet_qat.validate_raoq_protocol(args)
+
+
+def test_raoq_coverage_matched_adc_allows_declared_generic_rows():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
+            "--raoq-protocol-stage",
+            "adc",
+            "--raoq-protocol-variant",
+            "coverage_matched",
+            "--mode",
+            "qat_finetune",
+            "--backend",
+            "aimc",
+            "--linear-input-granularity",
+            "static",
+            "--weight-quantization-granularity",
+            "tensor",
+            "--weight-quantizer",
+            "lsq_plus",
+            "--raoq-affine-activation",
+            "--raoq-learnable-affine",
+            "--raoq-affine-init",
+            "mse_grid",
+            "--raoq-a-shift",
+            "--static-input-range-source",
+            "checkpoint",
+            "--initial-model-state",
+            "clean-raoq.pt",
+            "--adc-bits",
+            "6",
+            "--adc-mode",
+            "fixed",
+            "--adc-rounding",
+            "floor",
+            "--adc-hardware-k",
+            "4.0",
+            "--adc-range-model",
+            "mapped",
+            "--tile-rows",
+            "128",
+        ]
+    )
+
+    run_imagenet_qat.validate_raoq_protocol(args)
+
+
 def test_make_qat_config_supports_unquantized_float_baseline():
     parser = run_imagenet_qat.build_argparser()
     args = parser.parse_args(["--backend", "float"])
@@ -126,6 +659,32 @@ def test_make_qat_config_exposes_jia_bpbs_datapath():
     assert cfg.adc_inl_std_lsb == 0.5
 
 
+def test_make_qat_config_rejects_generic_hardware_k_for_jia_bpbs():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
+            "--aimc-datapath",
+            "jia_bpbs",
+            "--adc-hardware-k",
+            "4.0",
+        ]
+    )
+
+    with pytest.raises(ValueError, match="hardware k"):
+        run_imagenet_qat.make_qat_config(args, alpha=0.0)
+
+
+def test_make_qat_config_rejects_hardware_k_outside_mapped_range():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
+            "--adc-hardware-k",
+            "4.0",
+        ]
+    )
+
+    with pytest.raises(ValueError, match="mapped ADC ranges"):
+        run_imagenet_qat.make_qat_config(args, alpha=0.0)
+
+
 def test_make_qat_config_exposes_mapped_range_contract():
     parser = run_imagenet_qat.build_argparser()
     args = parser.parse_args(
@@ -149,6 +708,14 @@ def test_make_qat_config_exposes_mapped_range_contract():
     assert cfg.adc_range_model == "mapped"
     assert cfg.adc_clip == 4.0
     assert cfg.generic_max_partial_elements == 12345
+
+
+def test_make_qat_config_exposes_adc_rounding_semantics():
+    args = run_imagenet_qat.build_argparser().parse_args(["--adc-rounding", "floor"])
+
+    cfg = run_imagenet_qat.make_qat_config(args, alpha=0.0)
+
+    assert cfg.adc_rounding == "floor"
 
 
 def test_make_qat_config_rejects_mapped_range_without_static_input():
@@ -189,6 +756,36 @@ def test_weight_kurtosis_loss_supports_raoq_layer_sum():
     summed_loss = run_imagenet_qat.weight_kurtosis_loss(model, reduction="sum")
 
     torch.testing.assert_close(summed_loss, 2.0 * mean_loss)
+
+
+def test_weight_kurtosis_loss_uses_active_lsq_quantizer_and_population_std():
+    model = torch.nn.Sequential(torch.nn.Linear(4, 1, bias=False))
+    with torch.no_grad():
+        model[0].weight.copy_(torch.tensor([[-1.5, -0.5, 0.5, 1.5]]))
+    run_imagenet_qat.wrap_qat_model(
+        model,
+        run_imagenet_qat.QATConfig(
+            input_bits=4,
+            weight_bits=3,
+            weight_quantization_granularity="tensor",
+            weight_quantizer="lsq_plus",
+            backend="fake",
+            fast_ops=False,
+        ),
+    )
+    wrapper = model[0]
+    with torch.no_grad():
+        wrapper._lsq_weight_scale.fill_(0.4)
+    quantized = wrapper._quantize_weight(wrapper.module.weight)
+    centered = quantized - quantized.mean()
+    expected = (centered / centered.std(unbiased=False)).pow(4).mean()
+
+    actual = run_imagenet_qat.weight_kurtosis_loss(model)
+    actual.backward()
+
+    torch.testing.assert_close(actual, expected)
+    assert wrapper._lsq_weight_scale.grad is not None
+    assert torch.isfinite(wrapper._lsq_weight_scale.grad).all()
 
 
 def test_raoq_bitaug_cosine_weight_reaches_zero_at_last_step():
@@ -1502,6 +2099,51 @@ def test_build_runtime_row_rejects_nonpositive_elapsed_time():
         )
 
 
+def test_execution_path_coverage_separates_quantized_and_mapped_macs():
+    coverage_details = {
+        "quantizable_modules": 3,
+        "quantizable_parameters": 60,
+        "profiled_macs": 600,
+        "layers": [
+            {
+                "layer_name": "first",
+                "wrapped": True,
+                "parameters": 10,
+                "macs": 100,
+            },
+            {
+                "layer_name": "body",
+                "wrapped": True,
+                "parameters": 40,
+                "macs": 480,
+            },
+            {
+                "layer_name": "last",
+                "wrapped": True,
+                "parameters": 10,
+                "macs": 20,
+            },
+        ],
+    }
+
+    result = run_imagenet_qat.execution_path_coverage(
+        coverage_details,
+        digital_layer_names=("first", "last"),
+    )
+
+    assert result == {
+        "mapped_modules": 1,
+        "mapped_module_ratio": pytest.approx(1 / 3),
+        "mapped_parameters": 40,
+        "mapped_parameter_ratio": pytest.approx(2 / 3),
+        "mapped_macs": 480,
+        "mapped_mac_ratio": pytest.approx(0.8),
+        "digital_quantized_modules": 2,
+        "digital_quantized_parameters": 20,
+        "digital_quantized_macs": 120,
+    }
+
+
 def test_make_optimizer_supports_raoq_style_sgd():
     parameter = torch.nn.Parameter(torch.tensor(1.0))
 
@@ -1517,6 +2159,44 @@ def test_make_optimizer_supports_raoq_style_sgd():
     assert optimizer.param_groups[0]["lr"] == pytest.approx(0.002)
     assert optimizer.param_groups[0]["momentum"] == pytest.approx(0.9)
     assert optimizer.param_groups[0]["weight_decay"] == pytest.approx(1e-4)
+
+
+def test_qat_optimizer_groups_separate_positive_scales_from_weight_decay():
+    model = torch.nn.Sequential(torch.nn.Linear(4, 3))
+    run_imagenet_qat.wrap_qat_model(
+        model,
+        run_imagenet_qat.QATConfig(
+            backend="fake",
+            weight_quantizer="lsq_plus",
+            scale_parameterization="log",
+            linear_input_granularity="static",
+            raoq_affine_activation=True,
+            raoq_affine_learnable=True,
+        ),
+    )
+
+    groups = run_imagenet_qat.qat_optimizer_parameter_groups(
+        model,
+        classifier_only=False,
+        base_lr=0.002,
+        weight_scale_lr_factor=0.01,
+        activation_qparam_lr_factor=2.0,
+    )
+    optimizer = run_imagenet_qat.make_optimizer(
+        groups,
+        name="sgd",
+        lr=0.002,
+        momentum=0.9,
+        weight_decay=1e-4,
+    )
+    by_name = {group["group_name"]: group for group in optimizer.param_groups}
+
+    assert by_name["model"]["lr"] == pytest.approx(0.002)
+    assert by_name["model"]["weight_decay"] == pytest.approx(1e-4)
+    assert by_name["weight_scale"]["lr"] == pytest.approx(0.00002)
+    assert by_name["weight_scale"]["weight_decay"] == 0.0
+    assert by_name["activation_qparam"]["lr"] == pytest.approx(0.004)
+    assert by_name["activation_qparam"]["weight_decay"] == 0.0
 
 
 def test_cosine_scheduler_reaches_zero_at_locked_step_budget():

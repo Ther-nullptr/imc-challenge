@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import hashlib
+import json
 import math
 import re
 from typing import Literal
@@ -30,23 +32,57 @@ from .quantization import (
     dequantize_symmetric,
     fake_quantize,
     fake_quantize_static_range,
+    lsq_weight_fake_quantize,
     quantize_symmetric,
     raoq_activation_shift,
 )
 from .random_state import LayerRandomStream
 
 
+def _lsq_plus_weight_scale_initialization(
+    weight: torch.Tensor,
+    bits: int,
+    *,
+    per_channel_axis: int | None,
+) -> torch.Tensor:
+    if bits <= 1:
+        raise ValueError("bits must be greater than one")
+    working = weight.detach().to(torch.float32)
+    if per_channel_axis is None:
+        mean = working.mean()
+        std = working.std(unbiased=False)
+    else:
+        axis = (
+            per_channel_axis
+            if per_channel_axis >= 0
+            else working.ndim + per_channel_axis
+        )
+        reduce_dims = tuple(dim for dim in range(working.ndim) if dim != axis)
+        mean = working.mean(dim=reduce_dims)
+        std = working.std(dim=reduce_dims, unbiased=False)
+    bound = torch.maximum((mean - 3.0 * std).abs(), (mean + 3.0 * std).abs())
+    return (bound / (1 << (bits - 1))).clamp_min(1e-12)
+
+
 @dataclass(frozen=True)
 class QATConfig:
     input_bits: int = 8
     weight_bits: int = 8
+    weight_quantization_granularity: Literal["tensor", "channel"] = "channel"
+    weight_quantizer: Literal["absmax_ste", "lsq_plus"] = "absmax_ste"
+    scale_parameterization: Literal["direct", "log"] = "direct"
     linear_input_granularity: Literal["tensor", "row", "static"] = "tensor"
+    raoq_affine_activation: bool = False
+    raoq_affine_learnable: bool = False
+    raoq_affine_init: Literal["minmax", "mse_grid"] = "minmax"
     raoq_a_shift: bool = False
     raoq_a_shift_patterns: tuple[str, ...] = ()
     adc_bits: int | None = None
     adc_mode: Literal["dynamic", "fixed"] = "dynamic"
+    adc_rounding: Literal["nearest", "floor"] = "nearest"
     adc_clip: float | None = None
     adc_step: float | None = None
+    adc_hardware_k: float | None = None
     adc_range_model: Literal["absolute", "mapped"] = "absolute"
     backend: Literal["float", "fake", "aimc", "dimc"] = "fake"
     aimc_datapath: Literal["generic_tile", "jia_bpbs"] = "generic_tile"
@@ -86,6 +122,7 @@ class QATWrapper(nn.Module):
         self.module = module
         self.config = config
         self.layer_name = layer_name
+        self.execution_path: Literal["mapped", "digital"] = "mapped"
         self._random_stream_key = (config.seed, layer_name)
         self._hardware_random_stream = LayerRandomStream(config.seed, layer_name)
         self._hardware_random_streams = {
@@ -114,11 +151,44 @@ class QATWrapper(nn.Module):
             torch.tensor(float("nan"), dtype=torch.float32, device=buffer_device),
             persistent=True,
         )
+        self._raoq_affine_scale = nn.Parameter(
+            torch.tensor(float("nan"), dtype=torch.float32, device=buffer_device)
+        )
+        self._raoq_affine_offset = nn.Parameter(
+            torch.tensor(float("nan"), dtype=torch.float32, device=buffer_device)
+        )
+        weight_axis = None if config.weight_quantization_granularity == "tensor" else 0
+        scale_parameterization_code = {"direct": 0, "log": 1}.get(
+            config.scale_parameterization
+        )
+        if scale_parameterization_code is None:
+            raise ValueError(
+                f"unsupported scale parameterization: {config.scale_parameterization}"
+            )
+        self.register_buffer(
+            "_scale_parameterization_code",
+            torch.tensor(
+                scale_parameterization_code,
+                dtype=torch.int8,
+                device=buffer_device,
+            ),
+            persistent=True,
+        )
+        initial_weight_scale = _lsq_plus_weight_scale_initialization(
+            module.weight,
+            config.weight_bits,
+            per_channel_axis=weight_axis,
+        ).to(device=buffer_device)
+        if config.scale_parameterization == "log":
+            initial_weight_scale = initial_weight_scale.log()
+        self._lsq_weight_scale = nn.Parameter(initial_weight_scale)
+        self._lsq_weight_scale_loaded_from_checkpoint = False
         self._input_range_calibrating = False
         self._input_range_preserved_during_calibration = False
         self._input_range_std_alpha = 0.0
         self._input_range_quantile = 1.0
         self._input_range_max_samples = 262_144
+        self._raoq_affine_samples: torch.Tensor | None = None
         smoothquant_features = (
             module.in_features if isinstance(module, nn.Linear) else 0
         )
@@ -150,8 +220,15 @@ class QATWrapper(nn.Module):
                 return getattr(module, name)
             raise exc
 
-    def _cim_config(self) -> CIMConfig:
+    def _cim_config(self, mapped_weight: torch.Tensor | None = None) -> CIMConfig:
         cfg = self.config
+        adc_weight_range = None
+        if cfg.adc_hardware_k is not None and mapped_weight is not None:
+            if cfg.weight_quantizer == "lsq_plus":
+                qmax = (1 << (cfg.weight_bits - 1)) - 1
+                adc_weight_range = self.get_lsq_weight_scale().detach() * qmax
+            else:
+                adc_weight_range = mapped_weight.detach().abs().amax()
         return CIMConfig(
             aimc_datapath=cfg.aimc_datapath,
             generic_implementation=cfg.generic_implementation,
@@ -162,10 +239,18 @@ class QATWrapper(nn.Module):
             linear_input_granularity=cfg.linear_input_granularity,
             adc_bits=cfg.adc_bits,
             adc_mode=cfg.adc_mode,
+            adc_rounding=cfg.adc_rounding,
             adc_clip=cfg.adc_clip,
             adc_step=cfg.adc_step,
+            adc_hardware_k=cfg.adc_hardware_k,
             adc_range_model=cfg.adc_range_model,
             adc_input_range=self._mapped_adc_input_range(),
+            adc_weight_range=adc_weight_range,
+            adc_input_code_ratio=(
+                ((1 << cfg.input_bits) - 1) / (1 << (cfg.input_bits - 1))
+                if self._uses_raoq_a_shift()
+                else 1.0
+            ),
             adc_gain_shift=self.get_adc_gain_shift(),
             alpha=cfg.alpha,
             granularity=cfg.cubic_granularity,
@@ -210,6 +295,11 @@ class QATWrapper(nn.Module):
             self._input_range.fill_(float("nan"))
         self._raoq_a_shift_min.fill_(float("nan"))
         self._raoq_a_shift_max.fill_(float("nan"))
+        self._raoq_affine_samples = None
+        if self.config.raoq_affine_learnable:
+            with torch.no_grad():
+                self._raoq_affine_scale.fill_(float("nan"))
+                self._raoq_affine_offset.fill_(float("nan"))
         self._input_range_calibrating = True
         self._input_range_preserved_during_calibration = preserve_input_range
         self._input_range_std_alpha = float(std_alpha)
@@ -222,12 +312,41 @@ class QATWrapper(nn.Module):
         self._input_range_calibrating = False
         if not torch.isfinite(self._input_range):
             raise RuntimeError(f"input range was not calibrated for {self.layer_name}")
-        if self._uses_raoq_a_shift():
+        if self._uses_raoq_affine_activation():
             minimum, maximum = self.get_raoq_a_shift_range()
             if maximum <= minimum:
                 raise RuntimeError(
-                    f"RAOQ A-shift range is degenerate for {self.layer_name}"
+                    f"RAOQ affine activation range is degenerate for {self.layer_name}"
                 )
+            if self.config.raoq_affine_learnable:
+                qmax = (1 << self.config.input_bits) - 1
+                if self.config.raoq_affine_init == "mse_grid":
+                    if self._raoq_affine_samples is None:
+                        raise RuntimeError(
+                            f"RAOQ MSE initialization has no samples for {self.layer_name}"
+                        )
+                    scale, offset = _mse_grid_affine_parameters(
+                        self._raoq_affine_samples,
+                        self.config.input_bits,
+                    )
+                    minimum = float(offset.item())
+                    maximum = float((offset + qmax * scale).item())
+                    self._raoq_a_shift_min.copy_(offset)
+                    self._raoq_a_shift_max.copy_(offset + qmax * scale)
+                elif self.config.raoq_affine_init == "minmax":
+                    scale = self._raoq_a_shift_min.new_tensor(
+                        (maximum - minimum) / qmax
+                    )
+                    offset = self._raoq_a_shift_min
+                else:
+                    raise ValueError(
+                        f"unsupported RAOQ affine initialization: "
+                        f"{self.config.raoq_affine_init}"
+                    )
+                with torch.no_grad():
+                    self._store_positive_scale(self._raoq_affine_scale, scale)
+                    self._raoq_affine_offset.copy_(offset)
+        self._raoq_affine_samples = None
         self._input_range_preserved_during_calibration = False
 
     def get_input_range(self) -> float:
@@ -247,12 +366,112 @@ class QATWrapper(nn.Module):
             float(self._raoq_a_shift_max.item()),
         )
 
-    def _uses_raoq_a_shift(self) -> bool:
+    def get_raoq_affine_parameters(self) -> tuple[torch.Tensor, torch.Tensor]:
+        if not torch.isfinite(self._raoq_affine_scale) or not torch.isfinite(
+            self._raoq_affine_offset
+        ):
+            raise RuntimeError(
+                f"RAOQ affine parameters are non-finite or uninitialized for "
+                f"{self.layer_name}"
+            )
+        return (
+            self._effective_positive_scale(
+                self._raoq_affine_scale, name="RAOQ affine scale"
+            ),
+            self._raoq_affine_offset,
+        )
+
+    def get_lsq_weight_scale(self) -> torch.Tensor:
+        if not torch.isfinite(self._lsq_weight_scale).all():
+            raise RuntimeError(
+                f"LSQ+ weight scale is non-finite or uninitialized for "
+                f"{self.layer_name}"
+            )
+        return self._effective_positive_scale(
+            self._lsq_weight_scale, name="LSQ+ weight scale"
+        )
+
+    def _effective_positive_scale(
+        self,
+        parameter: torch.Tensor,
+        *,
+        name: str,
+    ) -> torch.Tensor:
+        if self.config.scale_parameterization == "log":
+            scale = parameter.exp()
+            if not torch.isfinite(scale).all() or torch.any(scale <= 0.0):
+                raise RuntimeError(
+                    f"{name} overflowed or underflowed for {self.layer_name}"
+                )
+            return scale
+        if self.config.scale_parameterization == "direct":
+            return parameter.abs().clamp_min(1e-12)
+        raise ValueError(
+            f"unsupported scale parameterization: {self.config.scale_parameterization}"
+        )
+
+    def _store_positive_scale(
+        self,
+        parameter: torch.Tensor,
+        scale: torch.Tensor,
+    ) -> None:
+        positive = scale.detach().to(device=parameter.device, dtype=parameter.dtype)
+        if not torch.isfinite(positive).all() or torch.any(positive <= 0.0):
+            raise ValueError("quantization scale must be finite and positive")
+        if self.config.scale_parameterization == "log":
+            parameter.copy_(positive.log())
+            return
+        if self.config.scale_parameterization == "direct":
+            parameter.copy_(positive)
+            return
+        raise ValueError(
+            f"unsupported scale parameterization: {self.config.scale_parameterization}"
+        )
+
+    def _broadcast_lsq_weight_scale(self, weight: torch.Tensor) -> torch.Tensor:
+        scale = self.get_lsq_weight_scale()
+        if self.config.weight_quantization_granularity == "tensor":
+            return scale
+        return scale.reshape(scale.shape[0], *([1] * (weight.ndim - 1)))
+
+    def _weight_parameter_gradient_scale(self, weight: torch.Tensor) -> float:
+        qmax = (1 << (self.config.weight_bits - 1)) - 1
+        elements = weight.numel()
+        if self.config.weight_quantization_granularity == "channel":
+            elements //= weight.shape[0]
+        return 1.0 / math.sqrt(max(elements * qmax, 1))
+
+    def _quantize_weight(self, weight: torch.Tensor) -> torch.Tensor:
         cfg = self.config
-        return cfg.raoq_a_shift and (
+        if cfg.weight_quantizer == "absmax_ste":
+            return fake_quantize(
+                weight,
+                cfg.weight_bits,
+                per_channel_axis=self._weight_quantization_axis(),
+            )
+        if cfg.weight_quantizer != "lsq_plus":
+            raise ValueError(f"unsupported weight quantizer: {cfg.weight_quantizer}")
+        return lsq_weight_fake_quantize(
+            weight,
+            cfg.weight_bits,
+            scale=self._broadcast_lsq_weight_scale(weight),
+            parameter_gradient_scale=self._weight_parameter_gradient_scale(weight),
+        )
+
+    def _raoq_parameter_gradient_scale(self, x: torch.Tensor) -> float:
+        qmax = (1 << self.config.input_bits) - 1
+        return 1.0 / math.sqrt(max(x.numel() * qmax, 1))
+
+    def _uses_raoq_affine_activation(self) -> bool:
+        cfg = self.config
+        return (cfg.raoq_affine_activation or cfg.raoq_a_shift) and (
             not cfg.raoq_a_shift_patterns
             or _matches_name_pattern(self.layer_name, cfg.raoq_a_shift_patterns)
         )
+
+    def _uses_raoq_a_shift(self) -> bool:
+        cfg = self.config
+        return cfg.raoq_a_shift and self._uses_raoq_affine_activation()
 
     def _mapped_adc_input_range(self) -> torch.Tensor | None:
         cfg = self.config
@@ -260,6 +479,10 @@ class QATWrapper(nn.Module):
             return None
         if not self._uses_raoq_a_shift():
             return self._input_range
+        if cfg.raoq_affine_learnable:
+            scale, _ = self.get_raoq_affine_parameters()
+            center = 1 << (cfg.input_bits - 1)
+            return scale * center
         minimum, maximum = self.get_raoq_a_shift_range()
         qmax = (1 << cfg.input_bits) - 1
         center = 1 << (cfg.input_bits - 1)
@@ -269,7 +492,13 @@ class QATWrapper(nn.Module):
         working = x.detach().float()
         std = working.std() if working.numel() > 1 else working.new_zeros(())
         values = working.reshape(-1)
-        collect_raoq_range = self._uses_raoq_a_shift()
+        collect_raoq_range = self._uses_raoq_affine_activation()
+        if (
+            collect_raoq_range
+            and self.config.raoq_affine_learnable
+            and self.config.raoq_affine_init == "mse_grid"
+        ):
+            self._collect_raoq_affine_samples(values)
         if self._input_range_quantile == 1.0:
             absolute = values.abs()
             percentile = absolute.amax()
@@ -313,6 +542,15 @@ class QATWrapper(nn.Module):
                 upper = torch.maximum(upper, self._raoq_a_shift_max)
             self._raoq_a_shift_min.copy_(lower.to(self._raoq_a_shift_min))
             self._raoq_a_shift_max.copy_(upper.to(self._raoq_a_shift_max))
+
+    def _collect_raoq_affine_samples(self, values: torch.Tensor) -> None:
+        max_samples = min(self._input_range_max_samples, 16_384)
+        candidate = _evenly_spaced_sample(values, max_samples)
+        if self._raoq_affine_samples is None:
+            self._raoq_affine_samples = candidate
+            return
+        combined = torch.cat((self._raoq_affine_samples, candidate))
+        self._raoq_affine_samples = _evenly_spaced_sample(combined, max_samples)
 
     def start_smoothquant_calibration(self) -> None:
         alpha = self.config.smoothquant_alpha
@@ -384,9 +622,37 @@ class QATWrapper(nn.Module):
         unexpected_keys,
         error_msgs,
     ):
+        lsq_weight_scale_key = f"{prefix}_lsq_weight_scale"
+        scale_parameterization_key = f"{prefix}_scale_parameterization_code"
+        self._lsq_weight_scale_loaded_from_checkpoint = (
+            lsq_weight_scale_key in state_dict
+        )
+        expected_parameterization_code = {
+            "direct": 0,
+            "log": 1,
+        }[self.config.scale_parameterization]
+        if scale_parameterization_key in state_dict:
+            checkpoint_parameterization_code = int(
+                state_dict[scale_parameterization_key].item()
+            )
+            if checkpoint_parameterization_code != expected_parameterization_code:
+                error_msgs.append(
+                    f"scale parameterization mismatch for {self.layer_name}: "
+                    f"checkpoint code {checkpoint_parameterization_code}, "
+                    f"configured code {expected_parameterization_code}"
+                )
+        elif self.config.scale_parameterization == "log":
+            error_msgs.append(
+                f"checkpoint does not declare log scale parameterization for "
+                f"{self.layer_name}"
+            )
         legacy_optional_keys = (
             f"{prefix}_raoq_a_shift_min",
             f"{prefix}_raoq_a_shift_max",
+            f"{prefix}_raoq_affine_scale",
+            f"{prefix}_raoq_affine_offset",
+            lsq_weight_scale_key,
+            scale_parameterization_key,
         )
         super()._load_from_state_dict(
             state_dict,
@@ -539,6 +805,15 @@ class QATWrapper(nn.Module):
         clipped = flat.clamp(-threshold, threshold).reshape_as(weight).to(weight.dtype)
         return weight + (clipped - weight).detach() if ste else clipped
 
+    def _weight_quantization_axis(self) -> int | None:
+        if self.config.weight_quantization_granularity == "tensor":
+            return None
+        if self.config.weight_quantization_granularity != "channel":
+            raise ValueError(
+                "weight_quantization_granularity must be 'tensor' or 'channel'"
+            )
+        return 1 if isinstance(self.module, nn.ConvTranspose2d) else 0
+
     def materialize_weight_clipping(self) -> None:
         if not self.config.weight_clip_sigma:
             return
@@ -560,6 +835,7 @@ class QATWrapper(nn.Module):
             return F.linear(x, active_weight, self.module.bias)
         x, active_weight = self.smoothquant_operands(x, active_weight)
         active_weight = self._clipped_weight(active_weight, ste=True)
+        use_raoq_affine = self._uses_raoq_affine_activation()
         use_raoq_a_shift = self._uses_raoq_a_shift()
         if use_raoq_a_shift and (
             cfg.backend == "dimc" or cfg.aimc_datapath != "generic_tile"
@@ -580,23 +856,42 @@ class QATWrapper(nn.Module):
                 random_stream=self._random_stream(),
             )
         correction = None
-        if use_raoq_a_shift:
-            if cfg.linear_input_granularity == "static":
+        if use_raoq_affine:
+            use_learned_affine = (
+                cfg.raoq_affine_learnable
+                and cfg.linear_input_granularity == "static"
+                and not self._input_range_calibrating
+            )
+            if use_learned_affine:
+                scale, offset = self.get_raoq_affine_parameters()
+                shifted, affine_correction = raoq_activation_shift(
+                    x,
+                    cfg.input_bits,
+                    scale=scale,
+                    offset=offset,
+                    parameter_gradient_scale=self._raoq_parameter_gradient_scale(x),
+                )
+            elif cfg.linear_input_granularity == "static":
                 if self._input_range_calibrating:
                     self._update_input_range(x)
                 minimum, maximum = self.get_raoq_a_shift_range()
-                xq, correction = raoq_activation_shift(
+                shifted, affine_correction = raoq_activation_shift(
                     x,
                     cfg.input_bits,
                     minimum=minimum,
                     maximum=maximum,
                 )
             else:
-                xq, correction = raoq_activation_shift(
+                shifted, affine_correction = raoq_activation_shift(
                     x,
                     cfg.input_bits,
                     per_row=cfg.linear_input_granularity == "row",
                 )
+            if use_raoq_a_shift:
+                xq = shifted
+                correction = affine_correction
+            else:
+                xq = shifted + affine_correction
         elif cfg.linear_input_granularity == "row":
             xq = fake_quantize(x, cfg.input_bits, per_row=True)
         elif cfg.linear_input_granularity == "static":
@@ -617,8 +912,9 @@ class QATWrapper(nn.Module):
             raise ValueError(
                 "linear_input_granularity must be 'tensor', 'row' or 'static'"
             )
-        wq = fake_quantize(active_weight, cfg.weight_bits, per_channel_axis=0)
-        wq = self._apply_weight_programming_noise(wq)
+        nominal_wq = self._quantize_weight(active_weight)
+        hardware_config = self._cim_config(nominal_wq)
+        wq = self._apply_weight_programming_noise(nominal_wq)
         if cfg.backend == "aimc":
             if cfg.aimc_datapath == "jia_bpbs":
                 return bpbs_tile_linear(
@@ -645,7 +941,7 @@ class QATWrapper(nn.Module):
                         xq,
                         wq,
                         self.module.bias,
-                        self._cim_config(),
+                        hardware_config,
                         random_stream=self._random_stream(),
                         adc_observer=self._active_adc_observer(),
                     )
@@ -659,7 +955,7 @@ class QATWrapper(nn.Module):
                 xq,
                 wq,
                 None if correction is not None else self.module.bias,
-                self._cim_config(),
+                hardware_config,
                 random_stream=self._random_stream(),
                 adc_observer=self._active_adc_observer(),
             )
@@ -684,7 +980,12 @@ class QATWrapper(nn.Module):
                 corrected = corrected + self.module.bias.to(torch.float32)
             y = corrected.to(y.dtype)
         return adc_fake_quantize(
-            y, cfg.adc_bits, mode=cfg.adc_mode, clip=cfg.adc_clip, step=cfg.adc_step
+            y,
+            cfg.adc_bits,
+            mode=cfg.adc_mode,
+            clip=cfg.adc_clip,
+            step=cfg.adc_step,
+            rounding=cfg.adc_rounding,
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -702,6 +1003,7 @@ class QATWrapper(nn.Module):
                     self.module.dilation,
                     self.module.groups,
                 )
+            use_raoq_affine = self._uses_raoq_affine_activation()
             use_raoq_a_shift = self._uses_raoq_a_shift()
             if use_raoq_a_shift and (
                 cfg.backend == "dimc" or cfg.aimc_datapath != "generic_tile"
@@ -730,14 +1032,32 @@ class QATWrapper(nn.Module):
             if cfg.linear_input_granularity == "static":
                 if self._input_range_calibrating:
                     self._update_input_range(x)
-                if use_raoq_a_shift:
-                    minimum, maximum = self.get_raoq_a_shift_range()
-                    xq, correction = raoq_activation_shift(
-                        x,
-                        cfg.input_bits,
-                        minimum=minimum,
-                        maximum=maximum,
-                    )
+                if use_raoq_affine:
+                    if cfg.raoq_affine_learnable and not self._input_range_calibrating:
+                        scale, offset = self.get_raoq_affine_parameters()
+                        shifted, affine_correction = raoq_activation_shift(
+                            x,
+                            cfg.input_bits,
+                            scale=scale,
+                            offset=offset,
+                            parameter_gradient_scale=(
+                                self._raoq_parameter_gradient_scale(x)
+                            ),
+                        )
+                    else:
+                        minimum, maximum = self.get_raoq_a_shift_range()
+                        shifted, affine_correction = raoq_activation_shift(
+                            x,
+                            cfg.input_bits,
+                            minimum=minimum,
+                            maximum=maximum,
+                        )
+                    if use_raoq_a_shift:
+                        xq = shifted
+                        correction = affine_correction
+                    else:
+                        xq = shifted + affine_correction
+                        correction = None
                 else:
                     if not torch.isfinite(self._input_range):
                         raise RuntimeError(
@@ -748,8 +1068,16 @@ class QATWrapper(nn.Module):
                     )
                     correction = None
             else:
-                if use_raoq_a_shift:
-                    xq, correction = raoq_activation_shift(x, cfg.input_bits)
+                if use_raoq_affine:
+                    shifted, affine_correction = raoq_activation_shift(
+                        x, cfg.input_bits
+                    )
+                    if use_raoq_a_shift:
+                        xq = shifted
+                        correction = affine_correction
+                    else:
+                        xq = shifted + affine_correction
+                        correction = None
                 else:
                     xq = (
                         fused_fake_quant(x, cfg.input_bits)
@@ -758,15 +1086,16 @@ class QATWrapper(nn.Module):
                     )
                     correction = None
             clipped_weight = self._clipped_weight(self.module.weight, ste=True)
-            wq = fake_quantize(clipped_weight, cfg.weight_bits, per_channel_axis=0)
-            wq = self._apply_weight_programming_noise(wq)
+            nominal_wq = self._quantize_weight(clipped_weight)
+            hardware_config = self._cim_config(nominal_wq)
+            wq = self._apply_weight_programming_noise(nominal_wq)
             if cfg.backend == "aimc":
                 if cfg.aimc_datapath == "jia_bpbs":
                     return bpbs_tile_conv2d(
                         xq,
                         wq,
                         self.module.bias,
-                        self._cim_config(),
+                        hardware_config,
                         stride=self.module.stride,
                         padding=self.module.padding,
                         dilation=self.module.dilation,
@@ -780,7 +1109,7 @@ class QATWrapper(nn.Module):
                     xq,
                     wq,
                     None if correction is not None else self.module.bias,
-                    self._cim_config(),
+                    hardware_config,
                     stride=self.module.stride,
                     padding=self.module.padding,
                     dilation=self.module.dilation,
@@ -826,6 +1155,7 @@ class QATWrapper(nn.Module):
                 mode=cfg.adc_mode,
                 clip=cfg.adc_clip,
                 step=cfg.adc_step,
+                rounding=cfg.adc_rounding,
             )
         if isinstance(self.module, nn.ConvTranspose2d):
             if cfg.backend == "float":
@@ -875,13 +1205,18 @@ class QATWrapper(nn.Module):
                 xq = cubic_nonlinearity(
                     xq, alpha=cfg.alpha, granularity="channel", channel_axis=1
                 )
-            wq = fake_quantize(self.module.weight, cfg.weight_bits, per_channel_axis=1)
+            weight_axis = self._weight_quantization_axis()
+            wq = fake_quantize(
+                self.module.weight,
+                cfg.weight_bits,
+                per_channel_axis=weight_axis,
+            )
             wq = self._apply_aimc_code_faults(
                 wq,
                 cfg.weight_bits,
                 tag="weight_codes",
                 transient=False,
-                per_channel_axis=1,
+                per_channel_axis=weight_axis,
             )
             y = F.conv_transpose2d(
                 xq,
@@ -894,7 +1229,12 @@ class QATWrapper(nn.Module):
                 self.module.dilation,
             )
             return adc_fake_quantize(
-                y, cfg.adc_bits, mode=cfg.adc_mode, clip=cfg.adc_clip, step=cfg.adc_step
+                y,
+                cfg.adc_bits,
+                mode=cfg.adc_mode,
+                clip=cfg.adc_clip,
+                step=cfg.adc_step,
+                rounding=cfg.adc_rounding,
             )
         return self.module(x)
 
@@ -958,8 +1298,80 @@ DEFAULT_QAT_TARGET_TYPES = (nn.Linear, nn.Conv2d)
 LEGACY_QAT_TARGET_TYPES = (nn.Linear, nn.Conv2d, nn.ConvTranspose2d)
 
 
+def _evenly_spaced_sample(values: torch.Tensor, max_samples: int) -> torch.Tensor:
+    values = values.detach().reshape(-1)
+    if values.numel() <= max_samples:
+        return values
+    positions = torch.arange(max_samples, device=values.device, dtype=torch.int64)
+    indices = torch.div(
+        (2 * positions + 1) * values.numel(),
+        2 * max_samples,
+        rounding_mode="floor",
+    )
+    return values[indices]
+
+
+def _mse_grid_affine_parameters(
+    values: torch.Tensor,
+    bits: int,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    if bits <= 1:
+        raise ValueError("bits must be greater than one")
+    values = _evenly_spaced_sample(values.float(), 16_384)
+    tail_probabilities = values.new_tensor(
+        [0.0, 0.0001, 0.0005, 0.001, 0.002, 0.005, 0.01, 0.02]
+    )
+    lower_bounds = torch.quantile(values, tail_probabilities)
+    upper_bounds = torch.quantile(values, 1.0 - tail_probabilities)
+    qmax = (1 << bits) - 1
+    best_mse = float("inf")
+    best_scale = None
+    best_offset = None
+    for lower in lower_bounds:
+        for upper in upper_bounds:
+            if upper <= lower:
+                continue
+            scale = (upper - lower) / qmax
+            codes = torch.round((values - lower) / scale).clamp(0, qmax)
+            reconstruction = codes * scale + lower
+            mse = float(F.mse_loss(reconstruction, values).item())
+            if mse < best_mse:
+                best_mse = mse
+                best_scale = scale
+                best_offset = lower
+    if best_scale is None or best_offset is None:
+        raise RuntimeError("RAOQ MSE initialization found no nondegenerate range")
+    return best_scale.detach(), best_offset.detach()
+
+
 def _matches_name_pattern(name: str, patterns: Iterable[str]) -> bool:
     return any(pattern and re.search(pattern, name) for pattern in patterns)
+
+
+def _config_for_execution_path(wrapper: QATWrapper, config: QATConfig) -> QATConfig:
+    if wrapper.execution_path == "mapped":
+        return config
+    return replace(
+        config,
+        backend="fake",
+        raoq_a_shift=False,
+        adc_bits=None,
+        adc_clip=None,
+        adc_step=None,
+        adc_hardware_k=None,
+        adc_range_model="absolute",
+        alpha=0.0,
+        noise_std=0.0,
+        ir_drop=0.0,
+        weight_programming_noise_std=0.0,
+        bit_flip_prob=0.0,
+        stuck_at_prob=0.0,
+        adc_gain_mismatch_std=0.0,
+        adc_offset_mismatch_std_lsb=0.0,
+        adc_inl_std_lsb=0.0,
+        adc_read_noise_std_lsb=0.0,
+        compensate=False,
+    )
 
 
 def wrap_qat_model(
@@ -976,7 +1388,7 @@ def wrap_qat_model(
     for name, child in list(model.named_children()):
         full_name = f"{prefix}.{name}" if prefix else name
         if isinstance(child, QATWrapper):
-            child.config = config
+            child.config = _config_for_execution_path(child, config)
             continue
         is_included = not include_patterns or _matches_name_pattern(
             full_name, include_patterns
@@ -994,6 +1406,19 @@ def wrap_qat_model(
                 include_name_patterns=include_patterns,
             )
     return model
+
+
+def mark_boundary_layers_digital(model: nn.Module) -> tuple[str, ...]:
+    wrappers = [module for module in model.modules() if isinstance(module, QATWrapper)]
+    if not wrappers:
+        raise ValueError("digital boundary mapping requires QAT-wrapped layers")
+    boundaries = [wrappers[0]]
+    if wrappers[-1] is not wrappers[0]:
+        boundaries.append(wrappers[-1])
+    for wrapper in boundaries:
+        wrapper.execution_path = "digital"
+        wrapper.config = _config_for_execution_path(wrapper, wrapper.config)
+    return tuple(wrapper.layer_name for wrapper in boundaries)
 
 
 def wrap_qat_lora_adapters(
@@ -1076,7 +1501,23 @@ def unwrap_qat_model(model: nn.Module) -> nn.Module:
 def set_qat_config(model: nn.Module, config: QATConfig) -> None:
     for module in model.modules():
         if isinstance(module, QATWrapper):
-            module.config = config
+            module.config = _config_for_execution_path(module, config)
+
+
+def validate_lsq_weight_scale_checkpoint(model: nn.Module) -> None:
+    missing = [
+        module.layer_name
+        for module in model.modules()
+        if isinstance(module, QATWrapper)
+        and module.config.weight_quantizer == "lsq_plus"
+        and not module._lsq_weight_scale_loaded_from_checkpoint
+    ]
+    if missing:
+        preview = ", ".join(missing[:3])
+        raise ValueError(
+            "initial-model-state is missing LSQ+ weight scales for "
+            f"{len(missing)} layer(s): {preview}"
+        )
 
 
 def start_input_range_calibration(
@@ -1094,7 +1535,7 @@ def start_input_range_calibration(
             continue
         if module.config.linear_input_granularity != "static":
             continue
-        if raoq_only and not module._uses_raoq_a_shift():
+        if raoq_only and not module._uses_raoq_affine_activation():
             continue
         module.start_input_range_calibration(
             std_alpha,
@@ -1113,7 +1554,7 @@ def finish_input_range_calibration(model: nn.Module, *, raoq_only: bool = False)
             continue
         if module.config.linear_input_granularity != "static":
             continue
-        if raoq_only and not module._uses_raoq_a_shift():
+        if raoq_only and not module._uses_raoq_affine_activation():
             continue
         module.finish_input_range_calibration()
         calibrated += 1
@@ -1174,7 +1615,7 @@ def input_range_summaries(model: nn.Module) -> list[dict[str, float | str]]:
             "layer_name": module.layer_name,
             "input_range": module.get_input_range(),
         }
-        if module._uses_raoq_a_shift():
+        if module._uses_raoq_affine_activation():
             minimum, maximum = module.get_raoq_a_shift_range()
             row.update(
                 {
@@ -1182,8 +1623,76 @@ def input_range_summaries(model: nn.Module) -> list[dict[str, float | str]]:
                     "raoq_a_shift_max": maximum,
                 }
             )
+            if module.config.raoq_affine_learnable:
+                scale, offset = module.get_raoq_affine_parameters()
+                row.update(
+                    {
+                        "raoq_affine_scale": float(scale.detach().item()),
+                        "raoq_affine_offset": float(offset.detach().item()),
+                    }
+                )
         rows.append(row)
     return rows
+
+
+def activation_quantizer_contract(model: nn.Module) -> dict[str, object]:
+    """Return a stable activation/weight quantizer and execution-path contract."""
+
+    rows: list[dict[str, object]] = []
+    for module in model.modules():
+        if not isinstance(module, QATWrapper):
+            continue
+        row: dict[str, object] = {
+            "layer_name": module.layer_name,
+            "input_bits": module.config.input_bits,
+            "weight_bits": module.config.weight_bits,
+            "granularity": module.config.linear_input_granularity,
+            "weight_granularity": module.config.weight_quantization_granularity,
+            "weight_quantizer": module.config.weight_quantizer,
+            "scale_parameterization": module.config.scale_parameterization,
+            "execution_path": module.execution_path,
+            "quantizer": (
+                "raoq_affine" if module._uses_raoq_affine_activation() else "symmetric"
+            ),
+            "affine_initialization": (
+                module.config.raoq_affine_init
+                if module._uses_raoq_affine_activation()
+                else None
+            ),
+        }
+        if module.config.weight_quantizer == "lsq_plus":
+            weight_scale = (
+                module.get_lsq_weight_scale().detach().to(torch.float32).reshape(-1)
+            )
+            row["weight_scale"] = (
+                float(weight_scale.item())
+                if weight_scale.numel() == 1
+                else [float(value) for value in weight_scale.tolist()]
+            )
+        if module.config.linear_input_granularity == "static":
+            row["input_range"] = module.get_input_range()
+            if module._uses_raoq_affine_activation():
+                minimum, maximum = module.get_raoq_a_shift_range()
+                row["affine_minimum"] = minimum
+                row["affine_maximum"] = maximum
+                if module.config.raoq_affine_learnable:
+                    scale, offset = module.get_raoq_affine_parameters()
+                    row["affine_scale"] = float(scale.detach().item())
+                    row["affine_offset"] = float(offset.detach().item())
+        rows.append(row)
+    canonical = json.dumps(
+        rows,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        allow_nan=False,
+    )
+    return {
+        "schema_version": 3,
+        "sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+        "num_layers": len(rows),
+        "rows": rows,
+    }
 
 
 def enable_adc_observers(model: nn.Module, max_samples: int = 65_536) -> None:

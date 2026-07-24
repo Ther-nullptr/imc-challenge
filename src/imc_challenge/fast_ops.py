@@ -84,6 +84,7 @@ if _HAS_TRITON:
         gain,
         qmin,
         qmax,
+        ROUNDING_FLOOR: tl.constexpr,
         BLOCK: tl.constexpr,
     ):
         offsets = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
@@ -92,7 +93,11 @@ if _HAS_TRITON:
         step = tl.load(step_ptr + offsets % step_elements, mask=mask, other=1.0).to(
             tl.float32
         )
-        raw_codes = libdevice.rint(x * gain / step)
+        scaled = x * gain / step
+        if ROUNDING_FLOOR:
+            raw_codes = tl.floor(scaled)
+        else:
+            raw_codes = libdevice.rint(scaled)
         low_saturated = raw_codes < qmin
         high_saturated = raw_codes > qmax
         clipped_codes = tl.minimum(tl.maximum(raw_codes, qmin), qmax)
@@ -298,6 +303,7 @@ def fused_fixed_adc_quantize(
     *,
     step: float | torch.Tensor,
     gain_shift: int = 0,
+    rounding: Literal["nearest", "floor"] = "nearest",
 ) -> ADCQuantizationResult:
     """Fixed-range ADC quantization with a fused CUDA implementation when supported."""
     if bits <= 1:
@@ -308,6 +314,7 @@ def fused_fixed_adc_quantize(
     )
     supported = bool(
         _HAS_TRITON
+        and rounding in {"nearest", "floor"}
         and x.is_cuda
         and x.is_contiguous()
         and step_t.is_contiguous()
@@ -322,6 +329,7 @@ def fused_fixed_adc_quantize(
             mode="fixed",
             step=step_t,
             gain_shift=gain_shift,
+            rounding=rounding,
         )
 
     qmin = -(1 << (bits - 1))
@@ -345,6 +353,7 @@ def fused_fixed_adc_quantize(
         gain,
         float(qmin),
         float(qmax),
+        ROUNDING_FLOOR=rounding == "floor",
         BLOCK=block,
     )
     value = x + (quantized - x).detach()
