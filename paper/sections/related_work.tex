@@ -1,46 +1,36 @@
 \section{Related Work}
 
-\paragraph{Operand and outlier quantization.}
-Conventional QAT inserts differentiable weight and activation quantizers and
-uses straight-through gradients when those tensors are the deployed numerical
-interfaces \cite{jacob2018quantization}. SmoothQuant, OmniQuant, and QuaRot
-reshape or rotate heavy-tailed LLM representations to improve operand
-quantization \cite{xiao2023smoothquant,shao2024omniquant,ashkboos2024quarot}.
-Gradient-weighted activation sensitivity further shows that task impact can be
-a better calibration signal than tensor MSE alone \cite{xu2026sensitivity}. We use these as baselines or
-calibration principles; none determines where an IMC dataflow physically
-performs conversion.
+\paragraph{Quantization-aware training.}
+Standard QAT inserts differentiable weight and activation quantizers at the
+interfaces used by integer inference and applies straight-through gradients
+\cite{jacob2018quantization}. Calibration and reparameterization methods reduce
+activation tails or choose task-sensitive ranges, but their benefits depend on
+the deployed numerical interface. They do not determine where a tiled IMC
+accelerator converts analog values.
 
-\paragraph{ADC and partial-sum QAT.}
-PIM-QAT already differentiates decomposed PIM computation and trains through
-output quantization, nonlinearity, and thermal noise \cite{jin2022pimqat}.
-ColumnQuant explicitly quantizes array partial sums and aligns their scale
-granularity with column-wise weights \cite{kim2025columnquant}. Thus neither
-decomposition-aware simulation nor partial-sum QAT alone is our novelty. RAOQ
-models a hardware-static ADC range and introduces A-shift, W-reshape, BitAug,
-and ADC-LoRA to reshape or adapt a model \cite{zhang2024raoq}. We reproduce
-RAOQ as a strong baseline and also transplant compatible components onto the
-same declared graph, coverage, and target ADC width as EGC-QAT. The remaining
-distinction is that graph-specific controls, static/dynamic state, matched
-clean and hardware forwards, and the excess-risk objective are defined by one
-contract shared with deployment. RAOQ components can initialize this contract;
-they are not part of our novelty claim.
+\paragraph{IMC and partial-sum quantization.}
+PIM-QAT differentiates a decomposed PIM computation with output quantization,
+nonlinearity, and noise \cite{jin2022pimqat}. ColumnQuant quantizes array
+partial sums and aligns their granularity with column-wise weights
+\cite{kim2025columnquant}. These works establish that decomposition and
+partial-sum precision matter; we do not claim either observation as new. Our
+focus is the placement contract: calibration, differentiated training,
+telemetry, accelerated execution, and final evaluation must instantiate the
+same tile-level ADC nodes.
 
-\paragraph{Analog model adaptation.}
-Analog Foundation Models combines static per-layer DAC ranges, mapped output
-ranges, original-model distillation, forward-only weight noise, and channel
-clipping \cite{buchel2025analog}. These choices motivate named ablations in our
-LLM path. Its released configuration uses 8-bit completed-MVM output
-quantization without input-dimension tiling, so neither its conversion placement
-nor calibrated multiplier can be transferred unchanged to low-bit tile partial
-sums or BPBS counts.
+\paragraph{RAOQ and ADC adaptation.}
+RAOQ models hardware-static output ranges and introduces A-shift, W-reshape,
+BitAug, and ADC adaptation \cite{zhang2024raoq}. RAOQ is prior work and a
+direct baseline. We distinguish its published protocol (RAOQ-P), including any
+declared digital boundary operators, from RAOQ-G, which uses the same generic
+tiled graph, ADC width, W/A quantizers, data, training budget, and mapped
+coverage as GEM-QAT. This separation prevents a coverage advantage from being
+misreported as an algorithmic gain.
 
-\paragraph{Architecture contracts.}
-The programmable accelerator of Jia et al. combines binary accumulation, a
-physical 8-bit SAR ADC, and digital BPBS reconstruction
-\cite{jia2022scalable}. Its measurements ground a separate code-domain case
-study, while lower ADC widths on that dataflow remain counterfactual. Hardware
-papers and AIMC simulators define useful nonideality models, but one graph's ADC
-nodes, codebook, and controls do not define all accelerators. Our formulation
-uses each declared graph as the contract shared by calibration, QAT, telemetry,
-and evaluation.
+\paragraph{Positioning.}
+GEM-QAT is not a claim of universal hardware modeling. It targets one generic
+tiled contract and asks whether graph-exact placement and matched controls
+matter under that contract. Device-specific transfer curves and additional
+circuits require separate declared instances. This narrower claim is
+falsifiable by output/gradient parity tests and by full-data comparisons with
+output-surrogate QAT and RAOQ-G.

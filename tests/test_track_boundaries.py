@@ -1,4 +1,5 @@
 import csv
+import re
 from pathlib import Path
 
 from imc_challenge.experiment_matrix import expand_matrix, load_matrix
@@ -97,3 +98,53 @@ def test_root_front_door_declares_evidence_isolation():
     assert "cnn" in challenge_readme
     assert "vit" in challenge_readme
     assert "distribution" in challenge_readme
+
+
+def _paper_section_text() -> dict[str, str]:
+    return {
+        path.stem: path.read_text(encoding="utf-8")
+        for path in sorted((ROOT / "paper" / "sections").glob("*.tex"))
+    }
+
+
+def test_manuscript_is_narrowed_to_generic_graph_exact_vision_qat():
+    sections = _paper_section_text()
+    source = "\n".join(sections.values())
+    forbidden = re.compile(
+        r"\b(?:bpbs|tinyllama|perplexity|ppl|dimc|cvar)\b|jia-style",
+        re.IGNORECASE,
+    )
+
+    assert "generic tiled" in sections["abstract"].lower()
+    assert r"\sum_t Q_{\mathrm{ADC}}" in sections["analysis"]
+    assert forbidden.search(source) is None
+    assert "raoq" in source.lower()
+    assert re.search(r"RAOQ.{0,80}(prior|baseline)", source, re.IGNORECASE)
+
+
+def test_manuscript_does_not_promote_pending_full_data_results():
+    sections = _paper_section_text()
+    abstract = sections["abstract"].lower()
+    experiments = sections["experiments"].lower()
+
+    assert "pending" in abstract
+    assert "1,281,167" in experiments
+    assert "50,000" in experiments
+    assert "pilot" in experiments
+    assert re.search(r"pilot.{0,120}(cannot|does not|excluded)", experiments, re.DOTALL)
+    assert "reaches the full-precision baseline" not in abstract
+
+
+def test_paper_claim_matrix_contains_only_core_generic_vision_claims():
+    _fields, rows = _load_claims("paper/claim_evidence_matrix.csv")
+    rendered = "\n".join(
+        " ".join(str(value) for value in row.values()) for row in rows
+    ).lower()
+
+    assert len(rows) <= 12
+    assert "raoq-g" in rendered
+    assert "full-data" in rendered
+    assert not any(
+        token in rendered
+        for token in ("tinyllama", "llm", "bpbs", "dimc", "perplexity")
+    )

@@ -1,74 +1,77 @@
 \section{Problem Setup}
 
-Let $Q_x(x;b_x)$ and $Q_w(W;b_w)$ denote the deployed activation and weight quantizers. For mapped matrix operator $l$, we represent the accelerator contract by a directed execution graph $G_l=(V_l,E_l)$ whose subset $V_l^{\mathrm{ADC}}$ contains the physical conversion nodes. The analog value at node $v$ is
+Consider a mapped matrix operator $l$ with input $x_l$, weight $W_l$, and bias
+$b_l$. The deployed operand quantizers are $Q_x(\cdot;b_x)$ and
+$Q_w(\cdot;b_w)$. We partition the reduction dimension into physical row tiles
+$\mathcal{T}_l$. Tile $t$ forms a multi-bit partial sum
 \begin{equation}
-p_{l,v}=H_{l,v}(Q_x(x_l),Q_w(W_l);\xi_l^s,\xi_{l,v}^d,h_l),
+p_{l,t}=H_{l,t}\!\left(Q_x(x_l),Q_w(W_l);\xi_l^s,\xi_{l,t}^d\right),
+\label{eq:partial-sum}
 \end{equation}
-where $\xi_l^s$ is static after mapping, $\xi_{l,v}^d$ changes across reads, and $h_l$ is chosen from a finite set of supported hardware configurations $\mathcal{H}_l$. A digital reconstruction $R_l$ combines converted codes and adds bias after conversion:
+where $\xi_l^s$ denotes mapping-static state and $\xi_{l,t}^d$ denotes
+read-dynamic state when such errors are enabled. The generic tiled deployment
+is
 \begin{equation}
-\hat y_l=R_l\!\left(\{Q_{b_{\mathrm{adc}}}(p_{l,v})\}_{v\in V_l^{\mathrm{ADC}}};h_l\right)+b_l.
-\label{eq:graph}
+\hat y_l=b_l+
+D_l\!\left(\sum_{t\in\mathcal{T}_l}
+Q_{\mathrm{ADC}}^{\,l,t}(p_{l,t})\right),
+\label{eq:generic-graph}
 \end{equation}
-All mapped operators in one run share $b_{\mathrm{adc}}$. Layer-specific $h_l$ is allowed only when the target hardware exposes the corresponding range, reference, or row-partition control.
+where $D_l$ applies only declared linear digital rescaling. Bias is added after
+conversion and accumulation.
 
-The generic tiled instance partitions the reduction dimension into row tiles $t$. Each tile forms one multi-bit partial sum and converts it before a digital tile sum:
+\paragraph{ADC contract.}
+One run uses one ADC precision $b_{\mathrm{adc}}$. For the signed uniform
+codebook,
 \begin{equation}
-\hat y_l=b_l+\sum_t D_l\!\left(Q^{r_l}_{b_{\mathrm{adc}},\Delta_l}(A_l p_{l,t})\right).
-\label{eq:generic}
+Q_{\mathrm{ADC}}^{\,l,t}(p)=
+\Delta_{l,t}\,
+\mathrm{clip}\!\left(
+\mathcal{R}\!\left(p/\Delta_{l,t}\right),
+-2^{b_{\mathrm{adc}}-1},
+2^{b_{\mathrm{adc}}-1}-1\right),
+\label{eq:adc}
 \end{equation}
-Here $A_l$ and $D_l$ are a hardware-supported linear reference and its digital rescaling, not a nonlinear inverse response. The signed ADC uses $q_{\min}=-2^{b-1}$, $q_{\max}=2^{b-1}-1$, and
-\begin{equation}
-Q^r_{b,\Delta}(p)=\Delta\,\mathrm{clip}(\mathcal{R}_r(p/\Delta),q_{\min},q_{\max}),
-\end{equation}
-where $r$ is an explicit round-to-nearest or floor policy in $h_l$.
-For hardware whose reference follows the DAC and conductance-mapping scales, we use one normalized multiplier $\lambda_{\mathrm{ADC}}$ but a physical range for every row tile $t$ and output channel $o$:
-\begin{equation}
-R_{lto}=\lambda_{\mathrm{ADC}}\,\beta_l
-\max_{r\in t}|Q_w(W_{l,or})|,
-\qquad \Delta_{lto}=R_{lto}/q_{\max},
-\label{eq:mapped-range}
-\end{equation}
-where $\beta_l$ is the frozen static DAC input range and $s_{lto}=\max_{r\in t}|Q_w(W_{l,or})|$ is the mapped weight scale. This mapped-range contract is scale equivariant and differs from assigning one absolute output clip to all channels. It is also distinct from the count-domain range below.
-For a hardware-$k$ instance, $\Delta_{lto}$ instead follows the declared
-physical array dimension $M$ and quantizer code maxima.  Zero-padded rows in a
-partially occupied final tile do not reduce $M$ unless row partition or
-reference reprogramming is explicitly present in $\mathcal{H}_l$.
+where $\mathcal{R}$ is the declared floor or nearest policy. The primary
+protocol uses floor conversion so GEM-QAT and RAOQ-G share the same codebook.
+Ranges are estimated from training data, frozen before validation, and may
+vary by layer or physical row tile only when the target exposes that control.
+Inference-time batch maxima are oracle information and are excluded.
 
-The Jia-style BPBS instance instead decomposes two's-complement integer operands as $q_x=\sum_i\gamma_i^x x_i$ and $q_w=\sum_j\gamma_j^w w_j$, with negative sign-bit coefficients. For tile $t$, input bit $i$, and weight bit $j$, the array produces a binary count $c_{tij}\in[0,N_t]$. Every count is converted by an unsigned codebook before digital reconstruction:
-\begin{align}
-u_{tij}&=\mathrm{clip}\!\left(\mathrm{round}\!\left(c_{tij}\frac{2^b-1}{N_{\mathrm{FS}}}\right),0,2^b-1\right),\\
-\hat y_l&=s_xs_w\sum_{t,i,j}\gamma_i^x\gamma_j^w
-\frac{N_{\mathrm{FS}}}{2^b-1}u_{tij}+b_l.
-\label{eq:bpbs}
-\end{align}
-Thus one logical tile output invokes $b_xb_w$ ADC nodes, and quantizing a completed multi-bit dot product once is not equivalent.
-
-At either codebook, we model transfer error in ADC-code units. Gain, offset, and endpoint-corrected residual integral nonlinearity are mapping-static; read noise is dynamic:
-\begin{equation}
-u^{\mathrm{pre}}=g u^{\mathrm{ideal}}+o+f^{\mathrm{INL}}(u^{\mathrm{ideal}})+n.
-\label{eq:transfer}
-\end{equation}
-For an NVM mapping, programming variation is an optional, separately named mapping-static perturbation of the quantized conductance operand,
+For mapped-range experiments, the tile/channel range follows the frozen input
+range $\beta_l$ and mapped quantized-weight scale:
 \begin{equation}
 \begin{aligned}
-\widetilde W_{l,to:}&=Q_w(W_{l,to:})
-+\gamma s_{lto}\varepsilon_{l,to:},\\
-\varepsilon_{l,to:}&\sim\mathcal{N}(0,I).
+R_{lto}&=\lambda_{\mathrm{ADC}}\beta_l
+\max_{r\in t}|Q_w(W_{l,or})|,\\
+\Delta_{lto}&=\frac{R_{lto}}{2^{b_{\mathrm{adc}}-1}-1}.
 \end{aligned}
-\label{eq:programming-noise}
+\label{eq:mapped-range}
 \end{equation}
-It is not folded into ADC read noise and is not applied to an SRAM case study without a corresponding device model.
-The evaluation records saturation, positive and negative clipping, code
-utilization, conversion-level SQNR and NMSE, signed and absolute error in LSB,
-and high quantiles of the
-pre-conversion value at the nodes defined by $G_l$. We distinguish module,
-parameter, and profiled eligible-MAC coverage. In particular,
+The multiplier $\lambda_{\mathrm{ADC}}$ is fixed by the method protocol before
+formal evaluation. A partial final tile retains the declared physical row
+dimension unless row partition or reference reprogramming is an explicit
+control.
+
+\paragraph{Coverage and states.}
+The eligible set $\mathcal{E}$ contains every \texttt{Conv2d} and
+\texttt{Linear} operator supported by the generic lowering. Direct method
+comparisons require $\mathcal{M}=\mathcal{E}$ and report both operator and MAC
+coverage:
 \begin{equation}
 \mathrm{Cov}_{\mathrm{MAC}}=
 \frac{\sum_{l\in\mathcal{M}}\mathrm{MAC}_l}
-{\sum_{l\in\mathcal{E}}\mathrm{MAC}_l},
+{\sum_{l\in\mathcal{E}}\mathrm{MAC}_l}.
+\label{eq:coverage}
 \end{equation}
-where $\mathcal{E}$ is the declared set of mappable operators and
-$\mathcal{M}\subseteq\mathcal{E}$ actually executes Eq.~\eqref{eq:graph}.
-Claims of full coverage require this ratio and an explicit exception list, not
-only a count of wrapped modules.
+RAOQ-P may retain published boundary exceptions, but it is not eligible for
+the coverage-matched ranking. Static transfer states persist for a checkpoint
+and hardware seed; dynamic read states advance per declared conversion. Each
+source is named and is never folded into ADC precision.
+
+\paragraph{Training target.}
+Let $F_{\mathrm{out}}$ denote a completed-layer output surrogate and
+$F_G$ the network formed by Eq.~\eqref{eq:generic-graph} at every mapped
+operator. We seek parameters $\theta$ that preserve the full-precision model
+while minimizing task loss of $F_G$, not $F_{\mathrm{out}}$, under fixed
+$b_x$, $b_w$, $b_{\mathrm{adc}}$, tile rows, range contract, and coverage.

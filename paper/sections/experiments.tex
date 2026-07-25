@@ -1,199 +1,120 @@
 \section{Experiments}
 
-\subsection{Protocol and Research Questions}
+\subsection{Locked Full-Data Protocol}
 
-CNN and ViT results are the primary test of the method across declared
-execution-graph contracts; they do not establish validity for unmodeled
-hardware.
-DeiT-Tiny supports dense ablations; the headline pair is ResNet-50 and
-DeiT-Small; Swin-Tiny tests transfer to a hierarchical Transformer
-\cite{he2016resnet,touvron2021deit,liu2021swin}. Formal QAT uses all 1,281,167
-ImageNet-1k training images and evaluates all 50,000 validation images. LLM
-experiments use every valid target under one locked WikiText-2 sliding-window
-protocol \cite{merity2017wikitext}. Fixed 2,048-sample or limited-token subsets
-are used only to reject configurations and cannot support task-quality claims.
+All task-quality evidence uses ImageNet-1k
+\cite{he2016resnet,touvron2021deit,liu2021swin}. Every learned method sees all
+1,281,167 training images in its declared schedule, and every reported
+checkpoint is evaluated on all 50,000 validation images. ResNet-50 and
+DeiT-Small form the primary CNN/ViT pair; ResNet-18 and Swin-Tiny form the
+transfer pair. Pilot runs are excluded and cannot populate a main-table cell,
+select the final winner, or support a model-family claim.
 
-Every formal checkpoint uses three software seeds and at least five hardware
-seeds when noise is stochastic. We report mean, sample standard deviation,
-worst hardware seed, module/parameter/profiled-MAC coverage, saturation, code
-utilization, conversion SQNR/NMSE, task metric, end-to-end throughput, and peak
-memory. Each finalized checkpoint is reevaluated directly, without gradient
-surrogates, for Base-FP, Adapted-FP, Clean-Q, and every predeclared hardware
-seed. One run uses one ADC precision; W8A8 isolates ADC effects, W6A6 is a
-stress setting, and W4A4 is a failure boundary. Generic tiled AIMC is the
-primary graph. Jia-style BPBS is a separate case study and is never pooled with
-generic results.
+The default operand precision is W8A8. ADC6 is the primary low-bit setting,
+ADC8 tests the easier boundary, and ADC4 is a stress condition. Each run uses
+one ADC width, 128 physical rows per tile, floor conversion, and frozen
+training-calibrated mapped ranges. Direct comparisons map every eligible
+\texttt{Conv2d} and \texttt{Linear}; any unsupported operator and its profiled
+MAC share must be listed. Three software seeds train each learned method.
+Each final checkpoint is replayed under at least five hardware seeds when a
+stochastic transfer error is enabled.
 
-The experiments answer five questions: RQ0 tests construct validity; RQ1 tests
-full-data CNN/ViT task quality; RQ2 isolates graph placement, configuration, and
-risk; RQ3 tests visual and LLM transfer; RQ4 studies the BPBS graph; and RQ5
-measures cost. A visual setting is called near-baseline only if W8A8 with ADC6
-or ADC8 is within 0.5 top-1 points of FP on at least one CNN and one ViT, its
-worst hardware seed is within 1.0 point, and eligible-MAC coverage is near
-100\%. The LLM gate is $\Delta\mathrm{NLL}\leq0.02$ or a PPL ratio at most 1.02
-against matched adapted FP, with the original base checkpoint reported
-separately. The visual gate additionally requires each top-1 gap in
-Eq.~\eqref{eq:gap-decomposition} to be at most 0.5 point, so a favorable
-hardware perturbation cannot hide adaptation or Clean-Q collapse.
+We report top-1/top-5 accuracy, sample standard deviation across software
+seeds, worst hardware seed, all three gaps in
+Eq.~\eqref{eq:gap-decomposition}, operator/MAC coverage, ADC saturation, code
+utilization, conversion SQNR/NMSE, signed LSB error, training throughput, and
+peak memory. Validation is read only after method and hyperparameter lock.
+Activation range calibration and any early stopping signal come from the
+training split.
 
-\subsection{RQ0: Is the Measurement Construct-Valid?}
+\subsection{Methods and Fairness Controls}
 
-Small-matrix tests cover one and multiple tiles, clipping, bias placement,
-grouped convolution lowering, two's-complement decomposition, unsigned count
-conversion, persistent/static and advancing/dynamic random states, and
-CPU/CUDA parity. A hand-computable case also verifies the non-equivalence in
-Eq.~\eqref{eq:placement-errors}. Table~\ref{tab:vision-v0} extends the routing
-check to a CNN, a ViT, and a hierarchical ViT. All eligible modules, parameters,
-and profiled MACs traverse the generic graph, and telemetry is recorded at
-partial-sum ADC nodes. The eight-image task metrics are intentionally omitted.
+The main comparison contains:
+\begin{enumerate}
+\item Base-FP and unadapted W8A8 Clean-Q anchors;
+\item fixed-range and local-MSE graph PTQ;
+\item layer-output QAT, which moves ADC quantization after the completed
+operator;
+\item vanilla graph QAT on Eq.~\eqref{eq:generic-graph};
+\item RAOQ-G on the same graph and full mapped coverage;
+\item GEM-QAT with Eq.~\eqref{eq:gem-objective}.
+\end{enumerate}
+All learned direct baselines use the same full training manifest, augmentations,
+optimizer family, W/A quantizers, ADC contract, and total differentiated
+forward budget. Native RAOQ-P is shown separately with its published schedule
+and boundary exceptions. It is a reproduction check, not a coverage-matched
+competitor. The RAOQ-G clean-to-ADC transition must preserve the affine
+activation-quantizer hash and positive learned scales.
 
-\begin{table}[t]
+The output-QAT baseline differs from vanilla graph QAT only in conversion
+placement. The GEM versus vanilla comparison differs only in the matched
+Clean-Q and preservation terms. This pairwise structure prevents range
+selection, coverage, or extra forwards from being attributed to graph-exact
+training.
+
+\subsection{Research Questions}
+
+\paragraph{RQ1: Does conversion placement matter?}
+We first verify Eq.~\eqref{eq:placement} on hand-computable multi-tile cases,
+then compare output and gradient tensors between the reference physical graph,
+its vectorized CUDA implementation, and the completed-output surrogate. On the
+four full ImageNet models, output-QAT and vanilla graph QAT share every control
+except placement. We report both full-validation accuracy and per-layer ADC
+telemetry; an accuracy difference without verified placement and coverage is
+not interpretable.
+
+\paragraph{RQ2: Does GEM-QAT recover the full-precision gap?}
+The primary ranking uses ResNet-50 and DeiT-Small at ADC6. GEM-QAT must improve
+both vanilla graph QAT and RAOQ-G under the matched budget. A setting is called
+near-baseline only if mean hardware top-1 is within 0.5 percentage points of
+Base-FP on at least one CNN and one vision Transformer, the worst hardware
+seed is within 1.0 point, every adjacent four-path gap is within 0.5 point, and
+mapped MAC coverage is 100\%. The criterion is fixed before formal runs.
+
+\paragraph{RQ3: Does the locked method transfer?}
+After the primary pair is complete, the unchanged objective weights, range
+rule, tile size, ADC width, and training schedule are run on ResNet-18 and
+Swin-Tiny. No model-specific validation tuning is allowed. A universal
+CNN/Transformer claim requires both audited models in each family; otherwise
+the wording remains a named-model comparison.
+
+\paragraph{RQ4: What does graph exactness cost?}
+We benchmark reference and vectorized forward/backward paths at convolutional
+and Transformer matrix shapes. Each row reports shape, tile count, ADC width,
+rounding, chunk budget, numerical and gradient error, latency, and memory.
+Operator speedup is not described as end-to-end accelerator speedup.
+
+\subsection{Current Evidence and Pending Table}
+
+The construct suite currently verifies tile placement, floor code generation,
+static/dynamic state lifetimes, bias placement, grouped-convolution lowering,
+and reference/vectorized parity. Full-validation Base-FP anchors are available
+for ResNet-50 (80.15\% top-1) and DeiT-Small (77.14\% top-1). These anchors do
+not establish low-bit ADC recovery.
+
+\begin{table*}[t]
 \centering
-\scriptsize
-\setlength{\tabcolsep}{3pt}
-\caption{V0 generic W8A8/ADC6 routing with one deliberately uncalibrated global
-range. ``Cov.'' is eligible-MAC coverage. Eight images per model make saturation
-diagnostic, not a population estimate.}
-\label{tab:vision-v0}
-\begin{tabular}{llrrrr}
+\small
+\setlength{\tabcolsep}{5pt}
+\caption{Locked full-data main table. Every non-FP entry requires complete
+training and all 50,000 validation images. ``Pending'' is not replaced by
+pilot evidence.}
+\label{tab:main-pending}
+\begin{tabular}{llrrrrrr}
 \toprule
-Model & Family & Modules & Cov. & Sat. (\%) & SQNR (dB) \\
+Model & Family & Base-FP & Output-QAT & Graph-QAT & RAOQ-G & GEM-QAT & MAC cov. \\
 \midrule
-ResNet-50 & CNN & 54/54 & 1.00 & 30.112 & 2.06 \\
-DeiT-Small & ViT & 74/74 & 1.00 & 0.281 & 18.26 \\
-Swin-Tiny & H-ViT & 77/77 & 1.00 & 0.103 & 16.26 \\
+ResNet-50 & CNN & 80.15 & pending & pending & pending & pending & pending \\
+DeiT-Small & ViT & 77.14 & pending & pending & pending & pending & pending \\
+ResNet-18 & CNN & pending & pending & pending & pending & pending & pending \\
+Swin-Tiny & ViT & pending & pending & pending & pending & pending & pending \\
 \bottomrule
 \end{tabular}
-\end{table}
+\end{table*}
+\FloatBarrier
 
-The same range is therefore not a neutral cross-model control: its V0
-saturation differs by more than two orders of magnitude. This observation does
-not establish that the proposed selector is better, but it rejects transferring
-one uncalibrated global range from a ViT or LLM to a CNN. The formal RQ2
-comparison must recalibrate every deployable method on the same training split.
-A two-training-image execution check selects a discrete gain for all 54
-ResNet-50 operators and reduces eight-image diagnostic saturation from 30.11\%
-to 0.96\%, while SQNR rises from 2.06 to 9.96 dB. This verifies that the hybrid
-score and deployment state execute end to end; its sample size is too small to
-compare selectors or accuracy.
-A second two-training-image execution check uses the mapped-range contract in
-Eq.~\eqref{eq:mapped-range}; it calibrates static inputs for all 54 operators and
-records 0.073\% saturation and 23.92 dB SQNR on eight images. Forty-one layers
-select the upper gain candidate, so this is an implementation diagnostic rather
-than evidence that the candidate set or selector is adequate.
-
-\subsection{RQ1--RQ3: CNN/ViT Effectiveness and Transfer}
-
-The locked main table compares unadapted FP, matched adapted FP, clean W/A
-quantization, naive static ADC, percentile/local-MSE calibration, vanilla graph
-QAT, RAOQ, graph configuration alone, hardware-excess risk alone, and EGC-QAT.
-RAOQ has two explicitly separated forms. RAOQ-P follows its published recipe,
-including any reported precision exceptions, and serves only as a reproduction
-sanity check. RAOQ-G moves A-shift, W-reshape, and BitAug onto the same execution
-graph, uniform ADC width, mapped-operator coverage, data, and forward budget as
-EGC-QAT; it is the direct algorithmic baseline. EGC-QAT must improve RAOQ-G,
-vanilla graph QAT, and local calibration to support an incremental method claim.
-An EGC-QAT+RAOQ-G row tests orthogonality but cannot replace the EGC-QAT versus
-RAOQ-G comparison. Both direct methods replay the same hashed clean-QAT
-checkpoint. In RAOQ-G, stage one applies the layer-summed quantized-weight
-kurtosis penalty without ADCs and learns one per-tensor LSQ+ affine activation
-quantizer. Stage two must start with an identical quantizer-contract hash,
-subtract the A-shift center code without recalibration, and use floor ADC codes
-with a step derived from the declared physical row dimension and hardware
-$k$. It optimizes the target ADC loss plus one uniformly sampled
-neighboring-bit loss whose weight cosine-decays from one to zero. We match
-total differentiated forwards for formal ranking and report native-method
-compute separately. ResNet-50 and DeiT-Small carry the headline claim.
-Hyperparameters are selected with DeiT-Tiny and a training-only calibration
-split; the locked method then transfers to Swin-Tiny. Dynamic range, mixed ADC
-precision, clean-layer protection, and inverse compensation are diagnostic
-oracles and cannot enter the main ranking.
-
-Mechanism ablations isolate graph placement, local-MSE/projected/hybrid
-configuration, mean/raw-loss/excess CVaR under equal forward budgets, the two
-path controls, error lifetime, tile rows, ADC4/6/8, and floor versus nearest
-rounding at the same physical range. A component must improve both task quality
-and its predicted mechanism. In the corrected 2,048-image ResNet-50 construct
-test, nearest rounding changes aggregate mean ADC error from $-0.489$ LSB to
-approximately zero and SQNR from 20.84 to 26.97 dB, but neither unadapted path
-has useful task accuracy. This validates the directional-bias mechanism while
-rejecting ADC SQNR alone as a winner criterion; it is not a full-data judgment
-of RAOQ.
-
-A separate construct-only ResNet-50 pilot checks the corrected training path
-on 2,048 train and validation images. All 54 eligible operators remain W8A8
-quantized; the published boundary exception leaves 52 operators and 97.06\% of
-profiled MACs on the physical tile path. Three clean epochs end at 63.09\%
-top-1, and three ADC8 epochs with 128 physical rows, $k=4$, floor conversion,
-A-shift, and BitAug end at 0.10\%. The clean-final and ADC-initial schema-v3
-quantizer hashes match, every learned scale remains finite and positive, and
-the final ADC telemetry gives $2.46{\times}10^{-5}$ saturation, 27.79 dB SQNR,
-0.00166 NMSE, and $-0.490$ LSB mean error. This verifies numerical
-executability and contract continuity, not effectiveness. The 512-row,
-40+40-epoch full-ImageNet RAOQ-P result remains pending.
-
-Direct full-data FP evaluation establishes the matched anchors: ResNet-50
-reaches 80.15\% top-1 and 94.50\% top-5, while DeiT-Small reaches 77.14\%
-top-1 and 93.076\% top-5 on all 50,000 validation images. Both runs have 100\%
-eligible-module, parameter, and profiled-MAC coverage under the execution-graph
-instrumentation. Full-data generic QAT runs are not yet present in the evidence
-matrix, so this draft makes no RQ1 effectiveness claim. Existing generic TinyLlama screening
-reduces an ADC6 pilot ratio to 1.159 but misses the 1.02 gate; it is a rejection
-result, not a replacement for CNN/ViT evidence. The complete run grid, seeds,
-artifacts, and acceptance rules are fixed before formal execution in the
-supplementary protocol.
-
-\subsection{RQ4: Separate BPBS Case Study}
-
-The Jia-style graph uses a physical 8-bit ADC in the published prototype;
-lower widths below are counterfactual configurations on its BPBS dataflow. An
-ADC4/6/8 synthetic sweep over four row partitions and five hardware seeds
-matches the independent-read-noise prediction in Eq.~\eqref{eq:bpbs-var} within
-0.743 dB. A 0.68-LSB setting borrows only the reported noise scale; residual INL
-is synthetic and is not a measured low-bit transfer curve.
-
-Table~\ref{tab:llm-formal} gives the available full-data W8A8 exact-count case
-at counterfactual ADC6 and $N_{\mathrm{FS}}=63$. ``CQ'' is the merged model with
-ADC/device effects disabled; ``Adapt-FP'' unwraps quantization after merging the
-same low-rank update; ``Base-FP'' is the unadapted checkpoint. Every eligible
-layer and profiled eligible MAC is mapped.
-
-\begin{table}[t]
-\centering
-\scriptsize
-\setlength{\tabcolsep}{2pt}
-\caption{Full-data ideal Jia-style BPBS case. Standard deviation is across
-three software seeds; one-seed rows are diagnostics.}
-\label{tab:llm-formal}
-\begin{tabular}{lrrrrrr}
-\toprule
-Model & Seeds & HW PPL & CQ & Adapt-FP & Base-FP & Gate \\
-\midrule
-TinyLlama & 3 & $8.268{\pm}0.007$ & 8.274 & 8.257 & 12.626 & pass \\
-Gemma-2B & 1 & 11.298 & 11.318 & 10.981 & 140.267 & fail \\
-Qwen2.5-3B & 1 & 1208.29 & 1209.49 & 1201.62 & 14.166 & fail \\
-\bottomrule
-\end{tabular}
-\end{table}
-
-TinyLlama evaluates 337,111 test targets; its mean HW/Adapt-FP ratio is 1.00126
-and its worst seed is 1.00174. The result validates the architecture/codebook
-path rather than the generic method: Eq.~\eqref{eq:bpbs-exact} makes ideal count
-conversion exact. Gemma misses the matched gate and has an anomalous base
-control. Qwen preserves its degraded hardware path but destroys the adapted FP
-control, so the base-preservation gate rejects it. These rows neither prove a
-tail-objective gain nor support a multi-model success claim.
-
-\subsection{RQ5: Simulation Cost}
-
-On an RTX 6000 Ada, a generic W8A8 tiled Linear at
-$[8,128,768]\times[768,768]$, 128-row tiles, and ADC6 runs in 0.358 ms versus
-1.983 ms for its reference, a 5.54$\times$ forward speedup with zero numerical
-difference. At $[2,128,5632]\times[2048,5632]$, detached hardware replay with a
-linear STE surrogate gives a 1.10$\times$ forward--backward speedup, zero BF16
-replay error, and gradient error below $2.5\times10^{-4}$. Under the ideal
-exact-count condition, the BPBS integer-matmul shortcut at
-$[8,16,128]\times[128,128]$ runs in 0.0668 ms versus 25.492 ms for explicit
-planes, a 381.62$\times$ speedup with zero difference. Transfer errors, read
-noise, or telemetry restore explicit planes. All values are shape-specific
-operator measurements, not end-to-end QAT or physical-hardware speedups.
+Accordingly, this revision makes no method-effectiveness, transfer, or
+full-precision-baseline claim. Those claims become eligible only after the
+source-fresh correctness gate, complete training manifests, direct four-path
+reevaluation, and all table cells required by the corresponding research
+question are present.

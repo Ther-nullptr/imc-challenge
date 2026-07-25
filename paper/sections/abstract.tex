@@ -1,29 +1,25 @@
 \begin{abstract}
-In-memory computing (IMC) reduces data movement, but a uniform low-bit
-analog-to-digital converter (ADC) can dominate error when nearly every eligible
-matrix operation is mapped without clean-layer bypass or inverse compensation.
-The tensor presented to that ADC is determined by the dataflow: a tiled
-multi-bit array converts partial sums before digital accumulation, whereas a
-bit-parallel/bit-serial array converts unsigned population counts before signed
-reconstruction. A completed-layer output quantizer can therefore move, merge,
-or eliminate physical conversions and optimize a function different from the
-one deployed.
+Low-bit analog-to-digital converters (ADCs) are a primary accuracy bottleneck
+in tiled in-memory computing (IMC). Existing quantization-aware training can
+place one output quantizer after a completed matrix operation, although the
+accelerator converts every tile partial sum before digital accumulation. These
+two graphs are not equivalent: ADC rounding and clipping do not commute with
+tile summation, and they induce different forward errors and gradients.
 
-We formulate execution-graph-conditioned QAT (EGC-QAT). An explicit contract
-jointly specifies ADC-node placement, codebooks, digital reconstruction,
-mapping-static and read-dynamic error state, hardware-supported controls,
-telemetry, and eligible-MAC coverage. On this contract, graph-constrained
-configuration and matched hardware-excess training compare four states:
-Base-FP, Adapted-FP, Clean-Q, and HW. Their three loss gaps diagnose adaptation,
-operand quantization, and graph execution separately; the identity motivates
-the objectives but is not itself an optimization guarantee. RAOQ reshaping and
-adaptation mechanisms remain prior components and direct baselines.
+We introduce Graph-Exact Matched QAT (GEM-QAT) for a generic tiled IMC graph.
+One executable contract fixes physical tile boundaries, a uniform low-bit ADC
+codebook, conversion placement, digital reconstruction, range lifetime, and
+mapped-operator coverage. Training executes that same graph and pairs its
+hardware logits with a Clean-Q path that shares weights, W/A quantizers,
+coverage, and software randomness. Base-FP and Adapted-FP controls separately
+expose model drift, operand-quantization loss, and ADC-graph loss. A
+reference-equivalent CUDA implementation preserves the conversion order while
+making full-data QAT practical. RAOQ is treated as prior work and RAOQ-G as a
+coverage-matched strong baseline.
 
-Reference tests validate conversion placement, error lifetimes, and
-reference/CUDA parity for a generic tiled graph and a separate Jia-style BPBS
-graph. Current full-data evidence validates an ideal exact-count BPBS path, not
-the effectiveness of generic nonideal EGC-QAT. The latter claim remains gated
-on complete ImageNet CNN/ViT comparisons against local calibration, vanilla
-graph QAT, and coverage-matched RAOQ under one ADC width, matched compute, and
-multi-seed four-state reevaluation.
+The current draft establishes the placement analysis, construct tests, and
+reference/CUDA parity. The method-effectiveness claim is pending complete
+ImageNet training and all 50,000 validation images for the locked CNN/ViT
+matrix. Until those rows pass the predeclared accuracy and coverage gates, we
+do not claim recovery of the full-precision baseline.
 \end{abstract}

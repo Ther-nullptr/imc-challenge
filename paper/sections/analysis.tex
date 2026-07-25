@@ -1,180 +1,103 @@
 \section{Analysis}
 
-\paragraph{Conversion placement.}
-Let a mapped output be $y=\sum_{t=1}^{T}p_t$. The physical generic graph and a
-completed-layer surrogate have errors
+\paragraph{ADC placement does not commute with tile accumulation.}
+For one scalar output, write the unquantized result as
+$y=\sum_{t=1}^{T}p_t$. The physical graph and completed-output surrogate are
+\begin{equation}
+y_G=\sum_t Q_{\mathrm{ADC}}(p_t),
+\qquad
+y_{\mathrm{out}}=Q_{\mathrm{ADC}}\!\left(\sum_t p_t\right).
+\label{eq:placement}
+\end{equation}
+They are not equal in general. With a unit-step, unsaturated nearest quantizer
+and $p_1=p_2=0.49$, $y_G=0$ but $y_{\mathrm{out}}=1$. Clipping makes the
+discrepancy larger: opposite-sign tile values can clip separately and cancel
+only after information has already been lost. Equality holds only under
+restricted code-alignment and no-clipping conditions, not for arbitrary
+network partial sums.
+
+\paragraph{The surrogate also changes gradients.}
+Let $m_t$ be the straight-through clipping mask at tile $t$, and
+$m_{\mathrm{out}}$ the mask at the completed output. For parameter $\theta$,
+\begin{equation}
+\frac{\partial y_G}{\partial\theta}
+=\sum_t m_t\frac{\partial p_t}{\partial\theta},
+\qquad
+\frac{\partial y_{\mathrm{out}}}{\partial\theta}
+=m_{\mathrm{out}}\sum_t\frac{\partial p_t}{\partial\theta}.
+\label{eq:gradient-placement}
+\end{equation}
+A completed sum can remain in range while an individual tile clips, or the
+reverse. Thus $m_t$ and $m_{\mathrm{out}}$ need not agree, so output-surrogate
+QAT can update weights along a direction unavailable to the deployed graph.
+This is a function-class mismatch, not an error that more calibration data
+alone can remove.
+
+\paragraph{Tile count amplifies biased conversion error.}
+Away from clipping, define $\epsilon_t=Q_{\mathrm{ADC}}(p_t)-p_t$. A floor ADC
+has $-\Delta<\epsilon_t\leq0$, whereas nearest rounding has
+$|\epsilon_t|\leq\Delta/2$. Therefore
 \begin{equation}
 \begin{aligned}
-e_{\mathrm{graph}}&=\sum_t Q(p_t)-\sum_t p_t,\\
-e_{\mathrm{out}}&=Q\!\left(\sum_t p_t\right)-\sum_t p_t.
+-T\Delta<\sum_t\epsilon_t&\leq0
+&&\text{(floor)},\\
+\left|\sum_t\epsilon_t\right|&\leq T\Delta/2
+&&\text{(nearest)}.
 \end{aligned}
-\label{eq:placement-errors}
+\label{eq:tile-error-bound}
 \end{equation}
-They are not generally equal because rounding and clipping do not commute with
-summation. For example, with unit-step unsaturated rounding and
-$p_1=p_2=0.49$, the graph returns zero while the output surrogate returns one.
-The discrepancy is structural, not a parameter-fitting error. BPBS further
-places signed bit coefficients after unsigned count conversions, so a single
-signed output quantizer cannot reproduce its intermediate codes.
+If fractional codes are independent and uniform, floor has expected aggregate
+error $-T\Delta/2$; nearest has zero mean and variance $T\Delta^2/12$.
+Clipping contributes additional one-sided terms at every tile. Consequently,
+an output quantizer cannot reproduce either the bias accumulation or the
+number of saturation opportunities by merely matching one output range.
 
-\paragraph{Continuous and ADC error.}
-For a normalized cubic AIMC transfer
-$\phi_\alpha(x)=s[\alpha(x/s)^3+(1-\alpha)x/s]$ with $|x/s|\leq1$,
+\paragraph{Mapped ranges preserve normalized codes, not task error.}
+Write $p_{lto}=\beta_l s_{lto}z_{lto}$, where $s_{lto}$ is the mapped
+weight scale. Equation~\eqref{eq:mapped-range} gives, away from clipping,
 \begin{equation}
-|\phi_\alpha(x)-x|\leq \frac{2|\alpha|s}{3\sqrt{3}}.
-\label{eq:cubic-bound}
+\mathcal{R}\!\left(\frac{p_{lto}}{\Delta_{lto}}\right)
+=\mathcal{R}\!\left(
+\frac{(2^{b_{\mathrm{adc}}-1}-1)z_{lto}}
+{\lambda_{\mathrm{ADC}}}\right).
+\label{eq:range-equivariance}
 \end{equation}
-For a signed uniform ADC, let $r\in\{\mathrm{nearest},\mathrm{floor}\}$ and
-$\eta_r=1/2$ or $1$, respectively.  Rounding and clipping decompose as
-\begin{equation}
-|Q^r_{b,\Delta}(p)-p|\leq \eta_r\Delta
-+(p-R_+)_{+}+(-R_- -p)_{+}.
-\label{eq:adc-bound}
-\end{equation}
-Away from clipping, if the fractional code is uniform, nearest rounding is
-zero mean whereas floor has mean error $-\Delta/2$. Thus floor error can add
-directionally across tiles even when its magnitude obeys
-Eq.~\eqref{eq:adc-bound}.
-Summing this bound over the physical nodes in
-Eq.~\eqref{eq:placement-errors} explains the range trade-off: a smaller step
-reduces unsaturated error but can enlarge a clipping tail at every tile. This
-motivates both reconstruction and saturation safeguards in
-Eq.~\eqref{eq:range-score}.
+Positive operand rescaling leaves the ideal code unchanged, but physical error
+still scales with $\beta_ls_{lto}$. Model distributions, tile count, and
+downstream sensitivity therefore remain relevant; one normalized multiplier
+does not prove equal task robustness across CNNs and vision Transformers.
 
-\paragraph{Mapped-range equivariance.}
-Write a tile/channel partial sum as $p=\beta_l s_{lto}z$, with mapped weight
-scale $s_{lto}$. Away from clipping, Eq.~\eqref{eq:mapped-range} gives
+\paragraph{Matched logit loss controls Clean-Q prediction flips.}
+Let the Clean-Q prediction be class $c$ with margin
+$m_i=z_{i,c}^{\mathrm{CQ}}-\max_{j\ne c}z_{i,j}^{\mathrm{CQ}}>0$, and let
+$\delta_i=z_i^{\mathrm{HW}}-z_i^{\mathrm{CQ}}$. If hardware changes the
+prediction, then $\|\delta_i\|_\infty\geq m_i/2$. For any margin threshold
+$m_0>0$, Markov's inequality gives
 \begin{equation}
-c=\mathcal{R}_r\!\left(\frac{q_{\max}z}{\lambda_{\mathrm{ADC}}}\right),
-\qquad |\hat p-p|\leq
-\frac{\eta_r\lambda_{\mathrm{ADC}}\beta_ls_{lto}}{q_{\max}}.
-\label{eq:mapped-invariance}
+\Pr\!\left[
+\hat y_i^{\mathrm{HW}}\ne\hat y_i^{\mathrm{CQ}},\,
+m_i\geq m_0
+\right]
+\leq
+\frac{4\,\mathbb{E}\|\delta_i\|_2^2}{m_0^2}.
+\label{eq:flip-bound}
 \end{equation}
-Positive remapping changes the physical error scale but not the ideal code.
-For a hardware-$k$ codebook, the physical array row count, including unused
-rows in a partially occupied tile, determines the step.  The logical active
-row count may replace it only when row partition or the ADC reference is an
-explicit graph control.  Moreover, $z$ still depends on model statistics and
-dataflow. Hence a
-multiplier calibrated for an 8-bit completed MVM, one ViT, or one tile size is
-not transferable by invariance alone to a low-bit CNN tile or BPBS count.
+Equation~\eqref{eq:matched-logit} directly minimizes the numerator on the
+deployed graph. The bound is intentionally relative to Clean-Q: preserving
+Base-FP additionally requires controlling the first two gaps in
+Eq.~\eqref{eq:gap-decomposition}. It does not guarantee that nonconvex
+optimization reaches the bound.
 
-\paragraph{Positive quantizer coordinates.}
-Learned LSQ/LSQ+ steps obey $s>0$. Optimizing a raw step without projection can
-leave this feasible set, while replacing it by an absolute value folds the
-coordinate at zero. We instead use the equivalent coordinate
+\paragraph{Four-path audit and feasible quantizer scales.}
+The three signed differences in Eq.~\eqref{eq:gap-decomposition} telescope
+exactly for any checkpoint. This makes a false recovery visible: a favorable
+ADC perturbation cannot offset Adapted-FP or Clean-Q degradation in the
+per-gap acceptance rule. Learned quantizer steps use
+$s=\exp(\rho)>0$, so any finite optimizer update satisfies
 \begin{equation}
-\begin{aligned}
-s&=\exp(\rho),&
-\frac{\partial\mathcal{L}}{\partial\rho}
-&=s\frac{\partial\mathcal{L}}{\partial s},\\
-s_{t+1}&=s_t\exp(-\eta_tu_t)>0.&
-\end{aligned}
+s_{k+1}=s_k\exp(-\eta_k u_k)>0.
 \label{eq:positive-scale}
 \end{equation}
-where $u_t$ is any finite optimizer update direction for $\rho$. The
-parameterization is a bijection onto the same positive-scale family and hence
-does not change the quantizer's representable forward functions. Quantizer
-coordinates use separate learning-rate groups without weight decay. This
-establishes scale feasibility, not convergence or task-accuracy recovery.
-
-\paragraph{BPBS exactness and cost.}
-Let $q_{\max}=2^{b_{\mathrm{adc}}}-1$ and each tile activate at most
-$R\leq N_{\mathrm{FS}}$ rows. If
-$q_{\max}/N_{\mathrm{FS}}\in\mathbb{N}$, then every integer count
-$c\in\{0,\ldots,R\}$ satisfies
-\begin{equation}
-\hat c=\frac{N_{\mathrm{FS}}}{q_{\max}}
-\mathrm{round}\!\left(\frac{q_{\max}}{N_{\mathrm{FS}}}c\right)=c.
-\label{eq:bpbs-exact}
-\end{equation}
-This removes ideal deterministic count rounding and clipping, not gain, offset,
-INL, or read noise. For independent code read noise of variance
-$\sigma_{\mathrm{code}}^2$, two's-complement coefficients yield
-\begin{equation}
-\begin{aligned}
-\mathrm{Var}(e_{\mathrm{read}})&=(s_xs_w)^2\sigma_{\mathrm{code}}^2
-S_{b_x}S_{b_w}\sum_t\Delta_t^2,\\
-S_b&=(4^b-1)/3.
-\end{aligned}
-\label{eq:bpbs-var}
-\end{equation}
-Uniformly increasing the tile count can reduce this variance approximately as
-$1/T$ while increasing conversions as $Tb_xb_w$. Exact or lower-noise counts
-therefore have a conversion cost and do not establish generic AIMC accuracy.
-
-\paragraph{Four-state loss audit.}
-On one labeled mini-batch, let $\ell_{\mathrm{base}}$,
-$\ell_{\mathrm{adapt}}$, $\ell_{\mathrm{cq}}$, and
-$\ell_{\mathrm{hw},h}$ be cross-entropy on the four matched states. Define the
-signed adjacent measurements
-\begin{equation}
-\begin{aligned}
-c_{\mathrm{adapt}}&=\ell_{\mathrm{adapt}}
- -\mathrm{stopgrad}(\ell_{\mathrm{base}}),\\
-c_{\mathrm{W/A}}&=\ell_{\mathrm{cq}}
- -\mathrm{stopgrad}(\ell_{\mathrm{adapt}}),\\
-c_{\mathrm{graph}}&=\frac{1}{K}\sum_h
- \left[\ell_{\mathrm{hw},h}-\mathrm{stopgrad}(\ell_{\mathrm{cq}})\right].
-\end{aligned}
-\label{eq:path-constraints}
-\end{equation}
-Stop-gradient changes derivatives but not values, so the measurements telescope
-exactly:
-\begin{equation}
-c_{\mathrm{adapt}}+c_{\mathrm{W/A}}+c_{\mathrm{graph}}
-=\frac{1}{K}\sum_h\ell_{\mathrm{hw},h}-\ell_{\mathrm{base}}.
-\label{eq:path-telescope}
-\end{equation}
-If their expected values satisfy nonnegative budgets $\epsilon_j$, then
-$\mathbb{E}\ell_{\mathrm{hw}}\leq
-\mathbb{E}\ell_{\mathrm{base}}+\sum_j\epsilon_j$. Moreover, a misclassified
-example has true-class probability at most $1/2$, hence
-\begin{equation}
-\Pr(\hat y_{\mathrm{hw}}\neq y)
-\leq\frac{\mathbb{E}\ell_{\mathrm{hw}}}{\log 2}
-\leq\frac{\mathbb{E}\ell_{\mathrm{base}}+\sum_j\epsilon_j}{\log 2}.
-\label{eq:ce-error-bound}
-\end{equation}
-This is a loose population upper bound, not a claim that reducing mini-batch
-cross-entropy must improve top-1. It justifies recording signed CE increments
-and explains why a beneficial Adapted-FP change should not be penalized solely
-for differing from the frozen teacher.
-
-\paragraph{Task risk and perplexity.}
-A first-order network expansion gives
-$\delta z\approx\sum_lJ_{>l}e_l$, motivating the projected term in
-Eq.~\eqref{eq:range-score}. For one layer,
-$\Delta\ell\approx g_l^\top e_l$; Eq.~\eqref{eq:range-score} retains
-$\sum_j g_{lj}^2e_{lj}^2$ and drops the cross-coordinate products. This
-diagonal approximation is cancellation-resistant but does not model correlated
-errors, so its value must be established against local MSE and the full hybrid
-score. Cross-entropy obeys
-$|\ell(z+\delta z,y)-\ell(z,y)|\leq2\|\delta z\|_\infty$. More directly, for
-the same $N$ language-model targets and matched token excess $d_i$,
-\begin{equation}
-\frac{\mathrm{PPL}_{\mathrm{hw}}}{\mathrm{PPL}_{\mathrm{cq}}}
-=\exp\!\left(\frac{1}{N}\sum_{i=1}^{N}d_i\right)
-\leq \exp\!\left(\widehat{\mathrm{CVaR}}_\tau(d)\right).
-\label{eq:ppl-excess}
-\end{equation}
-The inequality uses the empirical upper-tail CVaR, which is at least the sample
-mean. It makes hardware-excess risk task-aligned but does not prove that SGD
-will lower it or that baseline accuracy will be reached; those are the direct
-purposes of the CNN/ViT and LLM ablations.
-Combining Eq.~\eqref{eq:gap-decomposition} with this inequality also explains
-why hardware task quality alone is an insufficient success criterion. For
-language modeling, the same four paths yield the exact factorization
-\begin{equation}
-\frac{\mathrm{PPL}_{\mathrm{hw}}}{\mathrm{PPL}_{\mathrm{base}}}
-=\frac{\mathrm{PPL}_{\mathrm{adapt}}}{\mathrm{PPL}_{\mathrm{base}}}
-\frac{\mathrm{PPL}_{\mathrm{cq}}}{\mathrm{PPL}_{\mathrm{adapt}}}
-\frac{\mathrm{PPL}_{\mathrm{hw}}}{\mathrm{PPL}_{\mathrm{cq}}}.
-\label{eq:ppl-factorization}
-\end{equation}
-The last ratio is controlled by mean hardware excess and upper-bounded through
-Eq.~\eqref{eq:ppl-excess}; the first two require the explicit CQ and adapted-FP
-controls in Eq.~\eqref{eq:objective}. Aggregate top-1 differences also
-telescopically sum, but they are neither an additive per-example loss nor a
-smooth training objective and do not inherit the CVaR bound. All four task
-metrics must therefore be measured directly.
+This is an equivalent parameterization of positive scales and prevents an
+invalid negative step; it is an implementation feasibility result, not a
+novelty or convergence claim.

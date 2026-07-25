@@ -1,12 +1,11 @@
-digraph ExecutionGraphQAT {
+digraph GraphExactQAT {
   graph [
-    rankdir=TB,
-    newrank=true,
+    rankdir=LR,
     bgcolor="white",
     margin=0.02,
     pad=0.02,
-    nodesep=0.22,
-    ranksep=0.30,
+    nodesep=0.18,
+    ranksep=0.28,
     splines=ortho,
     fontname="Helvetica",
     fontsize=10
@@ -27,53 +26,45 @@ digraph ExecutionGraphQAT {
     penwidth=0.8
   ];
 
-  instances [
-    shape=plain,
-    margin=0,
-    label=<
-      <TABLE BORDER="0" CELLBORDER="1" CELLSPACING="4" CELLPADDING="5" COLOR="#333333">
-        <TR><TD PORT="generic" BGCOLOR="#DCEEFF"><B>Generic tiled AIMC</B><BR/>multi-bit tile partial sum p(l,t)<BR/>signed ADC -&gt; digital tile sum</TD></TR>
-        <TR><TD PORT="bpbs" BGCOLOR="#FFE5C2"><B>Jia-style BPBS case</B><BR/>binary count c(t,i,j) per bit pair<BR/>unsigned ADC -&gt; signed shift-add</TD></TR>
-      </TABLE>
-    >
+  operands [
+    label="W/A quantization\nshared weights and scales",
+    fillcolor="#E8E8E8"
   ];
-  contract [
-    label="ADC execution graph G(l)\nnode placement + codebook + reconstruction\nstatic state | dynamic state | supported H(l)",
-    fillcolor="#E8E8E8",
+  tiles [
+    label="Physical row tiles\npartial sums p(l,t)",
+    fillcolor="#DCEEFF"
+  ];
+  adc [
+    label="Uniform low-bit ADC\nfixed range + floor code",
+    fillcolor="#FFD6D6",
     penwidth=1.2
   ];
-  select [
-    label="Graph-constrained configuration\ndownstream error + local NMSE\n+ saturation + hardware cost",
+  accumulate [
+    label="Digital tile sum\nbias after conversion",
     fillcolor="#FFF4CC"
   ];
-
-  clean [
-    label="Clean-Q path\nsame W/A, weights, coverage\nADC/device errors off",
-    fillcolor="#D8F3DC"
-  ];
   hardware [
-    label="Hardware path\nuniform low-bit ADC\nfrozen static + sampled reads",
-    fillcolor="#FFD6D6"
-  ];
-  objective [
-    label="Hardware-excess objective\nd = loss(hw) - stopgrad(loss(cq))\ntask / distillation + mean or CVaR(d)",
-    fillcolor="#E9D8FD"
-  ];
-  deploy [
-    label="Deployment\nhardware path only\nno clean bypass, mixed ADC, or inverse",
+    label="HW logits\ntraining + deployment",
     fillcolor="#CDECCF",
     penwidth=1.2
   ];
 
-  { rank=same; instances; contract; select; }
-  { rank=same; clean; hardware; objective; }
+  clean [
+    label="Clean-Q logits\nsame W/A and coverage\nADC nodes disabled",
+    fillcolor="#D8F3DC"
+  ];
+  controls [
+    label="Base-FP / Adapted-FP\nmodel-drift controls",
+    fillcolor="#E9D8FD"
+  ];
+  objective [
+    label="GEM-QAT objective\nHW task + matched graph gap\n+ CQ/FP preservation",
+    fillcolor="#F4E3C1"
+  ];
 
-  instances:generic:e -> contract:w;
-  instances:bpbs:e -> contract:w;
-  contract -> select;
-  contract -> clean;
-  select -> hardware;
-  clean -> objective;
+  operands -> tiles -> adc -> accumulate -> hardware;
+  operands -> clean;
   hardware -> objective;
-  objective -> deploy;
+  clean -> objective;
+  controls -> objective;
 }

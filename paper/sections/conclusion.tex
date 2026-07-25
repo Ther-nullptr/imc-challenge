@@ -1,18 +1,15 @@
 \section{Limitations and Conclusion}
 
-IMC-QAT must be conditioned on the execution graph that determines what each
-ADC converts and how its codes are reconstructed. This formulation prevents a
-completed-layer surrogate from silently replacing tiled partial-sum or BPBS
-count conversions. It also provides one contract for deployable configuration,
-matched hardware-excess risk, telemetry, and coverage under uniform low-bit ADC
-precision.
+Low-bit ADC QAT should optimize the conversion graph that a tiled IMC
+accelerator executes. Moving conversion after tile accumulation changes
+rounding, clipping, and gradients. GEM-QAT addresses this mismatch with one
+generic tiled contract and matched Base-FP, Adapted-FP, Clean-Q, and hardware
+paths. RAOQ-G remains a strong coverage-matched prior baseline.
 
-Current evidence establishes reference semantics, static/dynamic state
-lifetimes, complete CNN/ViT routing, CUDA parity, and one narrow ideal BPBS
-exact-count result. It does not yet establish generic full-data method
-effectiveness. That claim requires the locked ResNet-50/DeiT-Small ImageNet
-matrix, its direct range/risk ablations, and Swin transfer. Remaining limitations
-include simulator-to-silicon mismatch, hardware-specific control sets,
-unmodeled circuit effects, and the accuracy--conversion-cost boundary at very
-low ADC precision. Supporting multiple declared graph contracts does not make
-any one instantiated noise model universal.
+Current evidence supports the placement analysis, implementation semantics,
+and reference/CUDA parity, but not task effectiveness. The latter remains
+conditional on complete ImageNet training and full 50,000-image evaluation
+for the locked CNN/ViT matrix. Further limitations include simulator-to-silicon
+transfer, hardware-specific range support, and the cost of explicit partial
+sums at large tile counts. The paper therefore claims graph-exactness only for
+the declared generic tiled instance, not a universal IMC noise model.
