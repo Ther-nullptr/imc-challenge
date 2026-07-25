@@ -103,9 +103,8 @@ def validate_row(row: Mapping[str, object]) -> None:
                 "Adaptive challenge bypasses are permitted only as diagnostic evidence"
             )
 
-    is_formal_vision = (
-        row.get("evidence_stage") == "formal"
-        and ("vision" in task or "imagenet" in task)
+    is_formal_vision = row.get("evidence_stage") == "formal" and (
+        "vision" in task or "imagenet" in task
     )
     if not is_formal_vision:
         return
@@ -136,9 +135,7 @@ def expand_matrix(matrix: Mapping[str, object]) -> list[dict[str, object]]:
     axis_names = sorted(axes)
     value_lists = [_axis_values(axes, axis_name) for axis_name in axis_names]
     metadata = {
-        key: value
-        for key, value in matrix.items()
-        if key not in {"base", "axes"}
+        key: value for key, value in matrix.items() if key not in {"base", "axes"}
     }
     software_seed_count = (
         len(_axis_values(axes, "software_seed")) if "software_seed" in axes else 0

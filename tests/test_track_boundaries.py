@@ -85,9 +85,9 @@ def test_claim_matrices_have_unique_ids_and_required_fields():
 def test_root_front_door_declares_evidence_isolation():
     root_readme = (ROOT / "README.md").read_text(encoding="utf-8").lower()
     paper_readme = (ROOT / "paper/README.md").read_text(encoding="utf-8").lower()
-    challenge_readme = (ROOT / "challenge/README.md").read_text(
-        encoding="utf-8"
-    ).lower()
+    challenge_readme = (
+        (ROOT / "challenge/README.md").read_text(encoding="utf-8").lower()
+    )
 
     assert "results/challenge" in root_readme
     assert "results/paper" in root_readme
