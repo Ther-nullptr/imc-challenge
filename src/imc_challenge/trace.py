@@ -7,6 +7,7 @@ import os
 import platform
 import subprocess
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -115,7 +116,14 @@ class RunTrace:
                 {field: row.get(field, "") for field in fields} for row in rows
             )
 
-    def finalize(self) -> None:
+    def finalize(self, required_artifacts: Iterable[str] = ()) -> None:
+        missing = sorted(
+            name for name in required_artifacts if not (self.run_dir / name).is_file()
+        )
+        if missing:
+            raise FileNotFoundError(
+                "Missing required run artifacts: " + ", ".join(missing)
+            )
         env: dict[str, Any] = {
             "python": sys.version,
             "platform": platform.platform(),
