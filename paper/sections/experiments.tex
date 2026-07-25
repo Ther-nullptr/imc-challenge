@@ -3,106 +3,113 @@
 \subsection{Locked Full-Data Protocol}
 
 All task-quality evidence uses ImageNet-1k
-\cite{he2016resnet,touvron2021deit,liu2021swin}. Every learned method sees all
-1,281,167 training images in its declared schedule, and every reported
-checkpoint is evaluated on all 50,000 validation images. ResNet-50 and
-DeiT-Small form the primary CNN/ViT pair; ResNet-18 and Swin-Tiny form the
-transfer pair. Pilot runs are excluded and cannot populate a main-table cell,
-select the final winner, or support a model-family claim.
+\cite{he2016resnet,touvron2021deit,liu2021swin}. Every learned row traverses
+all 1,281,167 training images in its declared schedule, and every reported
+metric uses all 50,000 validation images. ResNet-50 and DeiT-Small form the
+primary pair; ResNet-18 and Swin-Tiny form the transfer pair. Pilot runs may
+reject broken settings, but they cannot fill a table cell, choose the reported
+winner, or support a model-family claim.
 
-The default operand precision is W8A8. ADC6 is the primary low-bit setting,
-ADC8 tests the easier boundary, and ADC4 is a stress condition. Each run uses
-one ADC width, 128 physical rows per tile, floor conversion, and frozen
-training-calibrated mapped ranges. Direct comparisons map every eligible
-\texttt{Conv2d} and \texttt{Linear}; any unsupported operator and its profiled
-MAC share must be listed. Three software seeds train each learned method.
-Each final checkpoint is replayed under at least five hardware seeds when a
-stochastic transfer error is enabled.
+The locked instance uses W8A8 operands, one uniform low-bit ADC width
+($b_{\mathrm{adc}}=6$), 128 physical rows per tile, nearest conversion, and a
+frozen mapped range with normalized clip multiplier 4. Every eligible
+\texttt{Conv2d} and \texttt{Linear} is mapped. There is no dynamic
+validation-time range, mixed ADC precision, protected clean layer, or inverse
+compensation. Other ADC widths are separate stress studies and cannot replace
+the locked low-bit main matrix.
+
+Each of four methods is trained with software seeds 0, 1, and 2 on every
+model, yielding 48 full-data source rows. Direct QAT methods use one complete
+epoch; RAOQ-G uses its declared one-epoch clean plus one-epoch ADC schedule.
+Each final checkpoint is then evaluated on Base-FP, Adapted-FP, and Clean-Q,
+and replayed on the hardware graph for five predeclared hardware seeds. Thus
+every hardware statistic is based on five separate 50,000-image evaluations.
 
 We report top-1/top-5 accuracy, sample standard deviation across software
-seeds, worst hardware seed, all three gaps in
-Eq.~\eqref{eq:gap-decomposition}, operator/MAC coverage, ADC saturation, code
-utilization, conversion SQNR/NMSE, signed LSB error, training throughput, and
-peak memory. Validation is read only after method and hyperparameter lock.
-Activation range calibration and any early stopping signal come from the
-training split.
+seeds, worst hardware seed, the three adjacent risks, operator/MAC coverage,
+ADC saturation, code utilization, SQNR/NMSE, signed LSB error, training
+throughput, and peak memory. GEC-QAT uses extra training-only paths; we report
+that cost rather than claiming equal training FLOPs. RAOQ-G's longer two-stage
+schedule is likewise explicit. Final inference cost and graph coverage are
+matched.
 
-\subsection{Methods and Fairness Controls}
+\subsection{Methods and Controls}
 
-The main comparison contains:
+The formal matrix contains:
 \begin{enumerate}
-\item Base-FP and unadapted W8A8 Clean-Q anchors;
-\item fixed-range and local-MSE graph PTQ;
-\item layer-output QAT, which moves ADC quantization after the completed
-operator;
-\item vanilla graph QAT on Eq.~\eqref{eq:generic-graph};
-\item RAOQ-G on the same graph and full mapped coverage;
-\item GEM-QAT with Eq.~\eqref{eq:gem-objective}.
+\item layer-output QAT, which quantizes each completed operator output;
+\item vanilla graph QAT, which minimizes hardware task loss on
+Eq.~\eqref{eq:generic-graph};
+\item RAOQ-G, the coverage-matched strong prior baseline;
+\item GEC-QAT with Eqs.~\eqref{eq:gec-program}--\eqref{eq:dual-update}.
 \end{enumerate}
-All learned direct baselines use the same full training manifest, augmentations,
-optimizer family, W/A quantizers, ADC contract, and total differentiated
-forward budget. Native RAOQ-P is shown separately with its published schedule
-and boundary exceptions. It is a reproduction check, not a coverage-matched
-competitor. The RAOQ-G clean-to-ADC transition must preserve the affine
-activation-quantizer hash and positive learned scales.
+Every reevaluation additionally supplies Base-FP, Adapted-FP, and Clean-Q
+controls. The first two QAT methods and GEC-QAT share the same source
+checkpoint, one-epoch data schedule, optimizer family, W/A quantizers, ADC
+contract, range calibration, and mapped coverage. They differ only in
+conversion placement or the declared path-constrained objective. RAOQ-G
+retains RAOQ's affine activation quantizer, A-shift, W-reshape, BitAug, and
+two-stage optimizer schedule, so both its algorithmic differences and its
+training cost remain visible. RAOQ-P is reported outside the direct ranking
+under its published floor and boundary-coverage contract.
 
-The output-QAT baseline differs from vanilla graph QAT only in conversion
-placement. The GEM versus vanilla comparison differs only in the matched
-Clean-Q and preservation terms. This pairwise structure prevents range
-selection, coverage, or extra forwards from being attributed to graph-exact
-training.
+GEC-QAT initializes all three multipliers to 0.25, uses
+$\eta_{\lambda}=10^{-4}$, clips them to $[0,4]$, and uses zero loss-excess
+targets. These values are frozen before transfer experiments. Dual weights,
+minibatch constraint estimates, and full-validation adjacent gaps are all
+stored; the training trace alone never establishes feasibility.
 
 \subsection{Research Questions}
 
 \paragraph{RQ1: Does conversion placement matter?}
-We first verify Eq.~\eqref{eq:placement} on hand-computable multi-tile cases,
-then compare output and gradient tensors between the reference physical graph,
-its vectorized CUDA implementation, and the completed-output surrogate. On the
-four full ImageNet models, output-QAT and vanilla graph QAT share every control
-except placement. We report both full-validation accuracy and per-layer ADC
-telemetry; an accuracy difference without verified placement and coverage is
-not interpretable.
+Hand-computable cases verify Eq.~\eqref{eq:placement}. Reference physical,
+vectorized CUDA, and completed-output operators are then compared in forward
+value and end-to-end task gradient. On all four models, layer-output QAT and
+vanilla graph QAT share their non-placement controls. Accuracy differences are
+reported with conversion telemetry and mapped coverage.
 
-\paragraph{RQ2: Does GEM-QAT recover the full-precision gap?}
-The primary ranking uses ResNet-50 and DeiT-Small at ADC6. GEM-QAT must improve
-both vanilla graph QAT and RAOQ-G under the matched budget. A setting is called
-near-baseline only if mean hardware top-1 is within 0.5 percentage points of
-Base-FP on at least one CNN and one vision Transformer, the worst hardware
-seed is within 1.0 point, every adjacent four-path gap is within 0.5 point, and
-mapped MAC coverage is 100\%. The criterion is fixed before formal runs.
+\paragraph{RQ2: Does GEC-QAT recover the full-precision gap?}
+The primary ranking uses ResNet-50 and DeiT-Small. GEC-QAT must outperform
+both vanilla graph QAT and RAOQ-G on each model. A full-precision-baseline
+claim additionally requires mean hardware top-1 within 0.5 percentage points
+of Base-FP on both primary models, worst-seed top-1 within 1.0 point, each
+adjacent four-path top-1 gap within 0.5 point, and 100\% eligible-MAC coverage.
+All thresholds were fixed before formal execution.
 
 \paragraph{RQ3: Does the locked method transfer?}
-After the primary pair is complete, the unchanged objective weights, range
-rule, tile size, ADC width, and training schedule are run on ResNet-18 and
-Swin-Tiny. No model-specific validation tuning is allowed. A universal
-CNN/Transformer claim requires both audited models in each family; otherwise
-the wording remains a named-model comparison.
+The complete four-method matrix is repeated on ResNet-18 and Swin-Tiny without
+changing the GEC objective, dual controls, range rule, tile size, ADC width, or
+training schedule. This is a true transfer test rather than selective testing
+of only the proposed method. A family-level statement requires both audited
+models in each family and a model-level interaction analysis.
 
 \paragraph{RQ4: What does graph exactness cost?}
-We benchmark reference and vectorized forward/backward paths at convolutional
-and Transformer matrix shapes. Each row reports shape, tile count, ADC width,
-rounding, chunk budget, numerical and gradient error, latency, and memory.
+We benchmark reference and vectorized forward/backward paths at representative
+convolutional and Transformer shapes. Each row reports shape, tile count,
+ADC width, rounding, chunk budget, value/gradient error, latency, and memory.
 Operator speedup is not described as end-to-end accelerator speedup.
 
 \subsection{Current Evidence and Pending Table}
 
-The construct suite currently verifies tile placement, floor code generation,
-static/dynamic state lifetimes, bias placement, grouped-convolution lowering,
-and reference/vectorized parity. Full-validation Base-FP anchors are available
-for ResNet-50 (80.15\% top-1) and DeiT-Small (77.14\% top-1). These anchors do
-not establish low-bit ADC recovery.
+The construct suite verifies tile placement, nearest and floor code
+generation, static/dynamic state lifetime, bias placement,
+grouped-convolution lowering, exact-forward surrogate-gradient behavior,
+path-constraint telescoping in value and gradient, and
+reference/vectorized parity. Full-validation Base-FP anchors are available for
+ResNet-50 (80.15\% top-1) and DeiT-Small (77.14\% top-1). These anchors do not
+establish low-bit ADC recovery.
 
 \begin{table*}[t]
 \centering
 \small
 \setlength{\tabcolsep}{5pt}
-\caption{Locked full-data main table. Every non-FP entry requires complete
-training and all 50,000 validation images. ``Pending'' is not replaced by
-pilot evidence.}
+\caption{Locked full-data main table. Every learned entry requires all
+1,281,167 training images and all 50,000 validation images. Pilot evidence
+cannot replace ``pending.''}
 \label{tab:main-pending}
 \begin{tabular}{llrrrrrr}
 \toprule
-Model & Family & Base-FP & Output-QAT & Graph-QAT & RAOQ-G & GEM-QAT & MAC cov. \\
+Model & Family & Base-FP & Output-QAT & Graph-QAT & RAOQ-G & GEC-QAT & MAC cov. \\
 \midrule
 ResNet-50 & CNN & 80.15 & pending & pending & pending & pending & pending \\
 DeiT-Small & ViT & 77.14 & pending & pending & pending & pending & pending \\
@@ -114,7 +121,6 @@ Swin-Tiny & ViT & pending & pending & pending & pending & pending & pending \\
 \FloatBarrier
 
 Accordingly, this revision makes no method-effectiveness, transfer, or
-full-precision-baseline claim. Those claims become eligible only after the
-source-fresh correctness gate, complete training manifests, direct four-path
-reevaluation, and all table cells required by the corresponding research
-question are present.
+full-precision-baseline claim. Such claims become eligible only after a
+source-fresh correctness gate, complete manifests, direct four-path
+reevaluation, and every required full-data cell are present.

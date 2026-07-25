@@ -3,75 +3,76 @@
 Tiled analog in-memory computing (IMC) reduces weight movement by evaluating
 matrix products inside memory arrays. Its system benefit, however, depends
 strongly on the analog-to-digital converters (ADCs) that return array outputs
-to digital logic. Increasing ADC precision improves numerical fidelity but
-weakens the intended area and energy envelope. With low-bit ADCs, every mapped
-operator is exposed to coarse resolution and clipping, making model adaptation
-necessary.
+to digital logic. Raising ADC precision improves numerical fidelity but weakens
+the intended area and energy envelope. With low-bit ADCs, coarse resolution
+and clipping affect nearly every mapped operator, so model adaptation becomes
+part of the hardware-software contract.
 
-The deployed numerical function is determined not only by ADC precision, but
-also by \emph{where conversion occurs}. If a reduction dimension is divided
-into row tiles, the accelerator converts each tile partial sum and then adds
-the converted values digitally. A common training surrogate instead computes
-the completed matrix operation and quantizes its output once. In general,
+The deployed function is determined not only by ADC precision, but also by
+\emph{where conversion occurs}. If the reduction dimension is divided into row
+tiles, the accelerator converts each tile partial sum and then adds the codes
+digitally. A common QAT surrogate instead completes the matrix operation and
+quantizes its output once. In general,
 \begin{equation}
 \sum_t Q_{\mathrm{ADC}}(p_t)
 \neq Q_{\mathrm{ADC}}\!\left(\sum_t p_t\right).
 \label{eq:intro-placement}
 \end{equation}
-The discrepancy includes both forward error and the clipping masks seen by
-straight-through gradients. Output-surrogate QAT can therefore optimize a
-function that the accelerator never executes.
+The discrepancy changes all downstream activations. Even with an identity
+straight-through derivative at each ADC, the task gradient is evaluated at a
+different forward point and need not agree with the deployed graph. An output
+surrogate can therefore optimize a function the accelerator never executes.
 
 Partial-sum simulation alone does not close this gap. Calibration may still
-select ranges on a completed output, QAT may use a different graph from
-evaluation, or protected layers may quietly remove difficult conversions. We
-study a strict and auditable deployment: W/A precision is fixed, one low-bit
-ADC width is used throughout a run, every eligible \texttt{Conv2d} and
-\texttt{Linear} operator is mapped for direct comparisons, and inference uses
-neither clean-layer bypass nor nonlinear inverse compensation.
+select ranges on completed outputs, training may use a different placement
+from evaluation, or protected layers may quietly remove difficult
+conversions. We study a strict deployment: W/A precision is fixed, one
+low-bit ADC width is used throughout a run, every eligible \texttt{Conv2d}
+and \texttt{Linear} operator is mapped, ranges are frozen before validation,
+and inference uses neither clean-layer bypass nor nonlinear compensation.
 
-We propose Graph-Exact Matched QAT (GEM-QAT). A generic tiled execution
-contract declares row tiles, signed ADC codes, fixed post-calibration ranges,
-rounding, digital tile accumulation, and coverage. The same implementation is
-used by calibration, training, telemetry, and final reevaluation. During
-training, a hardware path is paired with a Clean-Q path that shares adapted
-weights, W/A quantizers, mapped operators, and software randomness. Their
-logit discrepancy targets error added by the physical ADC nodes rather than
-ordinary operand quantization. Base-FP and Adapted-FP controls prevent an
-apparently improved hardware path from hiding model drift.
+Graph-exact training still leaves a second problem. Hardware task loss can
+improve while learned weights drift away from the full-precision checkpoint,
+or while operand quantization degrades a Clean-Q control. A single fixed
+regularization weight cannot indicate which part of this path is currently
+violating the accuracy budget, and its scale is model dependent. We therefore
+propose Graph-Exact Constrained QAT (GEC-QAT). It evaluates Base-FP,
+Adapted-FP, Clean-Q, and hardware paths on matched samples, minimizes hardware
+task loss, and constrains each adjacent loss increase. Projected dual ascent
+raises pressure only on a violated path segment. The three constraints
+telescope, so their sum directly controls the hardware loss gap to Base-FP.
 
 Our scope relative to prior work is deliberate. PIM-QAT and ColumnQuant already
 establish decomposition-aware and partial-sum QAT
 \cite{jin2022pimqat,kim2025columnquant}. RAOQ already contributes A-shift,
 W-reshape, BitAug, and ADC adaptation \cite{zhang2024raoq}. We do not rename
-those components. RAOQ is a prior method and RAOQ-G is our strongest
-coverage-matched baseline. The proposed contribution is the combination of an
-explicit placement contract, graph-exact matched optimization, and a
-fail-closed evaluation protocol under uniform ADC precision and mapped
-coverage.
+those components. RAOQ is prior work, and RAOQ-G is our strongest
+coverage-matched baseline. Our contribution is an executable placement
+contract, a path-constrained graph-exact objective, and a fail-closed
+full-data evaluation protocol.
 
 The paper makes three scoped contributions:
 \begin{enumerate}
-\item We formalize conversion placement and show that a layer-output ADC
-surrogate differs from the physical tile graph in outputs, clipping events,
-and gradients.
-\item We introduce GEM-QAT, whose matched Clean-Q and hardware paths isolate
-the ADC-graph gap while Base-FP and Adapted-FP controls audit the complete
-full-precision gap.
+\item We formalize the conversion-placement mismatch and show why a
+completed-layer ADC surrogate differs from physical partial-sum conversion in
+forward values, saturation opportunities, and end-to-end task gradients.
+\item We introduce GEC-QAT, a projected primal-dual method whose three
+adjacent task-loss constraints audit and control adaptation, operand
+quantization, and ADC-graph degradation without fixed path penalties.
 \item We provide reference-equivalent vectorized CUDA operators and a locked
-full-data ImageNet protocol comparing output QAT, graph QAT, and RAOQ-G on
-CNNs and vision Transformers.
+full-data ImageNet protocol that applies every direct method to two CNNs and
+two vision Transformers, with RAOQ-G as the strong prior baseline.
 \end{enumerate}
-The third contribution is an experimental protocol at the present revision:
+The third contribution is an experimental protocol at this revision:
 task-effectiveness remains pending the complete matrix and is not inferred
 from pilot data.
 
 \begin{figure*}[t]
 \centering
 \includegraphics[width=0.96\textwidth]{figures/execution_graph_overview.pdf}
-\caption{GEM-QAT trains the generic tiled graph that deployment executes.
+\caption{GEC-QAT trains the generic tiled graph that deployment executes.
 Each tile partial sum reaches a low-bit ADC before digital accumulation.
-Clean-Q, Adapted-FP, and Base-FP exist only during training and audit; the
-deployed path contains the mapped hardware graph alone.}
+Base-FP, Adapted-FP, and Clean-Q are training and audit paths; deployment
+contains the mapped hardware graph alone.}
 \label{fig:overview}
 \end{figure*}

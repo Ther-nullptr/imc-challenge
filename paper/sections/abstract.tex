@@ -1,25 +1,28 @@
 \begin{abstract}
 Low-bit analog-to-digital converters (ADCs) are a primary accuracy bottleneck
-in tiled in-memory computing (IMC). Existing quantization-aware training can
-place one output quantizer after a completed matrix operation, although the
+in tiled in-memory computing (IMC). Common quantization-aware training (QAT)
+places one output quantizer after a completed matrix operation, while a tiled
 accelerator converts every tile partial sum before digital accumulation. These
-two graphs are not equivalent: ADC rounding and clipping do not commute with
-tile summation, and they induce different forward errors and gradients.
+graphs are not equivalent because rounding and clipping do not commute with
+tile summation. They therefore produce different activations and, through the
+downstream network, different task gradients.
 
-We introduce Graph-Exact Matched QAT (GEM-QAT) for a generic tiled IMC graph.
-One executable contract fixes physical tile boundaries, a uniform low-bit ADC
-codebook, conversion placement, digital reconstruction, range lifetime, and
-mapped-operator coverage. Training executes that same graph and pairs its
-hardware logits with a Clean-Q path that shares weights, W/A quantizers,
-coverage, and software randomness. Base-FP and Adapted-FP controls separately
-expose model drift, operand-quantization loss, and ADC-graph loss. A
-reference-equivalent CUDA implementation preserves the conversion order while
-making full-data QAT practical. RAOQ is treated as prior work and RAOQ-G as a
-coverage-matched strong baseline.
+We introduce Graph-Exact Constrained QAT (GEC-QAT) for a generic tiled IMC
+graph with uniform low-bit ADCs. One executable contract fixes physical tile
+boundaries, ADC placement and codebook, frozen ranges, digital reconstruction,
+and mapped-operator coverage. GEC-QAT audits four matched paths:
+Base-FP, Adapted-FP, Clean-Q, and the deployed hardware graph. It minimizes
+hardware task risk subject to three adjacent loss-excess constraints, and
+updates their nonnegative multipliers by projected dual ascent. The constraints
+telescope into a direct upper bound on hardware loss relative to the
+full-precision baseline, while avoiding fixed penalties whose useful scales
+differ across models and path gaps. A reference-equivalent vectorized CUDA
+implementation preserves the physical conversion order. RAOQ is prior work;
+RAOQ-G is its coverage-matched strong baseline.
 
-The current draft establishes the placement analysis, construct tests, and
-reference/CUDA parity. The method-effectiveness claim is pending complete
-ImageNet training and all 50,000 validation images for the locked CNN/ViT
-matrix. Until those rows pass the predeclared accuracy and coverage gates, we
-do not claim recovery of the full-precision baseline.
+This draft establishes the placement analysis, constrained objective, construct
+tests, and reference/CUDA parity. Method effectiveness remains pending complete
+ImageNet training and all 50,000 validation images for two CNNs and two vision
+Transformers. We make no full-precision-baseline claim until every predeclared
+accuracy, adjacent-gap, coverage, and provenance gate passes.
 \end{abstract}

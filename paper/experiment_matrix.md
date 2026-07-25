@@ -2,88 +2,85 @@
 
 ## 1. Evidence Rule
 
-The AAAI paper uses only the generic tiled AIMC graph. Every model-quality row
-uses all 1,281,167 ImageNet training images in the declared fine-tuning
-schedule and all 50,000 validation images. A pilot may reject a broken setting,
-but it cannot select the reported winner, fill a formal table cell, or be
-pooled with full-data evidence.
+The paper uses only the generic tiled AIMC graph. Every learned row traverses
+all 1,281,167 ImageNet training images in its declared schedule and every
+reported metric uses all 50,000 validation images. Pilots may reject broken
+settings but cannot select a winner, fill a formal cell, or be pooled with
+full-data evidence.
 
 Formal execution is blocked unless `results/paper/correctness_gate.json` is
 source-fresh, clean-tree, and records passing CPU and reference/CUDA checks.
 
 ## 2. Models
 
-| Role | Model | Family | Required final evidence |
+| Role | Model | Family | Required formal evidence |
 |---|---|---|---|
-| Primary | ResNet-50 | CNN | FP anchor and all direct methods |
-| Primary | DeiT-Small | ViT | FP anchor and all direct methods |
-| Transfer | ResNet-18 | CNN | FP anchor and locked transfer methods |
-| Transfer | Swin-Tiny | ViT | FP anchor and locked transfer methods |
+| Primary | ResNet-50 | CNN | FP anchor and all four methods |
+| Primary | DeiT-Small | ViT | FP anchor and all four methods |
+| Transfer | ResNet-18 | CNN | FP anchor and all four methods |
+| Transfer | Swin-Tiny | ViT | FP anchor and all four methods |
 
-A cross-family claim requires both audited models in each family. Until then,
-the wording is limited to named model pairs.
+The transfer models do not receive a reduced method subset. A family-level
+claim requires both complete models in each family.
 
 ## 3. Deployment Contract
 
 - generic tiled multi-bit partial sums;
 - W8A8 operands;
 - one uniform low-bit ADC width per run;
-- ADC6 primary, ADC8 secondary, ADC4 stress only;
+- ADC6 locked main instance;
 - 128 physical rows per tile;
-- signed saturating codebook with floor conversion;
-- training-calibrated fixed mapped ranges;
-- all eligible `Conv2d` and `Linear` operators mapped for direct ranking;
-- no dynamic inference range, mixed ADC precision, protected clean layers, or
+- signed saturating codebook with nearest conversion;
+- training-calibrated, validation-frozen mapped ranges with clip multiplier 4;
+- all eligible `Conv2d` and `Linear` operators mapped;
+- no dynamic validation range, mixed ADC precision, protected layers, or
   nonlinear inverse compensation.
 
 Any changed item creates a different contract hash and cannot share a table
-row.
+row. RAOQ-P's published floor contract remains a separate reproduction.
 
-## 4. Methods
+## 4. Formal Methods
 
-| ID | Training graph | Matched coverage | Role |
-|---|---|---:|---|
-| `fixed_ptq` | physical tile graph | yes | calibration baseline |
-| `output_qat` | completed-layer output ADC | yes | placement baseline |
-| `vanilla_graph_qat` | physical tile graph | yes | graph-only baseline |
-| `raoq_g` | physical tile graph | yes | strongest prior baseline |
-| `gem_qat` | physical tile graph | yes | proposed method |
+| ID | Training graph | Schedule | Role |
+|---|---|---|---|
+| `layer_output_qat` | completed-layer output ADC | one full epoch | placement baseline |
+| `vanilla_graph_qat` | physical tile graph | one full epoch | graph-only baseline |
+| `raoq_g` | physical tile graph | one clean + one ADC epoch | strongest prior baseline |
+| `gec_qat` | physical tile graph + four audit paths | one full epoch | proposed method |
 
-RAOQ-P follows the published boundary exceptions and native schedule. It is a
-reproduction sanity check outside the coverage-matched ranking. RAOQ-G keeps
-RAOQ's affine quantizer, A-shift, W-reshape, BitAug, and two stages while
-matching the generic graph, ADC codebook, full data, mapped coverage, and
-differentiated-forward budget.
+Every model-method pair uses software seeds 0, 1, and 2. The matrix therefore
+contains `4 models x 4 methods x 3 seeds = 48` source runs. Every source run
+then receives five complete hardware replays. GEC-QAT's extra paths and
+RAOQ-G's longer schedule are reported as method cost; the paper does not claim
+equal training FLOPs.
 
 ## 5. Execution Order
 
 ### F0: Full-precision anchors
 
 Evaluate all four pretrained checkpoints on all 50,000 validation images with
-the exact preprocessing used by subsequent methods.
+the exact preprocessing used by all subsequent methods.
 
-### F1: Placement
+### F1: Correctness micro-gates
 
-Run `output_qat` and `vanilla_graph_qat` on ResNet-50 and DeiT-Small at ADC6
-for three software seeds. These runs differ only in ADC placement.
+For every model and method, verify finite outputs/gradients, physical placement,
+contract reconstruction, complete mapped coverage, and resumable trace
+materialization before launching a full epoch.
 
-### F2: Primary effectiveness
+### F2: Primary pair
 
-Run `raoq_g` and `gem_qat` on the same primary pair and seeds. Reuse F1
-baselines in the main table. Run `fixed_ptq` once per model because it has no
-optimization seed.
+Run all four methods and all three software seeds on ResNet-50 and DeiT-Small.
+Do not select GEC settings from full-validation outcomes.
 
-### F3: Locked transfer
+### F3: Locked transfer pair
 
-Without changing objective weights, range rules, tile size, ADC width, or
-schedule, run `vanilla_graph_qat`, `raoq_g`, and `gem_qat` on ResNet-18 and
-Swin-Tiny for three software seeds.
+Run the unchanged four-method matrix on ResNet-18 and Swin-Tiny. Objective,
+dual controls, range rule, tile size, ADC width, and schedule remain locked.
 
-### F4: Precision and transfer-error boundary
+### F4: Optional boundaries
 
-After F1--F3 lock the claim, repeat the primary comparison at ADC8. ADC4 and
-static/dynamic transfer errors are stress ablations and do not replace the
-ADC6 main result.
+Only after F0-F3 are complete may other ADC widths or transfer errors be run.
+They are separate stress studies and cannot replace an ADC6 main cell.
 
 ## 6. Reevaluation
 
@@ -92,32 +89,31 @@ Each checkpoint is directly evaluated on:
 1. Base-FP;
 2. Adapted-FP;
 3. Clean-Q;
-4. hardware graph under five predeclared hardware seeds.
+4. the physical hardware graph under five declared hardware seeds.
 
 Report top-1/top-5, mean and sample standard deviation, worst hardware seed,
-the three adjacent gaps, saturation, code utilization, SQNR/NMSE, signed LSB
-error, operator coverage, profiled-MAC coverage, throughput, and peak memory.
-No straight-through or detached replay is used for final metrics.
+three adjacent loss and accuracy gaps, saturation, code utilization,
+SQNR/NMSE, signed LSB error, operator/MAC coverage, throughput, and peak
+memory. Final metrics never use the detached training merge.
 
 ## 7. Acceptance Gates
 
-GEM-QAT supports the main effectiveness claim only if:
+GEC-QAT supports the main method claim only if:
 
 - it improves both vanilla graph QAT and RAOQ-G on ResNet-50 and DeiT-Small;
-- mean hardware top-1 is within 0.5 points of Base-FP on at least one CNN and
-  one ViT;
-- worst-seed hardware top-1 is within 1.0 point;
-- each Base-FP/Adapted-FP/Clean-Q/HW adjacent gap is within 0.5 point;
-- mapped eligible-MAC coverage is 100%;
-- all required rows use full training and full validation.
+- mean hardware top-1 is within 0.5 points of Base-FP on both primary models;
+- worst-seed hardware top-1 is within 1.0 point on both primary models;
+- every adjacent four-path top-1 gap is within 0.5 point;
+- eligible mapped-MAC coverage is 100%;
+- all required rows use complete training and complete validation.
 
-Transfer is a separate claim and requires both ResNet-18 and Swin-Tiny. Failed
-rows remain in the result manifest.
+Transfer is a separate claim and requires complete ResNet-18 and Swin-Tiny
+matrices. Failed rows remain in the result manifest.
 
 ## 8. Required Artifacts
 
-Every formal run stores config and contract hashes, source fingerprint,
-checkpoint, train/validation dataset manifests, per-epoch metrics, direct
-four-path reevaluation, ADC layer telemetry, operator/MAC coverage, environment,
-artifact hashes, and terminal status. The matrix runner skips a row only when
-the run key and every artifact hash match.
+Every formal run stores config and contract hashes, clean source fingerprint,
+checkpoint, train/validation manifests, per-epoch metrics, path-dual traces,
+four-path reevaluation, ADC telemetry, operator/MAC coverage, runtime/memory,
+environment, artifact hashes, and terminal status. A row is reusable only when
+its run key and every artifact hash match.

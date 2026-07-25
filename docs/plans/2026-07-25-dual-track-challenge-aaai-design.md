@@ -72,12 +72,10 @@ evaluation data.
 
 ### 4.2 Model Roles
 
-The primary matched pair is ResNet-50 and DeiT-Small because both have verified
-local checkpoints, similar parameter scale, and complete ImageNet anchors.
-Swin-Tiny provides hierarchical-transformer transfer. A second CNN is admitted
-only after its local checkpoint, preprocessing, clean full-validation anchor,
-and eligible-operator coverage pass the same audit; ResNet-18 or a locally
-available ConvNeXt is preferred over an obsolete unmatched architecture.
+The primary matched pair is ResNet-50 and DeiT-Small. ResNet-18 and Swin-Tiny
+form the transfer pair. All four local checkpoints, preprocessing contracts,
+clean full-validation anchors, and eligible-operator coverage must pass the
+same audit before formal rows are admitted.
 
 Small pilots may use DeiT-Tiny. No pilot metric supports a final family-level
 claim.
@@ -194,11 +192,10 @@ The paper makes at most three contributions:
 
 1. a conversion-placement result and an executable graph contract showing why
    layer-output and partial-sum ADC QAT are not equivalent;
-2. graph-exact matched QAT that trains and audits the deployed function under
-   one ADC width and near-full mapped coverage;
-3. full-data CNN/ViT evidence against output-QAT, local calibration, vanilla
-   graph QAT, and coverage-matched RAOQ, with reference/CUDA parity and
-   conversion-node telemetry.
+2. graph-exact constrained QAT that audits and constrains the three adjacent
+   Base-FP/Adapted-FP/Clean-Q/HW loss excesses;
+3. full-data four-model evidence against output-QAT, vanilla graph QAT, and
+   coverage-matched RAOQ, with reference/CUDA parity and conversion telemetry.
 
 Hardware configuration selection and upper-tail CVaR are not core
 contributions. They remain named ablations only if they pass a predeclared
@@ -214,10 +211,12 @@ audited gaps:
 - a Clean-Q path with the same W/A quantizers and coverage;
 - a graph-exact HW path with the deployed ADC nodes.
 
-The training objective uses hardware task/KD loss plus fixed Clean-Q and
-Adapted-FP preservation terms. Hardware-excess mean or tail risk is an
-ablation, not part of the method identity, until it improves both ResNet-50 and
-DeiT-Small under matched differentiated-forward budgets.
+The training objective minimizes hardware task loss subject to three adjacent
+task-loss-excess constraints. Their nonnegative weights are updated by
+projected dual ascent. All learned endpoints remain differentiable, so the
+three loss differences telescope in both value and gradient. Fixed matched
+logit, margin, and tail-risk penalties remain rejected ablations rather than
+part of the method identity.
 
 Positive scale coordinates, optimizer grouping, telemetry, and CUDA kernels
 are implementation controls. RAOQ A-shift, W-reshape, BitAug, and ADC-LoRA
@@ -236,14 +235,16 @@ The AAAI paper has four research questions:
 - RQ4: What are the reference-equivalent CUDA cost, memory, and conversion
   telemetry?
 
-The primary deployment is W8A8 with one ADC6 or ADC8 width per run and a
-declared physical tile size. ADC4 is a stress boundary. Every direct method
-shares data order, source checkpoint, W/A and ADC precision, coverage,
-optimizer budget, and number of differentiated forwards.
+The locked deployment is W8A8 with a uniform low-bit ADC (ADC6 in the main
+instance), nearest conversion, 128 physical rows, and mapped clip multiplier
+4. Every direct method shares the source checkpoint, complete data schedule,
+W/A and ADC precision, range contract, and 100% eligible-MAC coverage.
+Training-path cost differs by method and is reported rather than presented as
+equal FLOPs.
 
-The main table contains Base-FP, Clean-Q, layer-output QAT, naive graph ADC,
-local-MSE graph calibration, vanilla graph QAT, RAOQ-G, and the locked proposed
-method. Results report Base-FP, Adapted-FP, Clean-Q, and HW task metrics;
+The main table contains layer-output QAT, vanilla graph QAT, RAOQ-G, and
+GEC-QAT on all four models. Reevaluation reports Base-FP, Adapted-FP, Clean-Q,
+and HW task metrics;
 saturation, code utilization, SQNR/NMSE and signed LSB error; mapped
 module/parameter/MAC coverage; runtime and memory.
 
@@ -305,17 +306,17 @@ generic sensitivity results become challenge diagnostics or historical
 appendix evidence. They cannot support AAAI effectiveness.
 
 The generic tiled reference/CUDA parity, ADC placement counterexample,
-physical-row range, floor telemetry, quantizer-contract continuity, and
+physical-row range, nearest/floor telemetry, quantizer-contract continuity, and
 RAOQ-G coverage checks remain AAAI construct evidence.
 
 The ideal Jia BPBS full-data rows and BPBS CUDA benchmarks remain a separate
 case-study archive. They are not pooled into either the generic challenge
 comparison or the AAAI main table.
 
-The current selector, matched-margin, and dual-controller failures remain
-negative evidence. The paper may mention that these alternatives were rejected
-only if doing so clarifies the locked method; they are never merged into one
-positive row.
+The selector, gauge-normalized matched-logit, matched-margin, and tail-risk
+failures remain negative evidence. Projected loss-excess dual control is now
+the locked method and must remain separate from those rejected fixed-penalty
+rows.
 
 ## 8. Implementation Sequence
 

@@ -9,10 +9,10 @@ same computation as quantizing and digitally accumulating tile outputs.
 ## Main Scope
 
 - CNN and ViT ImageNet models;
-- W8A8 operands and one fixed ADC width per run;
+- W8A8 operands and one uniform low-bit ADC width per run;
 - the generic tiled partial-sum graph;
-- near-full eligible-operator and MAC coverage;
-- output-surrogate QAT, graph-exact QAT, and coverage-matched RAOQ-G;
+- 100% eligible-operator and eligible-MAC coverage;
+- output-surrogate QAT, vanilla graph QAT, GEC-QAT, and RAOQ-G;
 - reference/CUDA parity, conversion telemetry, and full-data evaluation.
 
 The main paper excludes DIMC faults, LLM perplexity, Jia BPBS, mixed ADC

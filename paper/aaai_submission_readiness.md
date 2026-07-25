@@ -2,40 +2,42 @@
 
 ## Current Thesis
 
-The paper now has one thesis: a completed-layer output quantizer is not an
-equivalent training surrogate for low-bit ADC conversion at physical tile
-partial sums. GEM-QAT trains and audits the generic tiled graph that deployment
-executes.
+A completed-layer output quantizer is not an equivalent QAT surrogate for
+low-bit ADC conversion at physical tile partial sums. GEC-QAT trains that
+physical graph while explicitly constraining adaptation, W/A quantization,
+and ADC-graph loss excess.
 
 ## Main-Paper Scope
 
 - generic tiled AIMC only;
-- CNN and vision Transformer ImageNet experiments only;
+- two CNNs and two vision Transformers on ImageNet;
 - W8A8 operands and one uniform low-bit ADC width per run;
-- graph-exact placement, matched four-path controls, and CUDA execution;
-- output-QAT, vanilla graph-QAT, and coverage-matched RAOQ-G baselines;
+- graph-exact placement, four matched risks, projected dual constraints;
+- layer-output QAT, vanilla graph QAT, and coverage-matched RAOQ-G baselines;
 - complete training and complete 50,000-image validation.
 
-Material outside this scope remains an engineering archive and is not used to
-support the AAAI claim.
+LLM, DIMC, Jia BPBS, mixed precision, protected layers, and compensation remain
+outside the AAAI claim.
 
 ## Evidence State
 
 Verified now:
 
-- placement counterexample and gradient-mask derivation;
-- floor ADC codebook and positive scale feasibility;
+- nearest-codebook placement counterexample and task-gradient derivation;
+- exact telescoping in path-constraint values and gradients;
+- positive quantizer-scale feasibility;
 - generic reference/vectorized operator parity;
+- exact hardware forward with ADC-free surrogate gradient;
 - full-validation Base-FP anchors for ResNet-50 and DeiT-Small;
-- deterministic matrices, artifact hashes, and fail-closed correctness gate.
+- deterministic 48-row matrix, artifact hashes, and fail-closed trace gates.
 
 Still pending:
 
-- full-data output-QAT versus graph-QAT placement rows;
-- full-data GEM-QAT versus RAOQ-G rows;
-- complete ResNet-18 and Swin-Tiny transfer;
-- formal clean-tree correctness gate tied to the final source;
-- final cost table at declared CNN and ViT shapes.
+- source-fresh clean-tree correctness gate for the final code;
+- ResNet-18 and Swin-Tiny full-validation FP anchors;
+- all 48 full-data training rows;
+- five complete hardware replays per checkpoint;
+- final CNN/ViT cost and telemetry tables.
 
 No pending item may be filled with a pilot number.
 
@@ -43,38 +45,40 @@ No pending item may be filled with a pilot number.
 
 1. Low-bit ADC efficiency creates an accuracy problem.
 2. Physical conversion placement defines the deployed function.
-3. Output-surrogate and tile-graph forwards and gradients are non-equivalent.
-4. GEM-QAT optimizes the physical graph with a matched Clean-Q control.
-5. Base-FP and Adapted-FP expose hidden model drift.
-6. Full-data CNN/ViT experiments test placement, method gain, transfer, and
+3. Output-surrogate and tile-graph forwards induce different task gradients.
+4. Hardware-only QAT does not reveal which upstream path gap is failing.
+5. GEC-QAT constrains three exactly telescoping loss excesses.
+6. Projected dual weights adapt to the active path violation.
+7. Full-data four-model experiments test placement, recovery, transfer, and
    cost against RAOQ-G.
 
 ## Formal Launch Gate
 
 Before any formal row starts:
 
-- source fingerprint must match the clean-tree gate;
-- CPU suite and floor-ADC reference/CUDA parity must pass;
+- source fingerprint must match a clean-tree correctness gate;
+- CPU suite and nearest-ADC reference/CUDA parity must pass;
 - train and validation limits must be null;
-- at least three software seeds and five hardware states must be declared;
+- all four methods must be declared for all four models;
+- three software seeds and five hardware states must be present;
 - mapped-MAC coverage requirement must be 100%;
-- dynamic ranges, protected layers, compensation, and per-layer ADC widths
-  must be absent.
+- dynamic validation ranges, protected layers, compensation, and per-layer ADC
+  widths must be absent.
 
 ## Acceptance Rule
 
-The paper may claim near-baseline recovery only if GEM-QAT improves both
-vanilla graph-QAT and RAOQ-G on the primary CNN/ViT pair, reaches the locked
-mean and worst-seed accuracy thresholds, keeps all adjacent four-path gaps
-within threshold, and maps all eligible MACs. Transfer and architecture-family
-claims require the second full-data CNN/ViT pair.
+The paper may claim full-precision-baseline recovery only if GEC-QAT improves
+both vanilla graph QAT and RAOQ-G on ResNet-50 and DeiT-Small, passes locked
+mean and worst-seed thresholds on both, keeps every adjacent path gap within
+threshold, and maps all eligible MACs. Transfer and architecture-family claims
+additionally require complete ResNet-18 and Swin-Tiny matrices.
 
 ## Next Execution Order
 
-1. audit and add the ResNet-18 local checkpoint and full FP anchor;
-2. complete F1 placement on ResNet-50/DeiT-Small;
-3. complete F2 RAOQ-G/GEM-QAT primary comparison;
-4. freeze all method settings;
-5. run F3 ResNet-18/Swin-Tiny transfer;
-6. run ADC8 and cost ablations only after the ADC6 main matrix is complete;
-7. replace `pending` table cells only from gate-eligible artifacts.
+1. finish source, paper, summary, and matrix consistency tests;
+2. commit a clean source state and build the nearest-ADC correctness gate;
+3. obtain full FP anchors for ResNet-18 and Swin-Tiny;
+4. run correctness micro-gates for every model-method pair;
+5. execute all primary-pair rows and seeds;
+6. execute the unchanged transfer-pair rows and seeds;
+7. replace `pending` cells only from gate-eligible artifacts.

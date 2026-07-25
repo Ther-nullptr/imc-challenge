@@ -1,11 +1,12 @@
 \section{Problem Setup}
 
-Consider a mapped matrix operator $l$ with input $x_l$, weight $W_l$, and bias
-$b_l$. The deployed operand quantizers are $Q_x(\cdot;b_x)$ and
-$Q_w(\cdot;b_w)$. We partition the reduction dimension into physical row tiles
-$\mathcal{T}_l$. Tile $t$ forms a multi-bit partial sum
+Consider mapped operator $l$ with input $x_l$, weight $W_l$, and bias $b_l$.
+The deployed operand quantizers are $Q_x(\cdot;b_x)$ and
+$Q_w(\cdot;b_w)$. We partition the reduction dimension into physical row
+tiles $\mathcal{T}_l$. Tile $t$ forms a multi-bit partial sum
 \begin{equation}
-p_{l,t}=H_{l,t}\!\left(Q_x(x_l),Q_w(W_l);\xi_l^s,\xi_{l,t}^d\right),
+p_{l,t}=H_{l,t}\!\left(Q_x(x_l),Q_w(W_l);
+\xi_l^s,\xi_{l,t}^d\right),
 \label{eq:partial-sum}
 \end{equation}
 where $\xi_l^s$ denotes mapping-static state and $\xi_{l,t}^d$ denotes
@@ -17,11 +18,11 @@ D_l\!\left(\sum_{t\in\mathcal{T}_l}
 Q_{\mathrm{ADC}}^{\,l,t}(p_{l,t})\right),
 \label{eq:generic-graph}
 \end{equation}
-where $D_l$ applies only declared linear digital rescaling. Bias is added after
-conversion and accumulation.
+where $D_l$ applies only declared linear digital rescaling. Bias is added
+after conversion and digital accumulation.
 
 \paragraph{ADC contract.}
-One run uses one ADC precision $b_{\mathrm{adc}}$. For the signed uniform
+One run uses one ADC precision $b_{\mathrm{adc}}$. For a signed uniform
 codebook,
 \begin{equation}
 Q_{\mathrm{ADC}}^{\,l,t}(p)=
@@ -32,11 +33,11 @@ Q_{\mathrm{ADC}}^{\,l,t}(p)=
 2^{b_{\mathrm{adc}}-1}-1\right),
 \label{eq:adc}
 \end{equation}
-where $\mathcal{R}$ is the declared floor or nearest policy. The primary
-protocol uses floor conversion so GEM-QAT and RAOQ-G share the same codebook.
-Ranges are estimated from training data, frozen before validation, and may
-vary by layer or physical row tile only when the target exposes that control.
-Inference-time batch maxima are oracle information and are excluded.
+where $\mathcal{R}$ is a declared rounding policy. The coverage-matched main
+protocol uses nearest conversion. RAOQ-P retains its published floor policy
+and is reported as a distinct reproduction contract. Ranges are estimated
+from training data and frozen before validation. Inference-time batch maxima
+are oracle information and are excluded.
 
 For mapped-range experiments, the tile/channel range follows the frozen input
 range $\beta_l$ and mapped quantized-weight scale:
@@ -48,15 +49,15 @@ R_{lto}&=\lambda_{\mathrm{ADC}}\beta_l
 \end{aligned}
 \label{eq:mapped-range}
 \end{equation}
-The multiplier $\lambda_{\mathrm{ADC}}$ is fixed by the method protocol before
-formal evaluation. A partial final tile retains the declared physical row
-dimension unless row partition or reference reprogramming is an explicit
-control.
+The normalized multiplier $\lambda_{\mathrm{ADC}}$ and any power-of-two
+per-layer gain are selected on training data and then frozen. A partial final
+tile retains its physical row membership; it is not silently rescaled as a
+full tile.
 
-\paragraph{Coverage and states.}
+\paragraph{Coverage and state lifetime.}
 The eligible set $\mathcal{E}$ contains every \texttt{Conv2d} and
 \texttt{Linear} operator supported by the generic lowering. Direct method
-comparisons require $\mathcal{M}=\mathcal{E}$ and report both operator and MAC
+comparisons require $\mathcal{M}=\mathcal{E}$ and report operator and MAC
 coverage:
 \begin{equation}
 \mathrm{Cov}_{\mathrm{MAC}}=
@@ -64,14 +65,15 @@ coverage:
 {\sum_{l\in\mathcal{E}}\mathrm{MAC}_l}.
 \label{eq:coverage}
 \end{equation}
-RAOQ-P may retain published boundary exceptions, but it is not eligible for
-the coverage-matched ranking. Static transfer states persist for a checkpoint
-and hardware seed; dynamic read states advance per declared conversion. Each
-source is named and is never folded into ADC precision.
+RAOQ-P may retain published boundary exceptions but is ineligible for the
+coverage-matched ranking. Static transfer states persist for a checkpoint and
+hardware seed; dynamic read states advance per declared conversion. Each
+error source is reported in its native unit and is never folded into ADC
+precision.
 
 \paragraph{Training target.}
-Let $F_{\mathrm{out}}$ denote a completed-layer output surrogate and
-$F_G$ the network formed by Eq.~\eqref{eq:generic-graph} at every mapped
-operator. We seek parameters $\theta$ that preserve the full-precision model
-while minimizing task loss of $F_G$, not $F_{\mathrm{out}}$, under fixed
-$b_x$, $b_w$, $b_{\mathrm{adc}}$, tile rows, range contract, and coverage.
+Let $F_{\mathrm{out}}$ denote a completed-layer output surrogate and $F_G$
+the network formed by Eq.~\eqref{eq:generic-graph} at every mapped operator.
+We seek parameters $\theta$ that retain the full-precision task quality while
+minimizing task loss of $F_G$, not $F_{\mathrm{out}}$, under fixed $b_x$,
+$b_w$, $b_{\mathrm{adc}}$, tile rows, range contract, and coverage.

@@ -3,34 +3,41 @@
 \paragraph{Quantization-aware training.}
 Standard QAT inserts differentiable weight and activation quantizers at the
 interfaces used by integer inference and applies straight-through gradients
-\cite{jacob2018quantization}. Calibration and reparameterization methods reduce
-activation tails or choose task-sensitive ranges, but their benefits depend on
-the deployed numerical interface. They do not determine where a tiled IMC
-accelerator converts analog values.
+\cite{jacob2018quantization}. Calibration, clipping, and reparameterization
+methods reduce activation tails or choose task-sensitive ranges, but their
+benefits depend on the deployed numerical interface. They do not determine
+where a tiled IMC accelerator performs analog-to-digital conversion.
 
 \paragraph{IMC and partial-sum quantization.}
 PIM-QAT differentiates a decomposed PIM computation with output quantization,
 nonlinearity, and noise \cite{jin2022pimqat}. ColumnQuant quantizes array
 partial sums and aligns their granularity with column-wise weights
 \cite{kim2025columnquant}. These works establish that decomposition and
-partial-sum precision matter; we do not claim either observation as new. Our
-focus is the placement contract: calibration, differentiated training,
-telemetry, accelerated execution, and final evaluation must instantiate the
-same tile-level ADC nodes.
+partial-sum precision matter; neither observation is claimed as new here. We
+instead require calibration, differentiated training, telemetry, accelerated
+execution, and final evaluation to instantiate one explicit set of physical
+tile-level ADC nodes.
 
 \paragraph{RAOQ and ADC adaptation.}
 RAOQ models hardware-static output ranges and introduces A-shift, W-reshape,
 BitAug, and ADC adaptation \cite{zhang2024raoq}. RAOQ is prior work and a
-direct baseline. We distinguish its published protocol (RAOQ-P), including any
-declared digital boundary operators, from RAOQ-G, which uses the same generic
-tiled graph, ADC width, W/A quantizers, data, training budget, and mapped
-coverage as GEM-QAT. This separation prevents a coverage advantage from being
-misreported as an algorithmic gain.
+direct baseline. We distinguish its published protocol (RAOQ-P), including
+its declared codebook and boundary exceptions, from RAOQ-G, which retains the
+RAOQ training components while using the same generic tile graph, low-bit ADC
+instance, full data, and mapped coverage as GEC-QAT. This distinction prevents
+a codebook or coverage advantage from being reported as an algorithmic gain.
+
+\paragraph{Constrained learning.}
+Primal-dual optimization is a standard way to replace fixed regularization
+weights by explicit constraints and nonnegative adaptive multipliers. GEC-QAT
+does not claim a new general constrained optimizer. Its contribution is the
+choice of three physically interpretable, exactly telescoping risks induced by
+the Base-FP, Adapted-FP, Clean-Q, and hardware execution path.
 
 \paragraph{Positioning.}
-GEM-QAT is not a claim of universal hardware modeling. It targets one generic
-tiled contract and asks whether graph-exact placement and matched controls
-matter under that contract. Device-specific transfer curves and additional
-circuits require separate declared instances. This narrower claim is
-falsifiable by output/gradient parity tests and by full-data comparisons with
-output-surrogate QAT and RAOQ-G.
+GEC-QAT is not a universal hardware model. It targets one generic tiled
+contract and asks whether exact placement and path constraints improve
+low-bit-ADC adaptation under that contract. Device-specific transfer curves
+and additional circuits require separate declared instances. The claim is
+falsifiable by graph tests, direct full-data comparisons with output QAT and
+vanilla graph QAT, and a coverage-matched comparison with RAOQ-G.

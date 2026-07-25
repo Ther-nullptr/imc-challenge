@@ -21,10 +21,10 @@
 
 ## Models
 
-ResNet-50 and DeiT-Small form the primary pair. Swin-Tiny is the first transfer
-model. A second CNN remains blocked until its local checkpoint, preprocessing,
-complete ImageNet validation anchor, and eligible-MAC coverage pass the same
-audit. The report must preserve this distinction.
+ResNet-50 and DeiT-Small form the primary pair. ResNet-18 and Swin-Tiny form
+the transfer pair. All four local checkpoints, preprocessing contracts,
+complete ImageNet validation anchors, and eligible-MAC coverage must pass the
+same audit before their formal rows can support a claim.
 
 ## Noise Factors
 
@@ -34,6 +34,15 @@ audit. The report must preserve this distinction.
 | ADC/code | precision, fixed range, clipping, rounding | bit or LSB | codebook and range hash |
 | ADC transfer | gain, offset, INL, read noise | relative gain or LSB | static/dynamic state lifetime |
 | DIMC | bit flip, stuck-at | probability per declared code bit | activation and weight bit width |
+
+The locked formal AIMC protocol is evaluated on every model:
+
+| Protocol | Purpose |
+|---|---|
+| `ideal_adc` calibrated PTQ | low-bit ADC control without added transfer or continuous error |
+| four one-factor calibrated PTQ rows | isolate ADC/code, cubic response, IR drop, and programming variation |
+| `combined_aimc` calibrated PTQ | untrained matched baseline for combined noise |
+| `combined_aimc` noise-aware QAT | learned mitigation on the same physical graph |
 
 ## Mitigation Ladder
 
@@ -55,3 +64,9 @@ ImageNet validation. Every learned mitigation or QAT row must also use the
 complete declared ImageNet training schedule. Pilot rows may appear only in an
 engineering appendix labeled diagnostic; they cannot fill a missing formal
 cell, select the reported winner, or be averaged with full-data results.
+
+With four models, seven protocols, and three software seeds, the formal matrix
+contains 84 source runs. Every final source run is replayed for five declared
+hardware-noise states on all 50,000 validation images. Calibration-only PTQ
+rows do not claim a training epoch; learned rows must cover all 1,281,167
+training images.

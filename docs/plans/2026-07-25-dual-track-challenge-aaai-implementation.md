@@ -578,8 +578,8 @@ convert each main section to complete prose:
 - Introduction: deployment constraint, placement gap, exact-forward method,
   three scoped contributions.
 - Problem: generic tile only, fixed ADC, state lifecycle, coverage.
-- Method: matched Base-FP/Adapted-FP/Clean-Q/HW paths and the minimal fixed
-  objective.
+- Method: matched Base-FP/Adapted-FP/Clean-Q/HW paths and the projected
+  loss-excess constrained objective.
 - Analysis: placement noncommutation, tile error accumulation, four-state gap
   audit, positive scale feasibility.
 - Experiments: placement construct, full-data CNN/ViT comparison, transfer,

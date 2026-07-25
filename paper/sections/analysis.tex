@@ -1,56 +1,52 @@
 \section{Analysis}
 
 \paragraph{ADC placement does not commute with tile accumulation.}
-For one scalar output, write the unquantized result as
-$y=\sum_{t=1}^{T}p_t$. The physical graph and completed-output surrogate are
+For one scalar output, write $y=\sum_{t=1}^{T}p_t$. The physical graph and
+completed-output surrogate are
 \begin{equation}
 y_G=\sum_t Q_{\mathrm{ADC}}(p_t),
 \qquad
 y_{\mathrm{out}}=Q_{\mathrm{ADC}}\!\left(\sum_t p_t\right).
 \label{eq:placement}
 \end{equation}
-They are not equal in general. With a unit-step, unsaturated nearest quantizer
-and $p_1=p_2=0.49$, $y_G=0$ but $y_{\mathrm{out}}=1$. Clipping makes the
-discrepancy larger: opposite-sign tile values can clip separately and cancel
-only after information has already been lost. Equality holds only under
-restricted code-alignment and no-clipping conditions, not for arbitrary
-network partial sums.
+They are unequal in general. With a unit-step unsaturated nearest quantizer and
+$p_1=p_2=0.49$, $y_G=0$ but $y_{\mathrm{out}}=1$. Clipping can enlarge the
+discrepancy: opposite-sign tiles may saturate separately and cancel only after
+information is lost. Equality requires special code alignment and clipping
+conditions, not arbitrary network partial sums.
 
-\paragraph{The surrogate also changes gradients.}
-Let $m_t$ be the straight-through clipping mask at tile $t$, and
-$m_{\mathrm{out}}$ the mask at the completed output. For parameter $\theta$,
+\paragraph{Different forwards induce different task gradients.}
+The primary implementation uses an identity ADC STE. Consequently, the local
+surrogate Jacobian of either placement with respect to the unquantized partial
+sums is the same all-ones vector. This does \emph{not} make the QAT objectives
+equivalent. Let $a$ be the converted operator output, let
+$g(a)=\nabla_a\ell(F_{\mathrm{down}}(a),y)$ be the downstream adjoint, and let
+$J_p$ map parameters to unquantized partial sums. Then
 \begin{equation}
-\frac{\partial y_G}{\partial\theta}
-=\sum_t m_t\frac{\partial p_t}{\partial\theta},
-\qquad
-\frac{\partial y_{\mathrm{out}}}{\partial\theta}
-=m_{\mathrm{out}}\sum_t\frac{\partial p_t}{\partial\theta}.
+\nabla_\theta\ell_G=J_p^\top g(y_G),\qquad
+\nabla_\theta\ell_{\mathrm{out}}=J_p^\top g(y_{\mathrm{out}}).
 \label{eq:gradient-placement}
 \end{equation}
-A completed sum can remain in range while an individual tile clips, or the
-reverse. Thus $m_t$ and $m_{\mathrm{out}}$ need not agree, so output-surrogate
-QAT can update weights along a direction unavailable to the deployed graph.
-This is a function-class mismatch, not an error that more calibration data
-alone can remove.
+Because Eq.~\eqref{eq:placement} gives different forward points, nonlinear
+layers and even softmax cross-entropy generally give
+$g(y_G)\neq g(y_{\mathrm{out}})$. A clipped-mask STE would introduce an
+additional local Jacobian mismatch, but that is not needed for our claim.
 
-\paragraph{Tile count amplifies biased conversion error.}
-Away from clipping, define $\epsilon_t=Q_{\mathrm{ADC}}(p_t)-p_t$. A floor ADC
-has $-\Delta<\epsilon_t\leq0$, whereas nearest rounding has
-$|\epsilon_t|\leq\Delta/2$. Therefore
+\paragraph{Tile count accumulates conversion error.}
+Away from clipping, define
+$e_t=Q_{\mathrm{ADC}}(p_t)-p_t$. Nearest rounding satisfies
+$|e_t|\leq\Delta/2$, hence
 \begin{equation}
-\begin{aligned}
--T\Delta<\sum_t\epsilon_t&\leq0
-&&\text{(floor)},\\
-\left|\sum_t\epsilon_t\right|&\leq T\Delta/2
-&&\text{(nearest)}.
-\end{aligned}
-\label{eq:tile-error-bound}
+\left|\sum_{t=1}^{T}e_t\right|\leq T\Delta/2.
+\label{eq:nearest-error-bound}
 \end{equation}
-If fractional codes are independent and uniform, floor has expected aggregate
-error $-T\Delta/2$; nearest has zero mean and variance $T\Delta^2/12$.
-Clipping contributes additional one-sided terms at every tile. Consequently,
-an output quantizer cannot reproduce either the bias accumulation or the
-number of saturation opportunities by merely matching one output range.
+Under independent uniform residuals its mean is zero and variance is
+$T\Delta^2/12$. A floor codebook instead has
+$-\Delta<e_t\leq0$ and expected aggregate bias $-T\Delta/2$. The main
+coverage-matched protocol uses nearest; the floor result explains why a
+published RAOQ-P reproduction is a distinct hardware contract. Both policies
+create $T$ saturation opportunities, which one completed-output quantizer
+cannot reproduce by matching only its final range.
 
 \paragraph{Mapped ranges preserve normalized codes, not task error.}
 Write $p_{lto}=\beta_l s_{lto}z_{lto}$, where $s_{lto}$ is the mapped
@@ -62,42 +58,50 @@ weight scale. Equation~\eqref{eq:mapped-range} gives, away from clipping,
 {\lambda_{\mathrm{ADC}}}\right).
 \label{eq:range-equivariance}
 \end{equation}
-Positive operand rescaling leaves the ideal code unchanged, but physical error
-still scales with $\beta_ls_{lto}$. Model distributions, tile count, and
-downstream sensitivity therefore remain relevant; one normalized multiplier
-does not prove equal task robustness across CNNs and vision Transformers.
+Positive operand rescaling preserves the ideal normalized code, but absolute
+error still scales with $\beta_ls_{lto}$. Tile count and downstream
+sensitivity remain relevant, so one range multiplier cannot establish equal
+task robustness across models.
 
-\paragraph{Matched logit loss controls Clean-Q prediction flips.}
-Let the Clean-Q prediction be class $c$ with margin
-$m_i=z_{i,c}^{\mathrm{CQ}}-\max_{j\ne c}z_{i,j}^{\mathrm{CQ}}>0$, and let
-$\delta_i=z_i^{\mathrm{HW}}-z_i^{\mathrm{CQ}}$. If hardware changes the
-prediction, then $\|\delta_i\|_\infty\geq m_i/2$. For any margin threshold
-$m_0>0$, Markov's inequality gives
+\paragraph{Adjacent constraints imply a baseline-gap bound.}
+Combining Eqs.~\eqref{eq:path-excesses} and
+\eqref{eq:gap-decomposition}, every feasible point of
+Eq.~\eqref{eq:gec-program} satisfies
 \begin{equation}
-\Pr\!\left[
-\hat y_i^{\mathrm{HW}}\ne\hat y_i^{\mathrm{CQ}},\,
-m_i\geq m_0
-\right]
-\leq
-\frac{4\,\mathbb{E}\|\delta_i\|_2^2}{m_0^2}.
-\label{eq:flip-bound}
+\mathcal{R}_G(\theta)-\mathcal{R}_B
+\leq \varepsilon_A+\varepsilon_Q+\varepsilon_G.
+\label{eq:baseline-risk-bound}
 \end{equation}
-Equation~\eqref{eq:matched-logit} directly minimizes the numerator on the
-deployed graph. The bound is intentionally relative to Clean-Q: preserving
-Base-FP additionally requires controlling the first two gaps in
-Eq.~\eqref{eq:gap-decomposition}. It does not guarantee that nonconvex
-optimization reaches the bound.
+This is an exact implication of feasibility, not a claim that stochastic
+nonconvex training will find a feasible point. Formal reevaluation therefore
+measures all four risks and rejects a checkpoint if any adjacent empirical gap
+exceeds its declared acceptance threshold.
 
-\paragraph{Four-path audit and feasible quantizer scales.}
-The three signed differences in Eq.~\eqref{eq:gap-decomposition} telescope
-exactly for any checkpoint. This makes a false recovery visible: a favorable
-ADC perturbation cannot offset Adapted-FP or Clean-Q degradation in the
-per-gap acceptance rule. Learned quantizer steps use
-$s=\exp(\rho)>0$, so any finite optimizer update satisfies
+\paragraph{Dual weights identify the active path bottleneck.}
+Since $\mathcal{R}_B$ and the tolerances are constant, differentiating
+Eq.~\eqref{eq:gec-objective} gives
+\begin{equation}
+\begin{aligned}
+\nabla_\theta\mathcal{L}_{\mathrm{GEC}}
+={}&(1+\lambda_G)\nabla\mathcal{R}_G
++(\lambda_Q-\lambda_G)\nabla\mathcal{R}_Q\\
+&+(\lambda_A-\lambda_Q)\nabla\mathcal{R}_A.
+\end{aligned}
+\label{eq:lagrangian-gradient}
+\end{equation}
+If all multipliers are equal, intermediate gradients cancel exactly and the
+three constraints reduce to the total Base-FP-to-hardware gap. Unequal
+multipliers retain the intermediate gradients and place additional pressure
+on the currently violated segment. This cancellation is lost if either
+endpoint of an adjacent loss difference is stop-gradient detached; our
+implementation tests the value and gradient identities.
+
+\paragraph{Feasible quantizer coordinates.}
+Learned positive quantizer steps use $s=\exp(\rho)>0$. Any finite optimizer
+update obeys
 \begin{equation}
 s_{k+1}=s_k\exp(-\eta_k u_k)>0.
 \label{eq:positive-scale}
 \end{equation}
-This is an equivalent parameterization of positive scales and prevents an
-invalid negative step; it is an implementation feasibility result, not a
-novelty or convergence claim.
+This prevents invalid negative scales but is an implementation invariant, not
+a convergence or novelty claim.

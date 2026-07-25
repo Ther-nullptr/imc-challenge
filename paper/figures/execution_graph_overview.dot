@@ -35,7 +35,7 @@ digraph GraphExactQAT {
     fillcolor="#DCEEFF"
   ];
   adc [
-    label="Uniform low-bit ADC\nfixed range + floor code",
+    label="Uniform low-bit ADC\nfrozen range + nearest code",
     fillcolor="#FFD6D6",
     penwidth=1.2
   ];
@@ -54,11 +54,11 @@ digraph GraphExactQAT {
     fillcolor="#D8F3DC"
   ];
   controls [
-    label="Base-FP / Adapted-FP\nmodel-drift controls",
+    label="Base-FP / Adapted-FP\nadaptation-risk control",
     fillcolor="#E9D8FD"
   ];
   objective [
-    label="GEM-QAT objective\nHW task + matched graph gap\n+ CQ/FP preservation",
+    label="GEC-QAT primal-dual objective\nHW task + three adjacent\nloss-excess constraints",
     fillcolor="#F4E3C1"
   ];
 

@@ -4,47 +4,61 @@
 Let $Q$ be unit-step round-to-nearest with no clipping and let
 $p_1=p_2=0.49$. Then $Q(p_1)+Q(p_2)=0$, while
 $Q(p_1+p_2)=Q(0.98)=1$. Hence conversion and tile summation do not commute in
-general. If every $p_t$ and their sum are exactly representable ADC levels and
-no value clips, both expressions equal $\sum_t p_t$; these are sufficient but
-not necessary special conditions.
+general. If every tile value and the completed sum are exactly representable
+ADC levels and no value clips, both expressions equal $\sum_t p_t$; these are
+sufficient but not necessary special conditions.
 
-\paragraph{Straight-through gradient mismatch.}
-For the clipped uniform quantizer, the usual straight-through derivative is
-one inside the unclipped code interval and zero outside. Applying the chain
-rule to each physical tile yields
-$\sum_t m_t\partial p_t/\partial\theta$. Moving conversion after summation
-yields $m_{\mathrm{out}}\sum_t\partial p_t/\partial\theta$. A pair of
-opposite-sign clipped tiles can have an in-range completed sum, giving
-$m_t=0$ for the physical nodes but $m_{\mathrm{out}}=1$. Thus the mismatch
-persists even when the completed output itself is not clipped.
+\paragraph{Task-gradient mismatch under an identity STE.}
+An identity ADC STE gives unit local derivative for both conversion
+placements. Let the downstream computation and loss be
+$\phi(a)=\ell(F_{\mathrm{down}}(a),y)$. The chain rule gives
+$\nabla_\theta\phi(y_G)=J_p^\top\nabla_a\phi(y_G)$ and
+$\nabla_\theta\phi(y_{\mathrm{out}})
+=J_p^\top\nabla_a\phi(y_{\mathrm{out}})$. The placement counterexample gives
+$y_G\neq y_{\mathrm{out}}$. For a nonlinear downstream map, including
+softmax cross-entropy, its adjoint is generally input dependent; therefore the
+two end-to-end gradients need not agree. A clipped-mask STE can additionally
+change the local Jacobian, but the main implementation does not rely on that
+variant.
 
 \paragraph{Rounding accumulation.}
-For floor conversion away from clipping, write
-$p_t/\Delta=k_t+r_t$ with integer $k_t$ and $r_t\in[0,1)$. The error is
-$-\Delta r_t\in(-\Delta,0]$. Summing gives the floor interval in
-Eq.~\eqref{eq:tile-error-bound}; uniform residuals give mean
-$-T\Delta/2$. For nearest conversion, each error lies in
-$[-\Delta/2,\Delta/2]$. Independent uniform residuals have zero mean and
-variance $\Delta^2/12$, so their sum has variance $T\Delta^2/12$.
+For nearest conversion away from clipping, each tile error lies in
+$[-\Delta/2,\Delta/2]$, so the aggregate absolute error is at most
+$T\Delta/2$. Independent uniform residuals have zero mean and variance
+$\Delta^2/12$, giving aggregate variance $T\Delta^2/12$. For floor
+conversion, write $p_t/\Delta=k_t+r_t$ with integer $k_t$ and
+$r_t\in[0,1)$. The error is $-\Delta r_t\in(-\Delta,0]$; uniform residuals
+give mean aggregate error $-T\Delta/2$.
 
-\paragraph{Matched-logit flip bound.}
-Suppose Clean-Q predicts class $c$ with margin $m_i\geq m_0$. If hardware
-predicts some $j\neq c$, then
+\paragraph{Four-path identity and feasible bound.}
+Add and subtract $\mathcal{R}_A$ and $\mathcal{R}_Q$ from
+$\mathcal{R}_G-\mathcal{R}_B$. This proves
+$\mathcal{R}_G-\mathcal{R}_B=\Delta_A+\Delta_Q+\Delta_G$. If all three
+constraints in Eq.~\eqref{eq:gec-program} hold, summing their inequalities
+immediately gives Eq.~\eqref{eq:baseline-risk-bound}. The statement is
+deterministic for any matched empirical dataset as well as for population
+risks.
+
+\paragraph{Lagrangian gradient cancellation.}
+Expand Eq.~\eqref{eq:gec-objective} using
+Eq.~\eqref{eq:path-excesses}. Since $\mathcal{R}_B$ and
+$\varepsilon_j$ are constant,
 \[
-(z_{i,j}^{\mathrm{CQ}}+\delta_{i,j})
-\geq(z_{i,c}^{\mathrm{CQ}}+\delta_{i,c}),
+\nabla\mathcal{L}_{\mathrm{GEC}}
+=(1+\lambda_G)\nabla\mathcal{R}_G
++(\lambda_Q-\lambda_G)\nabla\mathcal{R}_Q
++(\lambda_A-\lambda_Q)\nabla\mathcal{R}_A.
 \]
-so $\delta_{i,j}-\delta_{i,c}\geq m_i$. Therefore at least one of
-$|\delta_{i,j}|$ or $|\delta_{i,c}|$ is at least $m_i/2$, and
-$\|\delta_i\|_2^2\geq m_0^2/4$. Markov's inequality applied to
-$\|\delta_i\|_2^2$ gives Eq.~\eqref{eq:flip-bound}.
+Equal multipliers cancel both intermediate gradients. This proof requires
+gradients through both endpoints of each learned adjacent difference, which is
+why the loss-excess implementation does not detach the preceding path.
 
-\paragraph{Four-path identity.}
-Add and subtract $\bar L_{\mathrm{Adapt}}$ and $\bar L_{\mathrm{CQ}}$ from
-$\bar L_{\mathrm{HW}}-\bar L_{\mathrm{Base}}$. All intermediate terms cancel,
-proving Eq.~\eqref{eq:gap-decomposition}. The identity holds for any scalar
-metric evaluated on matched samples, but only differentiable task losses are
-used for training.
+\paragraph{Projected dual update.}
+For fixed primal parameters, the derivative of the Lagrangian with respect to
+$\lambda_j$ is $\Delta_j-\varepsilon_j$. A gradient-ascent step followed by
+projection onto $[0,\lambda_{\max}]$ gives Eq.~\eqref{eq:dual-update}. The
+projection preserves nonnegativity and bounds noisy minibatch updates. It does
+not provide a convergence guarantee for the nonconvex STE problem.
 
 \paragraph{Positive scale coordinate.}
 The map $\rho\mapsto\exp(\rho)$ is a bijection from $\mathbb{R}$ to

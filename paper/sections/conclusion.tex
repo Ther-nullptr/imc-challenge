@@ -2,14 +2,18 @@
 
 Low-bit ADC QAT should optimize the conversion graph that a tiled IMC
 accelerator executes. Moving conversion after tile accumulation changes
-rounding, clipping, and gradients. GEM-QAT addresses this mismatch with one
-generic tiled contract and matched Base-FP, Adapted-FP, Clean-Q, and hardware
-paths. RAOQ-G remains a strong coverage-matched prior baseline.
+rounding, clipping opportunities, downstream activations, and task gradients.
+GEC-QAT addresses this mismatch with one executable generic-tile contract and
+three constraints spanning Base-FP, Adapted-FP, Clean-Q, and hardware risks.
+Their exact telescoping identity connects path feasibility to the
+full-precision baseline, while projected dual weights expose the active source
+of degradation. RAOQ-G remains the strong coverage-matched prior baseline.
 
-Current evidence supports the placement analysis, implementation semantics,
-and reference/CUDA parity, but not task effectiveness. The latter remains
-conditional on complete ImageNet training and full 50,000-image evaluation
-for the locked CNN/ViT matrix. Further limitations include simulator-to-silicon
-transfer, hardware-specific range support, and the cost of explicit partial
-sums at large tile counts. The paper therefore claims graph-exactness only for
-the declared generic tiled instance, not a universal IMC noise model.
+Current evidence supports placement semantics, the constrained implementation,
+and reference/CUDA parity, but not task effectiveness. That claim remains
+conditional on complete ImageNet training and all 50,000 validation images for
+two CNNs and two vision Transformers. Limitations include empirical rather
+than population constraint estimates, nonconvex STE optimization, simulator
+to silicon transfer, hardware-specific range support, and the cost of
+tile-exact forward simulation. We therefore claim graph exactness only for the
+declared generic tiled instance, not a universal model of IMC hardware.

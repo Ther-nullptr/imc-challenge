@@ -1,123 +1,130 @@
-\section{Graph-Exact Matched QAT}
+\section{Graph-Exact Constrained QAT}
 
 \subsection{One Executable Contract}
 
-GEM-QAT constructs each mapped operator from the same primitive sequence used
-at deployment: operand quantization, physical row tiling, tile partial-sum
-formation, ADC conversion, digital tile accumulation, and post-conversion
-bias. The contract records $b_x$, $b_w$, $b_{\mathrm{adc}}$, tile rows,
-rounding, range source, state lifetime, supported operators, and an exception
-list. A hash of this contract is stored with calibration, checkpoints, CUDA
-parity evidence, and reevaluation artifacts. A mismatch fails closed rather
-than silently selecting another simulator path.
+GEC-QAT constructs every mapped operator from the primitive sequence used at
+deployment: operand quantization, physical row tiling, partial-sum formation,
+ADC conversion, digital tile accumulation, and post-conversion bias. The
+contract records $b_x$, $b_w$, $b_{\mathrm{adc}}$, tile rows, rounding,
+range source, state lifetime, supported operators, and exceptions. Its hash is
+stored with calibration, checkpoints, CUDA parity evidence, and final
+reevaluation. A mismatch fails closed rather than selecting another simulator
+path.
 
-Ranges are calibrated on the training split. The primary protocol uses the
-mapped range in Eq.~\eqref{eq:mapped-range}; fixed global and local-MSE ranges
-are baselines. Once calibration ends, all ranges and mapping-static states are
-frozen. GEM-QAT does not choose ADC precision by layer, bypass sensitive
-operators, or invert a nonlinear response after conversion.
+Ranges and power-of-two analog gains are calibrated on the training split.
+The primary protocol uses Eq.~\eqref{eq:mapped-range}; after calibration,
+ranges and mapping-static states are frozen. GEC-QAT does not choose ADC
+precision by layer, bypass sensitive operators, or invert nonlinear response
+after conversion.
 
-\subsection{Four Matched Paths}
+\subsection{Four Matched Risks}
 
-For each image $x_i$, we evaluate four views of one checkpoint:
+For one checkpoint we construct four paths:
 \begin{itemize}
-\item \textbf{Base-FP}: the frozen original full-precision model;
-\item \textbf{Adapted-FP}: learned weights with quantizers and ADC nodes
+\item \textbf{Base-FP} ($B$): the frozen original full-precision model;
+\item \textbf{Adapted-FP} ($A$): learned weights with quantizers and ADC nodes
 removed;
-\item \textbf{Clean-Q}: adapted weights and the deployed W/A quantizers, with
+\item \textbf{Clean-Q} ($Q$): adapted weights and deployed W/A quantizers with
 ADC conversion disabled;
-\item \textbf{HW}: Clean-Q plus the exact tile-level ADC graph.
+\item \textbf{Hardware} ($G$): Clean-Q plus the exact tile-level ADC graph.
 \end{itemize}
-Clean-Q and HW share parameters, quantizer state, mapped operators, dropout
-masks, and batch-normalization state. Only the physical ADC nodes differ.
-When transfer noise is enabled, a hardware seed fixes mapping-static state and
-a named generator advances read-dynamic state.
+The last three paths share learned parameters. Clean-Q and hardware additionally
+share operand quantizers, mapped operators, preprocessing, and software
+randomness. Comparison forwards run in evaluation mode so dropout and
+normalization state cannot masquerade as hardware error.
 
-For average task loss $\bar L$, the four paths give the audit identity
+Let $\mathcal{R}_r(\theta)$ be expected cross-entropy on path $r$, with
+$\mathcal{R}_B$ fixed. Define adjacent loss excesses
 \begin{equation}
 \begin{aligned}
-\bar L_{\mathrm{HW}}-\bar L_{\mathrm{Base}}
-={}&(\bar L_{\mathrm{Adapt}}-\bar L_{\mathrm{Base}})
-+(\bar L_{\mathrm{CQ}}-\bar L_{\mathrm{Adapt}})\\
-&+(\bar L_{\mathrm{HW}}-\bar L_{\mathrm{CQ}}).
+\Delta_A(\theta)&=\mathcal{R}_A(\theta)-\mathcal{R}_B,\\
+\Delta_Q(\theta)&=\mathcal{R}_Q(\theta)-\mathcal{R}_A(\theta),\\
+\Delta_G(\theta)&=\mathcal{R}_G(\theta)-\mathcal{R}_Q(\theta).
 \end{aligned}
+\label{eq:path-excesses}
+\end{equation}
+They expose adaptation drift, W/A quantization loss, and ADC-graph loss. For
+every checkpoint,
+\begin{equation}
+\mathcal{R}_G-\mathcal{R}_B=\Delta_A+\Delta_Q+\Delta_G.
 \label{eq:gap-decomposition}
 \end{equation}
-The three terms measure adaptation drift, W/A quantization, and ADC-graph
-error. This identity is diagnostic: reducing the last gap cannot compensate
-for a collapsed Adapted-FP or Clean-Q model in the acceptance rule.
+This exact identity prevents a favorable downstream perturbation from hiding
+an upstream collapse in the per-gap audit.
 
-\subsection{Matched Objective}
+\subsection{Path-Constrained Objective}
 
-Let $z_i^r$ and $p_i^r$ be logits and predictive probabilities on path $r$.
-The hardware task term for $K$ declared hardware states is
+GEC-QAT directly expresses the full-precision recovery goal as
 \begin{equation}
 \begin{aligned}
-\mathcal{J}_{\mathrm{HW}}
-=\frac{1}{K}\sum_{h=1}^{K}\big[
-&\mathrm{CE}(z_{i,h}^{\mathrm{HW}},y_i)\\
-&+\lambda_{\mathrm{KD}}T^2
-\mathrm{KL}(p_i^{\mathrm{Base},T}
-\|p_{i,h}^{\mathrm{HW},T})\big].
+\min_{\theta}\quad &\mathcal{R}_G(\theta)\\
+\text{s.t.}\quad
+&\Delta_A(\theta)\leq\varepsilon_A,\quad
+\Delta_Q(\theta)\leq\varepsilon_Q,\quad
+\Delta_G(\theta)\leq\varepsilon_G .
 \end{aligned}
-\label{eq:hardware-task}
+\label{eq:gec-program}
 \end{equation}
-We target the graph-added error with a matched logit term
-\begin{equation}
-\mathcal{D}_{G}=
-\frac{1}{K}\sum_{h=1}^{K}
-\left\|z_{i,h}^{\mathrm{HW}}
--\mathrm{stopgrad}(z_i^{\mathrm{CQ}})\right\|_2^2.
-\label{eq:matched-logit}
-\end{equation}
-Unlike a loss against Base-FP alone, Eq.~\eqref{eq:matched-logit} does not
-assign ordinary W/A quantization error to the ADC graph. The complete fixed
-objective is
-\begin{equation}
-\begin{aligned}
-\mathcal{D}_{\mathrm{FP}}
-&=\|z_i^{\mathrm{Adapt}}
--\mathrm{stopgrad}(z_i^{\mathrm{Base}})\|_2^2,\\
-\mathcal{L}_{\mathrm{GEM}}
-&=\mathbb{E}_i[\mathcal{J}_{\mathrm{HW}}
-+\lambda_G\mathcal{D}_{G}]\\
-&\quad+\lambda_{\mathrm{CQ}}\mathbb{E}_i[
-\mathrm{CE}(z_i^{\mathrm{CQ}},y_i)]
-+\lambda_{\mathrm{FP}}\mathbb{E}_i[\mathcal{D}_{\mathrm{FP}}].
-\end{aligned}
-\label{eq:gem-objective}
-\end{equation}
-The Clean-Q term protects operand quantization and the Adapted-FP term limits
-model drift. Their weights are fixed before the formal transfer models are
-run. Vanilla graph QAT sets
-$\lambda_G=\lambda_{\mathrm{CQ}}=\lambda_{\mathrm{FP}}=0$. The
-output-surrogate baseline replaces every tile-level conversion by one
-completed-layer output quantizer while preserving W/A precision, data,
-optimizer, and differentiated-forward budget.
+The tolerances are fixed before formal evaluation. The strict primary setting
+uses zero minibatch targets; nonzero tolerances are a declared ablation, not a
+post-hoc accuracy knob.
 
-The deployed model contains only the HW path. Teachers, Clean-Q, and
-Adapted-FP are training and audit controls; they add no inference operators.
-Equation~\eqref{eq:gem-objective} is not a convergence guarantee, so every
-formal checkpoint is reevaluated directly on all four paths.
+For multipliers $\lambda_j\geq0$, the primal objective is
+\begin{equation}
+\mathcal{L}_{\mathrm{GEC}}=
+\mathcal{R}_G+
+\sum_{j\in\{A,Q,G\}}\lambda_j
+\big(\Delta_j-\varepsilon_j\big).
+\label{eq:gec-objective}
+\end{equation}
+All adjacent differences retain gradients through both learned endpoints; no
+stop-gradient is applied to $\mathcal{R}_A$ or $\mathcal{R}_Q$. After each
+minibatch primal update, projected dual ascent uses
+\begin{equation}
+\lambda_j^{k+1}=
+\Pi_{[0,\lambda_{\max}]}\!\left[
+\lambda_j^k+\eta_{\lambda}
+\big(\widehat{\Delta}_j^k-\varepsilon_j\big)\right].
+\label{eq:dual-update}
+\end{equation}
+A violated segment therefore receives more weight, while a segment below its
+budget releases pressure. Vanilla graph QAT minimizes $\mathcal{R}_G$ alone.
+Layer-output QAT replaces every physical ADC node by one completed-operator
+quantizer. The deployed model contains only the hardware path; the other paths
+add training cost but no inference operators.
+
+\subsection{Exact Forward, Efficient Gradient}
+
+Explicit tile tensors are required to obtain the exact hardware value, but
+retaining their complete autograd graph is unnecessary for the identity ADC
+STE used here. For mapped operator $l$, training returns
+\begin{equation}
+y_l^{\mathrm{train}}=
+y_l^{\mathrm{sur}}+
+\mathrm{stopgrad}\!\left(y_l^{\mathrm{HW}}-y_l^{\mathrm{sur}}\right).
+\label{eq:exact-forward-surrogate-gradient}
+\end{equation}
+The hardware term is evaluated by the physical tile graph without gradient
+storage. For the ADC-only main contract, $y_l^{\mathrm{sur}}$ is the
+ADC-free digital \texttt{Conv2d} or \texttt{Linear} result, whose gradient is
+exactly the declared identity STE gradient. If continuous response or IR drop
+is enabled in a separate hardware instance, the surrogate retains those
+differentiable effects while removing ADC and sampled noise. Thus the forward
+value remains graph exact, sampled errors do not create a stochastic backward
+graph, and final evaluation still executes the unmodified physical graph.
+
+The reference operator loops over physical row tiles. The vectorized CUDA path
+reshapes inputs and weights so batched contractions form the same partial sums,
+applies ADC conversion before reduction, and chunks output channels under a
+bounded memory budget. Chunking changes neither tile membership nor conversion
+order. Formal launch requires source-fresh output and gradient parity tests.
 
 \subsection{Coverage-Matched RAOQ}
 
-RAOQ-G is the direct strong baseline. It retains RAOQ's affine activation
-quantizer, A-shift, W-reshape, BitAug, and two-stage schedule, but executes
-them on the same generic tile graph and maps all eligible operators. The
-activation-quantizer contract hash must be identical across its clean and ADC
-stages. ADC floor rounding, physical tile rows, range contract, data,
-optimizer budget, and final reevaluation are matched to GEM-QAT. RAOQ-P follows
-the published boundary exceptions and is reported separately; it cannot enter
-the coverage-matched ranking.
-
-\subsection{Reference-Equivalent CUDA Execution}
-
-The reference implementation loops over physical row tiles. The accelerated
-path reshapes inputs and weights so tile partial sums are produced by batched
-tensor contractions, applies the ADC elementwise, and sums only after
-conversion. Output channels are chunked under a bounded partial-sum budget.
-Chunking changes neither tile membership nor conversion order. The backward
-path applies the same straight-through ADC derivative as the reference.
-Formal runs require source-fresh output and gradient tests, floor-codebook
-parity, and artifact hashes before the matrix runner will launch.
+RAOQ-G is the strong direct baseline. It retains RAOQ's affine activation
+quantizer, A-shift, W-reshape, BitAug, and two-stage schedule, but executes on
+the same generic tile graph, nearest low-bit ADC contract, and complete mapped
+coverage as GEC-QAT. Its clean-to-ADC transition must preserve the activation
+quantizer contract. RAOQ-P separately follows the published floor codebook,
+row contract, and boundary exceptions; it is a reproduction result and cannot
+enter the coverage-matched ranking.
