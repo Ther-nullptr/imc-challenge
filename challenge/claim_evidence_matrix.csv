@@ -1,0 +1,6 @@
+claim_id,section,claim,evidence,status,reviewer_risk
+CH1,Method,"Continuous AIMC, ADC/code, and DIMC faults are injected as separate declared factors on mapped operators",tests/test_backends.py;tests/test_adc_transfer.py;tests/test_track_boundaries.py,pending_track_gate,"Existing unit tests do not establish model-level coverage"
+CH2,Experiments,"Mapped CNN and ViT weight and activation distributions are measured with finite bounded-memory statistics",results/challenge/distributions,pending,"No distribution artifacts have been generated under the new track"
+CH3,Results,"Distribution statistics explain observed layerwise sensitivity within the audited ResNet-50 and DeiT-Small pair",results/challenge/sensitivity_summary.csv,pending,"One model per family cannot support a universal CNN-versus-ViT claim"
+CH4,Results,"Graph-exact noise-aware QAT improves matched-coverage robustness over fixed-range PTQ on the primary pair",results/challenge/formal_summary.csv,pending,"Requires complete data and repeated seeds; protected layers are ineligible"
+CH5,Results,"The frozen mitigation transfers to an additional audited CNN and ViT without validation-set retuning",results/challenge/transfer_summary.csv,pending,"Second CNN checkpoint and full baseline are not yet audited"

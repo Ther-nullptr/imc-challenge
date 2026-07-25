@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "matrix_id": "paper-vision-pilot-v1",
+  "track": "paper",
+  "results_root": "results/paper",
+  "evidence_stage": "pilot",
+  "evidence_scope": "diagnostic",
+  "script": "scripts/run_imagenet_qat.py",
+  "base": {
+    "task": "imagenet_graph_exact_qat",
+    "mode": "qat_finetune",
+    "backend": "aimc",
+    "aimc_datapath": "generic_tile",
+    "input_bits": 8,
+    "weight_bits": 8,
+    "adc_mode": "fixed",
+    "adc_range_model": "mapped",
+    "adc_hardware_k": 3.0,
+    "tile_rows": 128,
+    "compensate": false,
+    "protect_layer_patterns": null,
+    "adc_bits_by_layer": null,
+    "train_root": "/data/ImageNet/train",
+    "train_label_file": "/data/ImageNet/train.txt",
+    "val_root": "/data/ImageNet/ILSVRC2012_img_val",
+    "val_label_file": "/data/ImageNet/val.txt",
+    "train_limit": 2048,
+    "val_limit": 2048,
+    "formal_full_data": false,
+    "epochs": 1,
+    "batch_size": 32,
+    "required_mapped_mac_coverage": 1.0,
+    "device": "cuda"
+  },
+  "axes": {
+    "adc_bits": [
+      6,
+      8
+    ],
+    "hardware_seed": [
+      101
+    ],
+    "method": [
+      {
+        "method_id": "layer_output_qat",
+        "training_graph": "layer_output_surrogate"
+      },
+      {
+        "method_id": "graph_exact_qat",
+        "training_graph": "physical_partial_sum"
+      },
+      {
+        "method_id": "raoq_g",
+        "training_graph": "physical_partial_sum",
+        "baseline": "RAOQ-G"
+      }
+    ],
+    "model": [
+      {
+        "model_id": "resnet50",
+        "model_path": "~/models/resnet-50",
+        "architecture_family": "cnn"
+      },
+      {
+        "model_id": "deit_small",
+        "model_path": "~/models/deit-small-patch16-224",
+        "architecture_family": "vit"
+      }
+    ],
+    "software_seed": [
+      0
+    ]
+  }
+}

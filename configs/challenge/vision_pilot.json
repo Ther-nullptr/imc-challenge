@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "matrix_id": "challenge-vision-pilot-v1",
+  "track": "challenge",
+  "results_root": "results/challenge",
+  "evidence_stage": "pilot",
+  "evidence_scope": "diagnostic",
+  "script": "scripts/run_imagenet_qat.py",
+  "base": {
+    "task": "imagenet_noise_sensitivity",
+    "mode": "ptq_eval",
+    "backend": "aimc",
+    "aimc_datapath": "generic_tile",
+    "input_bits": 8,
+    "weight_bits": 8,
+    "adc_mode": "fixed",
+    "adc_range_model": "mapped",
+    "tile_rows": 128,
+    "compensate": false,
+    "protect_layer_patterns": null,
+    "train_root": "/data/ImageNet/train",
+    "train_label_file": "/data/ImageNet/train.txt",
+    "val_root": "/data/ImageNet/ILSVRC2012_img_val",
+    "val_label_file": "/data/ImageNet/val.txt",
+    "train_limit": 2048,
+    "val_limit": 2048,
+    "formal_full_data": false,
+    "batch_size": 32,
+    "device": "cuda"
+  },
+  "axes": {
+    "hardware_seed": [
+      101
+    ],
+    "model": [
+      {
+        "model_id": "resnet50",
+        "model_path": "~/models/resnet-50",
+        "architecture_family": "cnn"
+      },
+      {
+        "model_id": "deit_small",
+        "model_path": "~/models/deit-small-patch16-224",
+        "architecture_family": "vit"
+      }
+    ],
+    "perturbation": [
+      {
+        "perturbation_id": "continuous_cubic",
+        "backend": "aimc",
+        "alpha": 0.1,
+        "adc_bits": null,
+        "bit_flip_prob": 0.0
+      },
+      {
+        "perturbation_id": "low_bit_adc",
+        "backend": "aimc",
+        "alpha": 0.0,
+        "adc_bits": 6,
+        "adc_hardware_k": 3.0,
+        "bit_flip_prob": 0.0
+      },
+      {
+        "perturbation_id": "adc_static_transfer",
+        "backend": "aimc",
+        "alpha": 0.0,
+        "adc_bits": 6,
+        "adc_hardware_k": 3.0,
+        "adc_offset_mismatch_std_lsb": 0.25,
+        "bit_flip_prob": 0.0
+      },
+      {
+        "perturbation_id": "adc_read_noise",
+        "backend": "aimc",
+        "alpha": 0.0,
+        "adc_bits": 6,
+        "adc_hardware_k": 3.0,
+        "adc_read_noise_std_lsb": 0.25,
+        "bit_flip_prob": 0.0
+      },
+      {
+        "perturbation_id": "dimc_bit_flip",
+        "backend": "dimc",
+        "alpha": 0.0,
+        "adc_bits": null,
+        "bit_flip_prob": 0.0001
+      }
+    ],
+    "software_seed": [
+      0
+    ]
+  }
+}
