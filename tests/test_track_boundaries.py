@@ -1,6 +1,7 @@
 import csv
-import json
 from pathlib import Path
+
+from imc_challenge.experiment_matrix import expand_matrix, load_matrix
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,7 +16,7 @@ REQUIRED_CLAIM_FIELDS = {
 
 
 def _load_json(relative_path: str) -> dict[str, object]:
-    return json.loads((ROOT / relative_path).read_text(encoding="utf-8"))
+    return load_matrix(ROOT / relative_path)
 
 
 def _load_claims(relative_path: str) -> tuple[list[str], list[dict[str, str]]]:
@@ -37,6 +38,7 @@ def test_challenge_and_paper_use_distinct_result_roots():
 def test_paper_scope_excludes_noncore_instances():
     matrix = _load_json("configs/paper/vision_pilot.json")
     base = matrix["base"]
+    rows = expand_matrix(matrix)
 
     assert isinstance(base, dict)
     assert base["aimc_datapath"] == "generic_tile"
@@ -45,6 +47,9 @@ def test_paper_scope_excludes_noncore_instances():
     assert base["adc_mode"] == "fixed"
     assert base["compensate"] is False
     assert base["protect_layer_patterns"] is None
+    assert {row["aimc_datapath"] for row in rows} == {"generic_tile"}
+    assert all(row["backend"] != "dimc" for row in rows)
+    assert all("llm" not in str(row["task"]).lower() for row in rows)
 
 
 def test_formal_matrices_declare_full_data_and_repeated_seeds():
