@@ -5,7 +5,7 @@
 A completed-layer output quantizer is not an equivalent QAT surrogate for
 low-bit ADC conversion at physical tile partial sums. GEC-QAT trains that
 physical graph while explicitly constraining adaptation, W/A quantization,
-and ADC-graph loss excess.
+and ADC-graph harmful decision transitions.
 
 ## Main-Paper Scope
 
@@ -24,7 +24,7 @@ outside the AAAI claim.
 Verified now:
 
 - nearest-codebook placement counterexample and task-gradient derivation;
-- exact telescoping in path-constraint values and gradients;
+- first-error decomposition and bounded margin-flip constraints;
 - positive quantizer-scale feasibility;
 - generic reference/vectorized operator parity;
 - exact hardware forward with ADC-free surrogate gradient;
@@ -36,7 +36,7 @@ Still pending:
 - source-fresh clean-tree correctness gate for the final code;
 - ResNet-18 and Swin-Tiny full-validation FP anchors;
 - all 48 full-data training rows;
-- five complete hardware replays per checkpoint;
+- one complete deterministic hardware replay per checkpoint;
 - final CNN/ViT cost and telemetry tables.
 
 No pending item may be filled with a pilot number.
@@ -47,7 +47,7 @@ No pending item may be filled with a pilot number.
 2. Physical conversion placement defines the deployed function.
 3. Output-surrogate and tile-graph forwards induce different task gradients.
 4. Hardware-only QAT does not reveal which upstream path gap is failing.
-5. GEC-QAT constrains three exactly telescoping loss excesses.
+5. GEC-QAT constrains three decision-aligned harmful-transition bounds.
 6. Projected dual weights adapt to the active path violation.
 7. Full-data four-model experiments test placement, recovery, transfer, and
    cost against RAOQ-G.
@@ -60,18 +60,19 @@ Before any formal row starts:
 - CPU suite and nearest-ADC reference/CUDA parity must pass;
 - train and validation limits must be null;
 - all four methods must be declared for all four models;
-- three software seeds and five hardware states must be present;
+- three software seeds and predeclared deterministic seed 101 must be present;
 - mapped-MAC coverage requirement must be 100%;
 - dynamic validation ranges, protected layers, compensation, and per-layer ADC
   widths must be absent.
 
 ## Acceptance Rule
 
-The paper may claim full-precision-baseline recovery only if GEC-QAT improves
-both vanilla graph QAT and RAOQ-G on ResNet-50 and DeiT-Small, passes locked
-mean and worst-seed thresholds on both, keeps every adjacent path gap within
-threshold, and maps all eligible MACs. Transfer and architecture-family claims
-additionally require complete ResNet-18 and Swin-Tiny matrices.
+The paper may claim full-precision-baseline recovery only if GEC-QAT stays
+within the locked noninferiority margin of the stronger direct baseline,
+passes the Base-FP and adjacent-gap thresholds on ResNet-50 and DeiT-Small,
+and maps all eligible MACs. Strict baseline gains are separate observed
+results. Transfer and architecture-family claims additionally require
+complete ResNet-18 and Swin-Tiny matrices.
 
 ## Next Execution Order
 

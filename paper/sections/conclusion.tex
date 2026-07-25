@@ -5,9 +5,10 @@ accelerator executes. Moving conversion after tile accumulation changes
 rounding, clipping opportunities, downstream activations, and task gradients.
 GEC-QAT addresses this mismatch with one executable generic-tile contract and
 three constraints spanning Base-FP, Adapted-FP, Clean-Q, and hardware risks.
-Their exact telescoping identity connects path feasibility to the
-full-precision baseline, while projected dual weights expose the active source
-of degradation. RAOQ-G remains the strong coverage-matched prior baseline.
+Their decision-flip surrogates and first-error decomposition connect path
+feasibility to a hardware classification-error bound, while projected dual
+weights expose the active source of degradation. RAOQ-G remains the strong
+coverage-matched prior baseline.
 
 Current evidence supports placement semantics, the constrained implementation,
 and reference/CUDA parity, but not task effectiveness. That claim remains

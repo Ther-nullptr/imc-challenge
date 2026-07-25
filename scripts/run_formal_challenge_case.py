@@ -11,7 +11,10 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from imc_challenge.challenge_vision_pipeline import (  # noqa: E402
     CHALLENGE_METHODS,
+    DETERMINISTIC_HARDWARE_SEEDS,
     NOISE_PROFILES,
+    STOCHASTIC_HARDWARE_SEEDS,
+    STOCHASTIC_NOISE_PROFILES,
     ChallengeVisionCase,
     execute_challenge_vision_case,
 )
@@ -20,8 +23,8 @@ from imc_challenge.challenge_vision_pipeline import (  # noqa: E402
 def build_argparser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Run one resumable full-ImageNet challenge noise case and five-seed "
-            "physical hardware reevaluation."
+            "Run one resumable full-ImageNet challenge noise case and its "
+            "profile-specific physical hardware reevaluation."
         )
     )
     parser.add_argument("--method-id", choices=sorted(CHALLENGE_METHODS), required=True)
@@ -69,7 +72,7 @@ def build_argparser() -> argparse.ArgumentParser:
     parser.add_argument("--weight-decay", type=float, default=1.0e-2)
     parser.add_argument(
         "--hardware-evaluation-seeds",
-        default="101,102,103,104,105",
+        default=None,
     )
     parser.add_argument("--minimum-mapped-mac-coverage", type=float, default=1.0)
     parser.add_argument("--device", default="cuda")
@@ -85,6 +88,14 @@ def _parse_hardware_seeds(value: str) -> tuple[int, ...]:
 def case_from_args(args: argparse.Namespace) -> ChallengeVisionCase:
     if not args.formal_full_data:
         raise ValueError("formal challenge case requires --formal-full-data")
+    if args.hardware_evaluation_seeds is None:
+        hardware_seeds = (
+            STOCHASTIC_HARDWARE_SEEDS
+            if args.perturbation_id in STOCHASTIC_NOISE_PROFILES
+            else DETERMINISTIC_HARDWARE_SEEDS
+        )
+    else:
+        hardware_seeds = _parse_hardware_seeds(args.hardware_evaluation_seeds)
     return ChallengeVisionCase(
         method_id=args.method_id,
         perturbation_id=args.perturbation_id,
@@ -100,7 +111,7 @@ def case_from_args(args: argparse.Namespace) -> ChallengeVisionCase:
         eval_batch_size=args.eval_batch_size,
         calibration_batch_size=args.calibration_batch_size,
         num_workers=args.num_workers,
-        hardware_evaluation_seeds=_parse_hardware_seeds(args.hardware_evaluation_seeds),
+        hardware_evaluation_seeds=hardware_seeds,
         adc_bits=args.adc_bits,
         adc_clip=args.adc_clip,
         tile_rows=args.tile_rows,

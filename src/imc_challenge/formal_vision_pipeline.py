@@ -10,6 +10,7 @@ from pathlib import Path
 
 FORMAL_TRAIN_SAMPLES = 1_281_167
 FORMAL_VALIDATION_SAMPLES = 50_000
+FORMAL_HARDWARE_SEEDS = (101,)
 FORMAL_METHODS = {
     "layer_output_qat",
     "vanilla_graph_qat",
@@ -74,9 +75,10 @@ class FormalVisionCase:
             or self.raoq_weight_decay < 0
         ):
             raise ValueError("formal optimizer controls are invalid")
-        if len(self.hardware_evaluation_seeds) < 5:
+        if self.hardware_evaluation_seeds != FORMAL_HARDWARE_SEEDS:
             raise ValueError(
-                "formal reevaluation requires at least five hardware seeds"
+                "deterministic formal reevaluation requires exactly one "
+                "predeclared hardware seed"
             )
         if len(set(self.hardware_evaluation_seeds)) != len(
             self.hardware_evaluation_seeds
@@ -302,7 +304,9 @@ def build_training_stages(
                 [
                     "--adaptive-path-dual",
                     "--path-constraint-metric",
-                    "loss_excess",
+                    "decision_flip",
+                    "--path-margin-floor",
+                    "1.0",
                     "--path-dual-lr",
                     str(case.path_dual_learning_rate),
                     "--path-dual-initial-weight",
@@ -571,7 +575,8 @@ def _validate_formal_method_contract(
         )
         if (
             config.get("adaptive_path_dual") is not True
-            or config.get("path_constraint_metric") != "loss_excess"
+            or config.get("path_constraint_metric") != "decision_flip"
+            or float(config.get("path_margin_floor", 0.0)) != 1.0
             or any(float(config.get(field, 0.0)) != 0.0 for field in fixed_penalties)
         ):
             raise ValueError(
@@ -702,8 +707,10 @@ def validate_reevaluation_trace(
     )
     if observed_seeds != expected_seeds or configured_seeds != expected_seeds:
         raise ValueError("formal reevaluation hardware seeds do not match the contract")
-    if len(set(observed_seeds)) < 5:
-        raise ValueError("formal reevaluation requires five unique hardware seeds")
+    if not observed_seeds or len(set(observed_seeds)) != len(observed_seeds):
+        raise ValueError(
+            "formal reevaluation hardware seeds must be nonempty and unique"
+        )
 
     metric_samples = int(float(metrics.get("num_samples", -1)))
     per_seed_samples = [int(float(row["num_samples"])) for row in hardware_rows]

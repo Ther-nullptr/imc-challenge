@@ -55,3 +55,23 @@ def test_cli_rejects_missing_full_data_lock(tmp_path):
 
     with pytest.raises(ValueError, match="formal-full-data"):
         run_formal_challenge_case.case_from_args(args)
+
+
+def test_cli_selects_one_default_seed_for_deterministic_hardware(tmp_path):
+    args = run_formal_challenge_case.build_argparser().parse_args(
+        [
+            "--method-id",
+            "calibrated_ptq",
+            "--perturbation-id",
+            "ideal_adc",
+            "--model-path",
+            "/models/resnet-50",
+            "--results-dir",
+            str(tmp_path),
+            "--formal-full-data",
+        ]
+    )
+
+    case = run_formal_challenge_case.case_from_args(args)
+
+    assert case.hardware_evaluation_seeds == (101,)

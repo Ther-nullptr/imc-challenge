@@ -32,7 +32,7 @@ def _case(tmp_path: Path, method_id: str) -> FormalVisionCase:
         batch_size=64,
         eval_batch_size=128,
         num_workers=8,
-        hardware_evaluation_seeds=(101, 102, 103, 104, 105),
+        hardware_evaluation_seeds=(101,),
     )
 
 
@@ -86,7 +86,8 @@ def test_direct_methods_compile_to_distinct_full_data_training_graphs(
 
     if method_id == "gec_qat":
         assert "--adaptive-path-dual" in command
-        assert _argument(command, "--path-constraint-metric") == "loss_excess"
+        assert _argument(command, "--path-constraint-metric") == "decision_flip"
+        assert _argument(command, "--path-margin-floor") == "1.0"
         assert _argument(command, "--path-dual-lr") == "0.0001"
         assert "--clean-quant-weight" not in command
         assert "--fp-preservation-weight" not in command
@@ -130,6 +131,18 @@ def test_raoq_g_requires_at_least_one_full_epoch_per_stage(tmp_path):
         )
 
 
+def test_formal_case_requires_the_predeclared_deterministic_seed(tmp_path):
+    case = _case(tmp_path, "gec_qat")
+
+    with pytest.raises(ValueError, match="predeclared"):
+        FormalVisionCase(
+            **{
+                **case.__dict__,
+                "hardware_evaluation_seeds": (999,),
+            }
+        )
+
+
 def test_dependent_stage_materializes_exact_checkpoint_path(tmp_path):
     case = _case(tmp_path, "raoq_g")
     adc = build_training_stages(case, root=ROOT)[1]
@@ -151,7 +164,7 @@ def test_reevaluation_runs_physical_graph_on_all_declared_hardware_seeds(tmp_pat
 
     stage = build_reevaluation_stage(case, source_run=source_run, root=ROOT)
 
-    assert _argument(stage.command, "--hardware-seeds") == "101,102,103,104,105"
+    assert _argument(stage.command, "--hardware-seeds") == "101"
     assert (
         _argument(stage.command, "--deployment-adc-placement") == "physical_partial_sum"
     )
@@ -179,7 +192,8 @@ def _write_training_trace(path: Path) -> None:
                 "training_module_mode": "eval",
                 "calibration_batch_size_effective": 32,
                 "adaptive_path_dual": True,
-                "path_constraint_metric": "loss_excess",
+                "path_constraint_metric": "decision_flip",
+                "path_margin_floor": 1.0,
                 "clean_quant_weight": 0.0,
                 "fp_preservation_weight": 0.0,
                 "matched_logit_weight": 0.0,
@@ -339,7 +353,7 @@ def _write_reevaluation_trace(path: Path, source_run: Path) -> None:
                 "source_training_run": str(source_run),
                 "training_adc_placement": "physical_partial_sum",
                 "deployment_adc_placement": "physical_partial_sum",
-                "hardware_evaluation_seeds": [101, 102, 103, 104, 105],
+                "hardware_evaluation_seeds": [101],
             }
         ),
         encoding="utf-8",
@@ -356,7 +370,7 @@ def _write_reevaluation_trace(path: Path, source_run: Path) -> None:
             fieldnames=["hardware_seed", "num_samples", "top1"],
         )
         writer.writeheader()
-        for seed in (101, 102, 103, 104, 105):
+        for seed in (101,):
             writer.writerow(
                 {"hardware_seed": seed, "num_samples": 50_000, "top1": 79.0}
             )
@@ -379,7 +393,7 @@ def _write_reevaluation_trace(path: Path, source_run: Path) -> None:
         )
 
 
-def test_reevaluation_trace_gate_requires_five_full_physical_replays(tmp_path):
+def test_reevaluation_trace_gate_requires_one_full_deterministic_replay(tmp_path):
     source_run = tmp_path / "source"
     trace = tmp_path / "reevaluation"
     _write_reevaluation_trace(trace, source_run)
@@ -389,11 +403,11 @@ def test_reevaluation_trace_gate_requires_five_full_physical_replays(tmp_path):
         source_run=source_run,
         expected_method_id="gec_qat",
         expected_seed=7,
-        hardware_seeds=(101, 102, 103, 104, 105),
+        hardware_seeds=(101,),
         required_mapped_mac_coverage=1.0,
     )
 
-    assert summary["hardware_seed_count"] == 5
+    assert summary["hardware_seed_count"] == 1
     assert summary["validation_samples_per_seed"] == 50_000
 
     hardware_path = trace / "hardware_seed_metrics.csv"
@@ -409,6 +423,6 @@ def test_reevaluation_trace_gate_requires_five_full_physical_replays(tmp_path):
             source_run=source_run,
             expected_method_id="gec_qat",
             expected_seed=7,
-            hardware_seeds=(101, 102, 103, 104, 105),
+            hardware_seeds=(101,),
             required_mapped_mac_coverage=1.0,
         )

@@ -31,8 +31,9 @@ a codebook or coverage advantage from being reported as an algorithmic gain.
 Primal-dual optimization is a standard way to replace fixed regularization
 weights by explicit constraints and nonnegative adaptive multipliers. GEC-QAT
 does not claim a new general constrained optimizer. Its contribution is the
-choice of three physically interpretable, exactly telescoping risks induced by
-the Base-FP, Adapted-FP, Clean-Q, and hardware execution path.
+choice of three physically interpretable harmful-transition risks induced by
+the Base-FP, Adapted-FP, Clean-Q, and hardware execution path, together with
+their first-error classification bound.
 
 \paragraph{Positioning.}
 GEC-QAT is not a universal hardware model. It targets one generic tiled

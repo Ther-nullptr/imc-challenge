@@ -12,7 +12,8 @@
 
 1. Change one native noise factor at a time before combined-noise tests.
 2. Use the same ImageNet sample manifest, preprocessing, mapped operator set,
-   perturbation unit, and seed schedule for every direct model comparison.
+   perturbation unit, and profile-specific seed schedule for every direct
+   model comparison.
 3. Calibrate activation ranges on training data only.
 4. Report clean accuracy, mapped operator/MAC coverage, conversion telemetry,
    task degradation, and cost together.
@@ -55,9 +56,11 @@ diagnostic upper bounds and use `evidence_scope=diagnostic`.
 
 The pilot matrix is capped at 2,048 validation samples and cannot support
 accuracy or architecture-family claims. The formal matrix uses complete
-declared training and validation data, at least three software seeds, and at
-least five direct hardware-noise states per checkpoint. A family-level
-interaction requires at least two audited models in each family.
+declared training and validation data and three software seeds. A deterministic
+hardware graph receives one complete replay; profiles with sampled ADC or
+programming error receive five predeclared hardware-noise replays per
+checkpoint. A family-level interaction requires at least two audited models in
+each family.
 
 Every CNN and ViT number in the final comparison tables must come from complete
 ImageNet validation. Every learned mitigation or QAT row must also use the
@@ -66,7 +69,8 @@ engineering appendix labeled diagnostic; they cannot fill a missing formal
 cell, select the reported winner, or be averaged with full-data results.
 
 With four models, seven protocols, and three software seeds, the formal matrix
-contains 84 source runs. Every final source run is replayed for five declared
-hardware-noise states on all 50,000 validation images. Calibration-only PTQ
-rows do not claim a training epoch; learned rows must cover all 1,281,167
-training images.
+contains 84 source runs. Every replay uses all 50,000 validation images:
+`ideal_adc`, cubic response, and IR drop are seed invariant and execute once;
+ADC code noise, programming variation, and combined AIMC execute five sampled
+states. Calibration-only PTQ rows do not claim a training epoch; learned rows
+must cover all 1,281,167 training images.

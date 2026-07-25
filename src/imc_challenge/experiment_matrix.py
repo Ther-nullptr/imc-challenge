@@ -135,7 +135,13 @@ def validate_row(row: Mapping[str, object]) -> None:
         raise ValueError("Formal vision rows must declare a MAC coverage requirement")
     if int(row.get("software_seed_count", 0)) < 3:
         raise ValueError("Formal vision rows require at least three software seeds")
-    if int(row.get("hardware_seed_count", 0)) < 5:
+    hardware_seed_count = int(row.get("hardware_seed_count", 0))
+    if row.get("seed_invariant_hardware") is True:
+        if hardware_seed_count != 1:
+            raise ValueError(
+                "Formal deterministic vision rows require exactly one hardware seed"
+            )
+    elif hardware_seed_count < 5:
         raise ValueError("Formal vision rows require at least five hardware seeds")
 
 
@@ -153,30 +159,12 @@ def expand_matrix(matrix: Mapping[str, object]) -> list[dict[str, object]]:
     software_seed_count = (
         len(_axis_values(axes, "software_seed")) if "software_seed" in axes else 0
     )
-    hardware_seed_count = (
-        len(_axis_values(axes, "hardware_seed"))
-        if "hardware_seed" in axes
-        else len(
-            base.get("hardware_evaluation_seeds", [])
-            if isinstance(
-                base.get("hardware_evaluation_seeds", []),
-                Sequence,
-            )
-            and not isinstance(
-                base.get("hardware_evaluation_seeds", []),
-                (str, bytes, bytearray),
-            )
-            else []
-        )
-    )
-
     rows: list[dict[str, object]] = []
     for combination in itertools.product(*value_lists):
         row: dict[str, Any] = {
             **metadata,
             **base,
             "software_seed_count": software_seed_count,
-            "hardware_seed_count": hardware_seed_count,
         }
         selected: dict[str, object] = {}
         axis_defined_fields: set[str] = set()
@@ -194,6 +182,15 @@ def expand_matrix(matrix: Mapping[str, object]) -> list[dict[str, object]]:
             else:
                 row[axis_name] = axis_value
                 axis_defined_fields.add(axis_name)
+        hardware_seeds = row.get("hardware_evaluation_seeds", [])
+        if "hardware_seed" in axes:
+            row["hardware_seed_count"] = len(_axis_values(axes, "hardware_seed"))
+        elif isinstance(hardware_seeds, Sequence) and not isinstance(
+            hardware_seeds, (str, bytes, bytearray)
+        ):
+            row["hardware_seed_count"] = len(hardware_seeds)
+        else:
+            row["hardware_seed_count"] = 0
         row["axis_values"] = selected
         validate_row(row)
         row["run_key"] = deterministic_run_key(row)

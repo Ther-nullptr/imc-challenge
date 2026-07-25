@@ -17,7 +17,7 @@ ranges and mapping-static states are frozen. GEC-QAT does not choose ADC
 precision by layer, bypass sensitive operators, or invert nonlinear response
 after conversion.
 
-\subsection{Four Matched Risks}
+\subsection{Four Matched Paths}
 
 For one checkpoint we construct four paths:
 \begin{itemize}
@@ -43,25 +43,51 @@ $\mathcal{R}_B$ fixed. Define adjacent loss excesses
 \end{aligned}
 \label{eq:path-excesses}
 \end{equation}
-They expose adaptation drift, W/A quantization loss, and ADC-graph loss. For
+They audit adaptation drift, W/A quantization loss, and ADC-graph loss. For
 every checkpoint,
 \begin{equation}
 \mathcal{R}_G-\mathcal{R}_B=\Delta_A+\Delta_Q+\Delta_G.
 \label{eq:gap-decomposition}
 \end{equation}
 This exact identity prevents a favorable downstream perturbation from hiding
-an upstream collapse in the per-gap audit.
+an upstream collapse in the per-gap audit. It is not used as an accuracy
+constraint: lower cross-entropy does not imply lower top-1 error.
 
-\subsection{Path-Constrained Objective}
+\subsection{Decision-Aligned Path Constraints}
 
-GEC-QAT directly expresses the full-precision recovery goal as
+Let $z_r(x)$ and $\hat y_r(x)$ be the logits and prediction on path $r$.
+For an adjacent source--destination pair $(s,d)$, define the true-class
+margin and a detached target margin
+\begin{equation}
+m_r=z_{r,y}-\max_{c\neq y}z_{r,c},\qquad
+\tau_s=\max\{\mathrm{stopgrad}(m_s),\kappa\}.
+\label{eq:path-margin}
+\end{equation}
+On samples for which the source is correct, GEC-QAT measures
+\begin{equation}
+\phi_{s\rightarrow d}=
+\frac{[\tau_s-m_d]_+}{\tau_s},\qquad
+\mathcal{C}_{s\rightarrow d}=
+\mathbb{E}[\phi_{s\rightarrow d}\mid \hat y_s=y].
+\label{eq:flip-surrogate}
+\end{equation}
+The empirical constraint is zero when a minibatch has no source-correct
+sample. If the destination changes a source-correct example into an error,
+$m_d\leq0$ and therefore $\phi_{s\rightarrow d}\geq1$. The surrogate thus
+upper-bounds the harmful conditional flip rate. The unit floor
+$\kappa=1$ also bounds the magnitude of its margin derivative by one and
+prevents near-tied source logits from creating an unstable normalization.
+
+Write $\mathcal{C}_A=\mathcal{C}_{B\rightarrow A}$,
+$\mathcal{C}_Q=\mathcal{C}_{A\rightarrow Q}$, and
+$\mathcal{C}_G=\mathcal{C}_{Q\rightarrow G}$. GEC-QAT solves
 \begin{equation}
 \begin{aligned}
 \min_{\theta}\quad &\mathcal{R}_G(\theta)\\
 \text{s.t.}\quad
-&\Delta_A(\theta)\leq\varepsilon_A,\quad
-\Delta_Q(\theta)\leq\varepsilon_Q,\quad
-\Delta_G(\theta)\leq\varepsilon_G .
+&\mathcal{C}_A(\theta)\leq\varepsilon_A,\quad
+\mathcal{C}_Q(\theta)\leq\varepsilon_Q,\quad
+\mathcal{C}_G(\theta)\leq\varepsilon_G .
 \end{aligned}
 \label{eq:gec-program}
 \end{equation}
@@ -74,17 +100,18 @@ For multipliers $\lambda_j\geq0$, the primal objective is
 \mathcal{L}_{\mathrm{GEC}}=
 \mathcal{R}_G+
 \sum_{j\in\{A,Q,G\}}\lambda_j
-\big(\Delta_j-\varepsilon_j\big).
+\big(\mathcal{C}_j-\varepsilon_j\big).
 \label{eq:gec-objective}
 \end{equation}
-All adjacent differences retain gradients through both learned endpoints; no
-stop-gradient is applied to $\mathcal{R}_A$ or $\mathcal{R}_Q$. After each
-minibatch primal update, projected dual ascent uses
+The source decision and margin are detached, so optimization cannot reduce
+source confidence to make its target easier; gradients flow through the
+destination path. After each minibatch primal update, projected dual ascent
+uses
 \begin{equation}
 \lambda_j^{k+1}=
 \Pi_{[0,\lambda_{\max}]}\!\left[
 \lambda_j^k+\eta_{\lambda}
-\big(\widehat{\Delta}_j^k-\varepsilon_j\big)\right].
+\big(\widehat{\mathcal{C}}_j^k-\varepsilon_j\big)\right].
 \label{eq:dual-update}
 \end{equation}
 A violated segment therefore receives more weight, while a segment below its

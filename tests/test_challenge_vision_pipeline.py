@@ -66,7 +66,13 @@ def test_ptq_case_compiles_full_validation_without_claiming_training(tmp_path):
 
 
 def test_ideal_adc_control_clears_all_additional_nonidealities(tmp_path):
-    case = _case(tmp_path, perturbation_id="ideal_adc")
+    case = ChallengeVisionCase(
+        **{
+            **_case(tmp_path).__dict__,
+            "perturbation_id": "ideal_adc",
+            "hardware_evaluation_seeds": (101,),
+        }
+    )
 
     stage = build_source_stage(case, root=ROOT)
 
@@ -80,6 +86,43 @@ def test_ideal_adc_control_clears_all_additional_nonidealities(tmp_path):
         "--adc-read-noise-std-lsb",
     ):
         assert float(_argument(stage.command, flag)) == 0.0
+
+
+def test_hardware_seed_contract_tracks_profile_randomness(tmp_path):
+    deterministic = ChallengeVisionCase(
+        **{
+            **_case(tmp_path).__dict__,
+            "perturbation_id": "cubic_response",
+            "hardware_evaluation_seeds": (101,),
+        }
+    )
+
+    assert deterministic.seed_invariant_hardware is True
+    assert (
+        _case(tmp_path, perturbation_id="adc_code_noise").seed_invariant_hardware
+        is False
+    )
+    with pytest.raises(ValueError, match="exactly one"):
+        ChallengeVisionCase(
+            **{
+                **deterministic.__dict__,
+                "hardware_evaluation_seeds": (101, 102),
+            }
+        )
+    with pytest.raises(ValueError, match="five hardware seeds"):
+        ChallengeVisionCase(
+            **{
+                **_case(tmp_path).__dict__,
+                "hardware_evaluation_seeds": (101,),
+            }
+        )
+    with pytest.raises(ValueError, match="predeclared"):
+        ChallengeVisionCase(
+            **{
+                **deterministic.__dict__,
+                "hardware_evaluation_seeds": (999,),
+            }
+        )
 
 
 def test_noise_aware_qat_compiles_one_complete_training_epoch(tmp_path):

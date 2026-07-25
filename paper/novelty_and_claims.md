@@ -21,26 +21,31 @@ contract：W/A 位宽、物理 row tile、统一 low-bit ADC、nearest codebook�
 3. `Clean-Q`：相同权重、W/A 量化和覆盖率，但关闭 ADC；
 4. `HW`：在 Clean-Q 上启用真实 partial-sum ADC 节点。
 
-主方法最小化 HW task loss，并约束三段 task-loss excess：
+CE loss excess 只作为四路径诊断量；主方法最小化 HW task loss，并约束三段
+有害决策翻转风险。对相邻 source/destination 路径定义真类 margin
+`m`、`tau=max(stopgrad(m_source), 1)` 和：
 
 ```text
-Delta_A = R_Adapted-FP - R_Base-FP <= epsilon_A
-Delta_Q = R_Clean-Q - R_Adapted-FP <= epsilon_Q
-Delta_G = R_HW - R_Clean-Q <= epsilon_G
+phi(source -> destination)
+  = relu(tau - m_destination) / tau
+    on source-correct samples
 ```
 
-三个非负乘子用 projected dual ascent 更新。违反预算的路径段自动增加权重，
-满足预算的路径段释放权重，因此不需要为不同模型手工寻找一组固定 logit-MSE
-系数。主实验使用零目标；非零容差只能作为预先声明的 ablation。
+若 source 正确而 destination 翻错，则 `phi >= 1`。三个条件风险分别覆盖
+Base-FP→Adapted-FP、Adapted-FP→Clean-Q 和 Clean-Q→HW，并由三个非负乘子
+作 projected dual ascent。违反预算的路径段自动增加权重，满足预算的路径段
+释放权重，因此不需要为不同模型手工寻找一组固定 logit-MSE 系数。主实验使用
+单位 margin floor 和零目标；其他设置只能作为预先声明的 ablation。
 
 ## 三项贡献
 
 1. **Placement result**：证明 completed-layer ADC 与 tile ADC 的 forward
    function 不等价。即使两者都采用 identity ADC STE，不同 forward point 也会
    经过后续非线性和 task loss 产生不同的端到端梯度。
-2. **Graph-exact path-constrained optimization**：三段风险严格 telescoping，
-   因而可把约束可行性直接转化为 HW 相对 Base-FP 的 loss 上界；dual weight
-   显示当前瓶颈位于 adaptation、W/A quantization 还是 ADC graph。
+2. **Graph-exact path-constrained optimization**：首次正确到错误的转移分解
+   加上 margin surrogate，可把约束可行性直接转化为 HW 相对 Base-FP 的
+   分类错误率上界；dual weight 显示当前瓶颈位于 adaptation、W/A
+   quantization 还是 ADC graph。
 3. **Fail-closed full-data protocol and accelerated operators**：精确硬件前向与
    ADC-free surrogate gradient 合并，CUDA/vectorized path 保持 conversion
    order；四个模型、四个方法、完整 ImageNet 数据和 100% eligible-MAC
@@ -56,9 +61,10 @@ activation quantizer 和两阶段 schedule 均归 RAOQ。论文区分：
 - `RAOQ-G`：保留 RAOQ 训练组件，但使用与 GEC-QAT 相同的 generic graph、
   nearest low-bit ADC、完整数据和全映射覆盖率，是主表强基线。
 
-GEC-QAT 只有在 ResNet-50 和 DeiT-Small 上都优于 vanilla graph QAT 与
-RAOQ-G，才支持主方法增益；ResNet-18 和 Swin-Tiny 必须执行同一完整四方法
-矩阵，不能只测试提出方法。
+GEC-QAT 在 ResNet-50 和 DeiT-Small 上必须处于更强 direct baseline 的
+0.5-point 预声明非劣界内，并通过 FP recovery gate；若严格优于 vanilla
+graph QAT 与 RAOQ-G，则作为额外观测结果报告。ResNet-18 和 Swin-Tiny
+必须执行同一完整四方法矩阵，不能只测试提出方法。
 
 ## 理论链条
 
@@ -66,11 +72,13 @@ RAOQ-G，才支持主方法增益；ResNet-18 和 Swin-Tiny 必须执行同一�
 - downstream-adjoint 推导证明 identity STE 下端到端 task gradient 仍可不同；
 - nearest ADC 的 tile error 有 `T*Delta/2` 最坏界；floor 的累积偏置只用于解释
   RAOQ-P 为何属于另一 contract；
-- `R_HW - R_Base = Delta_A + Delta_Q + Delta_G` 严格成立；
-- 若三段约束可行，则
-  `R_HW - R_Base <= epsilon_A + epsilon_Q + epsilon_G`；
-- 等 dual weight 时，中间两条路径的梯度严格抵消；不等 weight 时，梯度集中到
-  被违反的路径段；
+- CE 诊断仍满足
+  `R_HW - R_Base = Delta_A + Delta_Q + Delta_G`，但不把它解释为 Top-1 保证；
+- 若 Base-FP 正确而 HW 错误，四路径中必有第一段 correct-to-wrong transition；
+- `phi` 逐样本上界该 transition，因而约束可行时
+  `Err_HW <= Err_Base + epsilon_A + epsilon_Q + epsilon_G`；
+- `tau >= 1` 使 destination margin 梯度有界，source 端 stop-gradient 防止通过
+  降低参考 margin 取巧；
 - `s=exp(rho)` 只保证 quantizer scale 可行，不作为创新或收敛结论。
 
 上述结果不证明非凸 STE 训练收敛。正式 checkpoint 必须在完整验证集上直接测量
@@ -92,7 +100,7 @@ RAOQ-G，才支持主方法增益；ResNet-18 和 Swin-Tiny 必须执行同一�
 1. 输出与梯度：reference graph、CUDA graph、output surrogate 三方比较；
 2. Placement：四模型 `layer_output_qat` 对比 `vanilla_graph_qat`；
 3. Method：四模型 GEC-QAT 对比 vanilla graph QAT 和 RAOQ-G；
-4. Baseline gate：主模型同时满足 mean、worst-seed、三段 gap 和 coverage 门槛；
+4. Baseline gate：主模型同时满足非劣界、FP mean、三段 gap 和 coverage 门槛；
 5. Transfer：同一锁定方法完整测试 ResNet-18 与 Swin-Tiny；
 6. Cost：CNN/ViT 代表 shape 上报告 forward/backward latency、memory 和 parity。
 

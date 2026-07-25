@@ -131,7 +131,8 @@ def test_formal_vision_guard_requires_full_data_fixed_range_and_coverage():
         "protect_layer_patterns": None,
         "required_mapped_mac_coverage": 1.0,
         "software_seed_count": 3,
-        "hardware_seed_count": 5,
+        "hardware_seed_count": 1,
+        "seed_invariant_hardware": True,
     }
 
     validate_row(common)
@@ -168,7 +169,8 @@ def test_formal_matrix_counts_checkpoint_reevaluation_seeds_without_expanding_th
             "val_limit": None,
             "formal_full_data": True,
             "required_mapped_mac_coverage": 1.0,
-            "hardware_evaluation_seeds": [101, 102, 103, 104, 105],
+            "hardware_evaluation_seeds": [101],
+            "seed_invariant_hardware": True,
         },
         "axes": {"software_seed": [0, 1, 2]},
     }
@@ -176,8 +178,79 @@ def test_formal_matrix_counts_checkpoint_reevaluation_seeds_without_expanding_th
     rows = expand_matrix(matrix)
 
     assert len(rows) == 3
-    assert all(row["hardware_seed_count"] == 5 for row in rows)
+    assert all(row["hardware_seed_count"] == 1 for row in rows)
     assert all("hardware_seed" not in row for row in rows)
+
+
+def test_mapping_axis_recomputes_profile_specific_hardware_seed_count():
+    matrix = {
+        "schema_version": 1,
+        "matrix_id": "profile-seed-contract",
+        "track": "challenge",
+        "results_root": "results/challenge",
+        "evidence_stage": "formal",
+        "evidence_scope": "formal_candidate",
+        "script": "run.py",
+        "base": {
+            "task": "imagenet_noise_sensitivity",
+            "backend": "aimc",
+            "adc_mode": "fixed",
+            "train_limit": None,
+            "val_limit": None,
+            "formal_full_data": True,
+            "required_mapped_mac_coverage": 1.0,
+            "hardware_evaluation_seeds": [101, 102, 103, 104, 105],
+            "seed_invariant_hardware": False,
+        },
+        "axes": {
+            "protocol": [
+                {
+                    "perturbation_id": "ideal_adc",
+                    "hardware_evaluation_seeds": [101],
+                    "seed_invariant_hardware": True,
+                },
+                {
+                    "perturbation_id": "adc_code_noise",
+                    "hardware_evaluation_seeds": [101, 102, 103, 104, 105],
+                    "seed_invariant_hardware": False,
+                },
+            ],
+            "software_seed": [0, 1, 2],
+        },
+    }
+
+    rows = expand_matrix(matrix)
+
+    by_profile = {
+        str(row["perturbation_id"]): int(row["hardware_seed_count"]) for row in rows
+    }
+    assert by_profile == {"ideal_adc": 1, "adc_code_noise": 5}
+
+
+def test_formal_seed_contract_distinguishes_deterministic_and_stochastic_hardware():
+    common = {
+        "track": "challenge",
+        "task": "imagenet_noise_sensitivity",
+        "backend": "aimc",
+        "evidence_stage": "formal",
+        "train_limit": None,
+        "val_limit": None,
+        "formal_full_data": True,
+        "adc_mode": "fixed",
+        "required_mapped_mac_coverage": 1.0,
+        "software_seed_count": 3,
+    }
+
+    validate_row(common | {"seed_invariant_hardware": True, "hardware_seed_count": 1})
+    validate_row(common | {"seed_invariant_hardware": False, "hardware_seed_count": 5})
+    with pytest.raises(ValueError, match="exactly one"):
+        validate_row(
+            common | {"seed_invariant_hardware": True, "hardware_seed_count": 5}
+        )
+    with pytest.raises(ValueError, match="five hardware seeds"):
+        validate_row(
+            common | {"seed_invariant_hardware": False, "hardware_seed_count": 1}
+        )
 
 
 def test_challenge_adaptive_diagnostics_are_scoped():

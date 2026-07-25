@@ -11,9 +11,10 @@ import statistics
 ROOT = Path(__file__).resolve().parents[1]
 FORMAL_TRAIN_SAMPLES = 1_281_167
 FORMAL_VALIDATION_SAMPLES = 50_000
-DIRECT_HARDWARE_EVALUATION_REVISION = "vision_direct_hardware_multiseed_v2"
+DIRECT_HARDWARE_EVALUATION_REVISION = "vision_direct_hardware_seed_protocol_v3"
 REQUIRED_SOFTWARE_SEEDS = frozenset((0, 1, 2))
 REQUIRED_HARDWARE_SEEDS = (101, 102, 103, 104, 105)
+DETERMINISTIC_PROFILES = frozenset(("ideal_adc", "cubic_response", "ir_drop"))
 MODEL_PATHS = {
     "ResNet-50": ("resnet-50", "resnet50"),
     "DeiT-Small": ("deit-small",),
@@ -37,6 +38,10 @@ REQUIRED_PROTOCOLS = (
     ("calibrated_ptq", "combined_aimc"),
     ("noise_aware_qat", "combined_aimc"),
 )
+
+
+def _required_hardware_seeds(profile: str) -> tuple[int, ...]:
+    return (101,) if profile in DETERMINISTIC_PROFILES else REQUIRED_HARDWARE_SEEDS
 
 
 def build_argparser() -> argparse.ArgumentParser:
@@ -109,7 +114,8 @@ def _collect_case(summary_path: Path) -> dict[str, object] | None:
         return None
     if int(summary.get("formal_validation_samples", -1)) != FORMAL_VALIDATION_SAMPLES:
         return None
-    if tuple(summary.get("hardware_evaluation_seeds", ())) != REQUIRED_HARDWARE_SEEDS:
+    required_hardware_seeds = _required_hardware_seeds(profile)
+    if tuple(summary.get("hardware_evaluation_seeds", ())) != required_hardware_seeds:
         return None
 
     source = summary.get("source")
@@ -173,7 +179,7 @@ def _collect_case(summary_path: Path) -> dict[str, object] | None:
         return None
 
     observed_hardware_seeds = tuple(int(row["hardware_seed"]) for row in hardware_rows)
-    if observed_hardware_seeds != REQUIRED_HARDWARE_SEEDS:
+    if observed_hardware_seeds != required_hardware_seeds:
         return None
     if int(float(metrics["num_samples"])) != FORMAL_VALIDATION_SAMPLES:
         return None
@@ -318,7 +324,9 @@ def aggregate_cases(rows: list[dict[str, object]]) -> list[dict[str, object]]:
                 "software_seed_set": ";".join(
                     str(seed) for seed in sorted(software_seeds)
                 ),
-                "hardware_evaluation_count": len(group) * len(REQUIRED_HARDWARE_SEEDS),
+                "hardware_evaluation_count": sum(
+                    len(row["hardware_seed_set"]) for row in group
+                ),
                 "hardware_top1_mean": statistics.fmean(
                     float(row["hardware_top1_mean"]) for row in group
                 ),

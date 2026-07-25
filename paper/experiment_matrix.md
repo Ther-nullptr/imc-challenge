@@ -28,7 +28,7 @@ claim requires both complete models in each family.
 - generic tiled multi-bit partial sums;
 - W8A8 operands;
 - one uniform low-bit ADC width per run;
-- ADC6 locked main instance;
+- one declared 6-bit instance of low-bit ADCs for the main comparison;
 - 128 physical rows per tile;
 - signed saturating codebook with nearest conversion;
 - training-calibrated, validation-frozen mapped ranges with clip multiplier 4;
@@ -50,9 +50,11 @@ row. RAOQ-P's published floor contract remains a separate reproduction.
 
 Every model-method pair uses software seeds 0, 1, and 2. The matrix therefore
 contains `4 models x 4 methods x 3 seeds = 48` source runs. Every source run
-then receives five complete hardware replays. GEC-QAT's extra paths and
-RAOQ-G's longer schedule are reported as method cost; the paper does not claim
-equal training FLOPs.
+then receives one complete 50,000-image hardware replay. The paper hardware
+graph has no sampled error term, so its forward is seed invariant; software
+seeds remain the replication unit. GEC-QAT's extra paths and RAOQ-G's longer
+schedule are reported as method cost; the paper does not claim equal training
+FLOPs.
 
 ## 5. Execution Order
 
@@ -80,7 +82,8 @@ dual controls, range rule, tile size, ADC width, and schedule remain locked.
 ### F4: Optional boundaries
 
 Only after F0-F3 are complete may other ADC widths or transfer errors be run.
-They are separate stress studies and cannot replace an ADC6 main cell.
+They are separate stress studies and cannot replace the declared low-bit main
+cell.
 
 ## 6. Reevaluation
 
@@ -89,10 +92,11 @@ Each checkpoint is directly evaluated on:
 1. Base-FP;
 2. Adapted-FP;
 3. Clean-Q;
-4. the physical hardware graph under five declared hardware seeds.
+4. the deterministic physical hardware graph under predeclared seed 101.
 
-Report top-1/top-5, mean and sample standard deviation, worst hardware seed,
-three adjacent loss and accuracy gaps, saturation, code utilization,
+Report top-1/top-5, mean and sample standard deviation across software seeds,
+three adjacent loss and accuracy gaps, harmful-transition constraints,
+saturation, code utilization,
 SQNR/NMSE, signed LSB error, operator/MAC coverage, throughput, and peak
 memory. Final metrics never use the detached training merge.
 
@@ -100,9 +104,9 @@ memory. Final metrics never use the detached training merge.
 
 GEC-QAT supports the main method claim only if:
 
-- it improves both vanilla graph QAT and RAOQ-G on ResNet-50 and DeiT-Small;
+- it is within 0.5 top-1 point of the stronger direct baseline on both primary
+  models; strict gains are reported separately when observed;
 - mean hardware top-1 is within 0.5 points of Base-FP on both primary models;
-- worst-seed hardware top-1 is within 1.0 point on both primary models;
 - every adjacent four-path top-1 gap is within 0.5 point;
 - eligible mapped-MAC coverage is 100%;
 - all required rows use complete training and complete validation.

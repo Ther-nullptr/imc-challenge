@@ -26,7 +26,8 @@ not part of the proposed method.
 The manuscript structure and construct checks can be developed with pilot
 data. Method-effectiveness claims remain pending until the locked formal
 matrix in `configs/paper/vision_formal.json` completes full training and full
-ImageNet validation over the declared software and hardware seeds. Existing
+ImageNet validation over the declared software seeds and deterministic
+hardware replay. Existing
 full-precision ResNet-50 and DeiT-Small anchors do not by themselves establish
 recovery under low-bit ADCs.
 

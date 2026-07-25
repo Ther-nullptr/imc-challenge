@@ -41,9 +41,9 @@ distribution-aware clipping/初始化、以及真实执行图上的 noise-aware 
 
 正式矩阵对四个模型逐一执行七种协议：无附加非理想性的 low-bit ADC control、
 四个单因素噪声、combined-noise PTQ，以及同一 combined-noise contract 下的
-noise-aware QAT。三个软件种子形成 84 个正式单元；每个最终 checkpoint 再以
-五个硬件噪声状态在全部 50,000 张验证图上复评。PTQ 不虚构训练过程，只有学习
-方法必须遍历全部 1,281,167 张训练图。
+noise-aware QAT。三个软件种子形成 84 个正式单元；确定性图执行一次完整
+50,000-image 复评，含 ADC 码噪声、编程波动或组合噪声的图执行五个预声明
+硬件状态。PTQ 不虚构训练过程，只有学习方法必须遍历全部 1,281,167 张训练图。
 
 Pilot 与正式实验分别由 `configs/challenge/vision_pilot.json` 和
 `configs/challenge/vision_formal.json` 定义，结果只写入

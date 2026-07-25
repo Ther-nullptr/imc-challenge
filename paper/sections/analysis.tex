@@ -63,38 +63,47 @@ error still scales with $\beta_ls_{lto}$. Tile count and downstream
 sensitivity remain relevant, so one range multiplier cannot establish equal
 task robustness across models.
 
-\paragraph{Adjacent constraints imply a baseline-gap bound.}
-Combining Eqs.~\eqref{eq:path-excesses} and
-\eqref{eq:gap-decomposition}, every feasible point of
-Eq.~\eqref{eq:gec-program} satisfies
+\paragraph{Adjacent flip constraints imply a hardware-error bound.}
+Let $E_r=\mathbf{1}[\hat y_r\neq y]$. If Base-FP is correct but hardware is
+wrong, the ordered path $B,A,Q,G$ contains a first adjacent
+correct-to-wrong transition. Hence, pointwise,
 \begin{equation}
-\mathcal{R}_G(\theta)-\mathcal{R}_B
-\leq \varepsilon_A+\varepsilon_Q+\varepsilon_G.
-\label{eq:baseline-risk-bound}
+E_G\leq E_B+
+\sum_{(s,d)\in\{(B,A),(A,Q),(Q,G)\}}
+\mathbf{1}[\hat y_s=y,\hat y_d\neq y].
+\label{eq:first-error}
 \end{equation}
-This is an exact implication of feasibility, not a claim that stochastic
-nonconvex training will find a feasible point. Formal reevaluation therefore
-measures all four risks and rejects a checkpoint if any adjacent empirical gap
-exceeds its declared acceptance threshold.
+Equation~\eqref{eq:flip-surrogate} upper-bounds each joint transition
+probability by $\mathcal{C}_{s\rightarrow d}$, because the latter bounds the
+conditional flip rate and the source-correct probability is at most one.
+Taking expectations, every feasible point of Eq.~\eqref{eq:gec-program}
+satisfies
+\begin{equation}
+\Pr(\hat y_G\neq y)\leq
+\Pr(\hat y_B\neq y)+\varepsilon_A+\varepsilon_Q+\varepsilon_G.
+\label{eq:baseline-error-bound}
+\end{equation}
+This is a decision-level implication of feasibility, not a claim that
+nonconvex STE training reaches feasibility or that a minibatch bound
+generalizes without held-out evaluation.
+
+\paragraph{The surrogate is conservative and gradient bounded.}
+For a source-correct sample, $m_d\leq0$ implies
+$[\tau_s-m_d]_+/\tau_s\geq1$. When no harmful flip occurs, the surrogate may
+remain positive if the destination margin drops below $\tau_s$; this
+conservatism supplies a margin buffer. Because $\tau_s\geq\kappa$ is detached,
+the derivative magnitude with respect to $m_d$ is either zero or at most
+$1/\kappa$. The locked $\kappa=1$ avoids the unbounded gradients produced by
+normalizing a near-zero source margin.
 
 \paragraph{Dual weights identify the active path bottleneck.}
-Since $\mathcal{R}_B$ and the tolerances are constant, differentiating
-Eq.~\eqref{eq:gec-objective} gives
-\begin{equation}
-\begin{aligned}
-\nabla_\theta\mathcal{L}_{\mathrm{GEC}}
-={}&(1+\lambda_G)\nabla\mathcal{R}_G
-+(\lambda_Q-\lambda_G)\nabla\mathcal{R}_Q\\
-&+(\lambda_A-\lambda_Q)\nabla\mathcal{R}_A.
-\end{aligned}
-\label{eq:lagrangian-gradient}
-\end{equation}
-If all multipliers are equal, intermediate gradients cancel exactly and the
-three constraints reduce to the total Base-FP-to-hardware gap. Unequal
-multipliers retain the intermediate gradients and place additional pressure
-on the currently violated segment. This cancellation is lost if either
-endpoint of an adjacent loss difference is stop-gradient detached; our
-implementation tests the value and gradient identities.
+The three nonnegative multipliers separately track adaptation, operand
+quantization, and ADC-graph transition risk. A violated segment gains pressure
+under Eq.~\eqref{eq:dual-update}; a segment below target releases it. This
+interpretation does not require the three constraints to telescope. The
+cross-entropy identity in Eq.~\eqref{eq:gap-decomposition} remains a reported
+audit, but it is not substituted for the error bound in
+Eq.~\eqref{eq:baseline-error-bound}.
 
 \paragraph{Feasible quantizer coordinates.}
 Learned positive quantizer steps use $s=\exp(\rho)>0$. Any finite optimizer

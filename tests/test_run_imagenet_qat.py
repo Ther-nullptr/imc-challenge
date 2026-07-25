@@ -1374,6 +1374,8 @@ def test_parser_exposes_adaptive_path_dual_controls():
             "4.0",
             "--path-constraint-metric",
             "loss_excess",
+            "--path-margin-floor",
+            "1.0",
             "--path-fp-target",
             "0.01",
             "--path-clean-target",
@@ -1388,6 +1390,7 @@ def test_parser_exposes_adaptive_path_dual_controls():
     assert args.path_dual_initial_weight == 0.25
     assert args.path_dual_max_weight == 4.0
     assert args.path_constraint_metric == "loss_excess"
+    assert args.path_margin_floor == 1.0
     assert args.path_fp_target == 0.01
     assert args.path_clean_target == 0.02
     assert args.path_graph_target == 0.03
@@ -1416,6 +1419,14 @@ def test_parser_accepts_hybrid_path_constraint_metric():
     )
 
     assert args.path_constraint_metric == "hybrid"
+
+
+def test_parser_accepts_decision_flip_path_constraint_metric():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        ["--path-constraint-metric", "decision_flip"]
+    )
+
+    assert args.path_constraint_metric == "decision_flip"
 
 
 def test_adaptive_path_dual_rejects_fixed_path_penalties():
@@ -1469,6 +1480,16 @@ def test_adaptive_path_dual_rejects_fixed_path_penalties():
             ],
             "targets",
         ),
+        (
+            [
+                "--mode",
+                "qat_finetune",
+                "--adaptive-path-dual",
+                "--path-margin-floor",
+                "0",
+            ],
+            "margin floor",
+        ),
     ],
 )
 def test_adaptive_path_dual_validates_protocol(arguments, message):
@@ -1517,6 +1538,67 @@ def test_matched_margin_surrogate_ignores_clean_quant_errors():
     assert loss.item() == pytest.approx(0.0)
     loss.backward()
     assert torch.equal(hardware_logits.grad, torch.zeros_like(hardware_logits))
+
+
+def test_matched_margin_surrogate_bounds_flip_from_zero_margin_source():
+    source_logits = torch.tensor([[1.0, 1.0]], requires_grad=True)
+    destination_logits = torch.tensor([[0.0, 2.0]], requires_grad=True)
+    labels = torch.tensor([0])
+
+    loss = run_imagenet_qat.matched_margin_flip_surrogate(
+        destination_logits,
+        source_logits,
+        labels,
+    )
+
+    assert loss.item() >= 1.0
+    loss.backward()
+    assert source_logits.grad is None
+    assert destination_logits.grad is not None
+    assert torch.count_nonzero(destination_logits.grad).item() > 0
+
+
+def test_matched_margin_surrogate_uses_a_bounded_unit_margin_floor():
+    source_logits = torch.tensor([[1.0, 1.0]])
+    destination_logits = torch.tensor([[0.0, 2.0]], requires_grad=True)
+    labels = torch.tensor([0])
+
+    loss = run_imagenet_qat.matched_margin_flip_surrogate(
+        destination_logits,
+        source_logits,
+        labels,
+    )
+    loss.backward()
+
+    assert loss.item() == pytest.approx(3.0)
+    assert destination_logits.grad is not None
+    assert destination_logits.grad.abs().max().item() <= 1.0
+
+
+def test_adjacent_margin_surrogates_upper_bound_hardware_error_chain():
+    labels = torch.tensor([0, 0, 0])
+    base_logits = torch.tensor([[3.0, 0.0], [3.0, 0.0], [0.0, 3.0]])
+    adapted_logits = torch.tensor([[2.0, 0.0], [0.0, 2.0], [0.0, 2.0]])
+    clean_logits = torch.tensor([[1.5, 0.0], [0.0, 1.5], [2.0, 0.0]])
+    hardware_logits = torch.tensor([[0.0, 1.0], [0.0, 1.0], [0.0, 2.0]])
+
+    base_error = base_logits.argmax(dim=-1).ne(labels).float().mean()
+    hardware_error = hardware_logits.argmax(dim=-1).ne(labels).float().mean()
+    transition_bound = sum(
+        (
+            run_imagenet_qat.matched_margin_flip_surrogate(
+                adapted_logits, base_logits, labels
+            ),
+            run_imagenet_qat.matched_margin_flip_surrogate(
+                clean_logits, adapted_logits, labels
+            ),
+            run_imagenet_qat.matched_margin_flip_surrogate(
+                hardware_logits, clean_logits, labels
+            ),
+        )
+    )
+
+    assert hardware_error <= base_error + transition_bound
 
 
 def test_parser_exposes_matched_kl_global_replay_objective():
@@ -2073,6 +2155,65 @@ def test_hybrid_path_constraints_use_task_excess_then_path_kl():
         output.loss,
         output.hardware_task_loss + torch.dot(dual_weights, constraints),
     )
+
+
+def test_decision_flip_path_constraints_bound_each_harmful_transition():
+    class ToyClassifier(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = torch.nn.Linear(2, 2, bias=False)
+
+        def forward(self, pixel_values):
+            return SimpleNamespace(logits=self.fc(pixel_values))
+
+    primary = run_imagenet_qat.QATConfig(
+        backend="aimc",
+        input_bits=2,
+        weight_bits=2,
+        adc_bits=2,
+        adc_mode="fixed",
+        adc_step=0.25,
+        tile_rows=2,
+        fast_ops=False,
+    )
+    model = ToyClassifier()
+    with torch.no_grad():
+        model.fc.weight.copy_(torch.tensor([[1.0, 0.0], [0.0, 1.0]]))
+    run_imagenet_qat.wrap_qat_model(model, primary)
+    inputs = {"pixel_values": torch.tensor([[1.0, 0.0], [0.0, 1.0]])}
+    labels = torch.tensor([0, 1])
+    teacher_logits = torch.tensor([[2.0, 0.0], [0.0, 2.0]])
+    dual_weights = torch.tensor([0.5, 0.75, 1.25])
+
+    output = run_imagenet_qat.compute_multi_state_qat_loss(
+        model,
+        inputs,
+        labels,
+        primary_config=primary,
+        hardware_configs=(primary,),
+        teacher_logits=teacher_logits,
+        path_dual_weights=dual_weights,
+        path_constraint_metric="decision_flip",
+    )
+
+    assert isinstance(output, run_imagenet_qat.PathConstrainedQATOutput)
+    assert output.constraint_metric == "decision_flip"
+    constraints = torch.stack(
+        (
+            output.fp_constraint,
+            output.clean_constraint,
+            output.graph_constraint,
+        )
+    )
+    assert torch.isfinite(constraints).all()
+    assert torch.all(constraints >= 0.0)
+    torch.testing.assert_close(
+        output.loss,
+        output.hardware_task_loss + torch.dot(dual_weights, constraints),
+    )
+    output.loss.backward()
+    assert model.fc.module.weight.grad is not None
+    assert torch.isfinite(model.fc.module.weight.grad).all()
 
 
 def test_path_constraints_do_not_treat_dropout_as_adaptation_drift():

@@ -19,7 +19,7 @@ from imc_challenge.formal_vision_pipeline import (  # noqa: E402
 def build_argparser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Run one resumable full-ImageNet QAT case and five-seed physical "
+            "Run one resumable full-ImageNet QAT case and deterministic physical "
             "ADC reevaluation."
         )
     )
@@ -68,7 +68,7 @@ def build_argparser() -> argparse.ArgumentParser:
     parser.add_argument("--raoq-weight-decay", type=float, default=1.0e-4)
     parser.add_argument(
         "--hardware-evaluation-seeds",
-        default="101,102,103,104,105",
+        default="101",
     )
     parser.add_argument("--minimum-mapped-mac-coverage", type=float, default=1.0)
     parser.add_argument("--device", default="cuda")

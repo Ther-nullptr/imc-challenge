@@ -26,6 +26,7 @@ _COMMAND_METADATA_FIELDS = {
     "axis_values",
     "software_seed_count",
     "hardware_seed_count",
+    "seed_invariant_hardware",
     "model_id",
     "architecture_family",
     "comparison_role",

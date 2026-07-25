@@ -74,6 +74,11 @@ NOISE_PROFILES: dict[str, dict[str, float]] = {
         "adc_read_noise_std_lsb": 0.68,
     },
 }
+STOCHASTIC_NOISE_PROFILES = frozenset(
+    {"adc_code_noise", "programming_variation", "combined_aimc"}
+)
+DETERMINISTIC_HARDWARE_SEEDS = (101,)
+STOCHASTIC_HARDWARE_SEEDS = (101, 102, 103, 104, 105)
 
 
 @dataclass(frozen=True)
@@ -121,8 +126,17 @@ class ChallengeVisionCase:
             raise ValueError("challenge ADC and tile controls must be positive")
         if self.learning_rate <= 0 or self.weight_decay < 0:
             raise ValueError("challenge optimizer controls are invalid")
-        if len(self.hardware_evaluation_seeds) < 5:
-            raise ValueError("challenge reevaluation requires five hardware seeds")
+        if self.seed_invariant_hardware:
+            if self.hardware_evaluation_seeds != DETERMINISTIC_HARDWARE_SEEDS:
+                raise ValueError(
+                    "deterministic challenge reevaluation requires exactly one "
+                    "predeclared hardware seed"
+                )
+        elif self.hardware_evaluation_seeds != STOCHASTIC_HARDWARE_SEEDS:
+            raise ValueError(
+                "stochastic challenge reevaluation requires five hardware seeds "
+                "from the predeclared set"
+            )
         if len(set(self.hardware_evaluation_seeds)) != len(
             self.hardware_evaluation_seeds
         ):
@@ -131,6 +145,10 @@ class ChallengeVisionCase:
     @property
     def learned(self) -> bool:
         return self.method_id == "noise_aware_qat"
+
+    @property
+    def seed_invariant_hardware(self) -> bool:
+        return self.perturbation_id not in STOCHASTIC_NOISE_PROFILES
 
 
 def effective_method_id(case: ChallengeVisionCase) -> str:

@@ -25,6 +25,7 @@ PROTOCOLS = (
     ("calibrated_ptq", "combined_aimc"),
     ("noise_aware_qat", "combined_aimc"),
 )
+DETERMINISTIC_PROFILES = {"ideal_adc", "cubic_response", "ir_drop"}
 
 
 def _write_distribution(root: Path, model_id: str) -> None:
@@ -102,7 +103,7 @@ def _write_case(
         "data_protocol": "formal_full",
         "formal_full_data": True,
         "evaluation_only": True,
-        "evaluation_revision": "vision_direct_hardware_multiseed_v2",
+        "evaluation_revision": "vision_direct_hardware_seed_protocol_v3",
         "reevaluation_scope": "formal",
         "source_git_commit": "source123",
         "source_git_dirty": False,
@@ -134,13 +135,16 @@ def _write_case(
         writer = csv.DictWriter(handle, fieldnames=metrics)
         writer.writeheader()
         writer.writerow(metrics)
+    hardware_seeds = (
+        (101,) if profile in DETERMINISTIC_PROFILES else (101, 102, 103, 104, 105)
+    )
     hardware_rows = [
         {
             "hardware_seed": seed,
             "num_samples": 50_000,
             "top1": hardware_top1 - 0.05 * index,
         }
-        for index, seed in enumerate((101, 102, 103, 104, 105))
+        for index, seed in enumerate(hardware_seeds)
     ]
     with (reeval_dir / "hardware_seed_metrics.csv").open(
         "w", newline="", encoding="utf-8"
@@ -158,7 +162,7 @@ def _write_case(
         "software_seed": software_seed,
         "formal_train_samples": (1_281_167 if method_id == "noise_aware_qat" else None),
         "formal_validation_samples": 50_000,
-        "hardware_evaluation_seeds": [101, 102, 103, 104, 105],
+        "hardware_evaluation_seeds": list(hardware_seeds),
         "source": {
             "learned": method_id == "noise_aware_qat",
             "train_samples": (1_281_167 if method_id == "noise_aware_qat" else None),
@@ -167,7 +171,7 @@ def _write_case(
         },
         "reevaluation": {
             "trace_dir": str(reeval_dir),
-            "hardware_seed_count": 5,
+            "hardware_seed_count": len(hardware_seeds),
             "validation_samples_per_seed": 50_000,
             "mapped_mac_coverage": 1.0,
             "hardware_top1_mean": hardware_top1,

@@ -12,13 +12,15 @@ graph with uniform low-bit ADCs. One executable contract fixes physical tile
 boundaries, ADC placement and codebook, frozen ranges, digital reconstruction,
 and mapped-operator coverage. GEC-QAT audits four matched paths:
 Base-FP, Adapted-FP, Clean-Q, and the deployed hardware graph. It minimizes
-hardware task risk subject to three adjacent loss-excess constraints, and
-updates their nonnegative multipliers by projected dual ascent. The constraints
-telescope into a direct upper bound on hardware loss relative to the
-full-precision baseline, while avoiding fixed penalties whose useful scales
-differ across models and path gaps. A reference-equivalent vectorized CUDA
-implementation preserves the physical conversion order. RAOQ is prior work;
-RAOQ-G is its coverage-matched strong baseline.
+hardware task risk subject to three adjacent harmful-transition constraints,
+and updates their nonnegative multipliers by projected dual ascent. Each
+constraint is a normalized margin surrogate that upper-bounds a
+correct-to-wrong transition. A first-error argument then bounds hardware
+classification error by Base-FP error plus the three constrained risks. This
+decision-aligned result avoids treating lower cross-entropy as a guarantee of
+higher top-1 accuracy. A reference-equivalent vectorized CUDA implementation
+preserves the physical conversion order. RAOQ is prior work; RAOQ-G is its
+coverage-matched strong baseline.
 
 This draft establishes the placement analysis, constrained objective, construct
 tests, and reference/CUDA parity. Method effectiveness remains pending complete

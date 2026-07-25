@@ -302,9 +302,10 @@ def build_argparser() -> argparse.ArgumentParser:
     parser.add_argument("--path-dual-max-weight", type=float, default=4.0)
     parser.add_argument(
         "--path-constraint-metric",
-        choices=("loss_excess", "kl", "hybrid"),
+        choices=("loss_excess", "kl", "hybrid", "decision_flip"),
         default="loss_excess",
     )
+    parser.add_argument("--path-margin-floor", type=float, default=1.0)
     parser.add_argument(
         "--path-fp-target",
         "--path-fp-kl-target",
@@ -617,31 +618,33 @@ def distillation_kl(
 
 
 def matched_margin_flip_surrogate(
-    hardware_logits: torch.Tensor,
-    clean_logits: torch.Tensor,
+    destination_logits: torch.Tensor,
+    source_logits: torch.Tensor,
     labels: torch.Tensor,
     *,
-    eps: float = 1e-6,
+    margin_floor: float = 1.0,
 ) -> torch.Tensor:
-    """Upper-bound Clean-Q-to-hardware flips on Clean-Q-correct examples."""
-    if hardware_logits.shape != clean_logits.shape:
-        raise ValueError("hardware and clean logits must have the same shape")
-    if hardware_logits.ndim != 2 or labels.shape != hardware_logits.shape[:1]:
+    """Upper-bound harmful source-to-destination classification flips."""
+    if destination_logits.shape != source_logits.shape:
+        raise ValueError("destination and source logits must have the same shape")
+    if destination_logits.ndim != 2 or labels.shape != destination_logits.shape[:1]:
         raise ValueError("matched margin expects [batch, classes] logits and labels")
-    if eps <= 0.0:
-        raise ValueError("eps must be positive")
+    if margin_floor <= 0.0:
+        raise ValueError("margin_floor must be positive")
 
-    label_mask = F.one_hot(labels, num_classes=clean_logits.shape[-1]).bool()
-    clean_true = clean_logits.gather(1, labels[:, None]).squeeze(1)
-    clean_other = clean_logits.masked_fill(label_mask, -torch.inf).amax(dim=-1)
-    hardware_true = hardware_logits.gather(1, labels[:, None]).squeeze(1)
-    hardware_other = hardware_logits.masked_fill(label_mask, -torch.inf).amax(dim=-1)
-    clean_margin = (clean_true - clean_other).detach()
-    hardware_margin = hardware_true - hardware_other
-    clean_correct = clean_logits.detach().argmax(dim=-1).eq(labels)
-    eligible = clean_correct & clean_margin.gt(eps)
-    normalized = F.relu(clean_margin - hardware_margin) / clean_margin.clamp_min(eps)
-    weights = eligible.to(dtype=normalized.dtype)
+    label_mask = F.one_hot(labels, num_classes=source_logits.shape[-1]).bool()
+    source_true = source_logits.gather(1, labels[:, None]).squeeze(1)
+    source_other = source_logits.masked_fill(label_mask, -torch.inf).amax(dim=-1)
+    destination_true = destination_logits.gather(1, labels[:, None]).squeeze(1)
+    destination_other = destination_logits.masked_fill(label_mask, -torch.inf).amax(
+        dim=-1
+    )
+    source_margin = (source_true - source_other).detach()
+    destination_margin = destination_true - destination_other
+    source_correct = source_logits.detach().argmax(dim=-1).eq(labels)
+    target_margin = source_margin.clamp_min(margin_floor)
+    normalized = F.relu(target_margin - destination_margin) / target_margin
+    weights = source_correct.to(dtype=normalized.dtype)
     return (normalized * weights).sum() / weights.sum().clamp_min(1.0)
 
 
@@ -934,6 +937,8 @@ def validate_adaptive_path_dual(args: argparse.Namespace) -> None:
         raise ValueError("path dual maximum weight must be positive")
     if not 0.0 <= args.path_dual_initial_weight <= args.path_dual_max_weight:
         raise ValueError("path dual initial weight must lie within its projection")
+    if args.path_margin_floor <= 0.0:
+        raise ValueError("path margin floor must be positive")
     targets = (
         args.path_fp_target,
         args.path_clean_target,
@@ -1301,6 +1306,7 @@ def compute_multi_state_qat_loss(
     cvar_tau: float = 0.9,
     path_dual_weights: torch.Tensor | None = None,
     path_constraint_metric: str = "loss_excess",
+    path_margin_floor: float = 1.0,
 ) -> torch.Tensor | PathConstrainedQATOutput:
     if not hardware_configs:
         raise ValueError("at least one hardware state is required")
@@ -1314,7 +1320,14 @@ def compute_multi_state_qat_loss(
         raise ValueError("matched_logit_weight must be nonnegative")
     if matched_margin_weight < 0.0:
         raise ValueError("matched_margin_weight must be nonnegative")
-    if path_constraint_metric not in {"loss_excess", "kl", "hybrid"}:
+    if path_margin_floor <= 0.0:
+        raise ValueError("path_margin_floor must be positive")
+    if path_constraint_metric not in {
+        "loss_excess",
+        "kl",
+        "hybrid",
+        "decision_flip",
+    }:
         raise ValueError(
             f"unsupported path constraint metric: {path_constraint_metric}"
         )
@@ -1368,6 +1381,7 @@ def compute_multi_state_qat_loss(
         "loss_excess",
         "hybrid",
     }
+    use_path_decision_flip = use_path_dual and path_constraint_metric == "decision_flip"
     use_graph_loss_excess = use_path_dual and path_constraint_metric == "loss_excess"
     clean_losses = None
     clean_logits = None
@@ -1402,6 +1416,15 @@ def compute_multi_state_qat_loss(
                 base_path_task_loss = F.cross_entropy(teacher_logits.detach(), labels)
                 adapted_path_task_loss = F.cross_entropy(adapted_fp_logits, labels)
                 fp_constraint = adapted_path_task_loss - base_path_task_loss.detach()
+            elif use_path_decision_flip:
+                if teacher_logits is None:
+                    raise AssertionError("path teacher logits were not provided")
+                fp_constraint = matched_margin_flip_surrogate(
+                    adapted_fp_logits,
+                    teacher_logits,
+                    labels,
+                    margin_floor=path_margin_floor,
+                )
         if (
             clean_quant_weight
             or cvar_weight
@@ -1435,6 +1458,13 @@ def compute_multi_state_qat_loss(
                         clean_logits,
                         adapted_fp_logits.detach(),
                         temperature,
+                    )
+                elif use_path_decision_flip:
+                    clean_constraint = matched_margin_flip_surrogate(
+                        clean_logits,
+                        adapted_fp_logits,
+                        labels,
+                        margin_floor=path_margin_floor,
                     )
                 else:
                     if adapted_path_task_loss is None:
@@ -1491,6 +1521,17 @@ def compute_multi_state_qat_loss(
                     raise AssertionError("clean path task loss was not computed")
                 graph_path_constraints.append(
                     F.cross_entropy(hardware_logits, labels) - clean_path_task_loss
+                )
+            elif use_path_decision_flip:
+                if clean_logits is None:
+                    raise AssertionError("matched clean logits were not computed")
+                graph_path_constraints.append(
+                    matched_margin_flip_surrogate(
+                        hardware_logits,
+                        clean_logits,
+                        labels,
+                        margin_floor=path_margin_floor,
+                    )
                 )
             if matched_margin_weight:
                 if clean_logits is None:
@@ -2225,6 +2266,7 @@ def main() -> None:
                             cvar_tau=args.cvar_tau,
                             path_dual_weights=path_dual_weights,
                             path_constraint_metric=args.path_constraint_metric,
+                            path_margin_floor=args.path_margin_floor,
                         )
                         if args.adaptive_path_dual:
                             if not isinstance(

@@ -58,7 +58,7 @@ digraph GraphExactQAT {
     fillcolor="#E9D8FD"
   ];
   objective [
-    label="GEC-QAT primal-dual objective\nHW task + three adjacent\nloss-excess constraints",
+    label="GEC-QAT primal-dual objective\nHW task + three adjacent\nharmful-transition constraints",
     fillcolor="#F4E3C1"
   ];
 

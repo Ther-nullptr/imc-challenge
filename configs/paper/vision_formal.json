@@ -1,6 +1,6 @@
 {
-  "schema_version": 3,
-  "matrix_id": "paper-vision-formal-v3",
+  "schema_version": 4,
+  "matrix_id": "paper-vision-formal-v4",
   "track": "paper",
   "results_root": "results/paper",
   "evidence_stage": "formal",
@@ -28,12 +28,9 @@
     "calibration_batch_size": 32,
     "num_workers": 8,
     "hardware_evaluation_seeds": [
-      101,
-      102,
-      103,
-      104,
-      105
+      101
     ],
+    "seed_invariant_hardware": true,
     "minimum_mapped_mac_coverage": 1.0,
     "required_mapped_mac_coverage": 1.0,
     "required_mapped_operator_coverage": 1.0,

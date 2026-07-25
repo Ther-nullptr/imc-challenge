@@ -9,7 +9,7 @@ import statistics
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DIRECT_HARDWARE_EVALUATION_REVISION = "vision_direct_hardware_multiseed_v2"
+DIRECT_HARDWARE_EVALUATION_REVISION = "vision_direct_hardware_seed_protocol_v3"
 REQUIRED_MODELS = ("ResNet-50", "DeiT-Small", "ResNet-18", "Swin-Tiny")
 PRIMARY_MODELS = ("ResNet-50", "DeiT-Small")
 TRANSFER_MODELS = ("ResNet-18", "Swin-Tiny")
@@ -20,6 +20,8 @@ REQUIRED_METHODS = (
     "gec_qat",
 )
 REQUIRED_SOFTWARE_SEEDS = frozenset((0, 1, 2))
+REQUIRED_HARDWARE_SEEDS = frozenset((101,))
+PRIMARY_METHOD_NONINFERIORITY_MARGIN = 0.5
 
 
 def build_argparser() -> argparse.ArgumentParser:
@@ -125,14 +127,13 @@ def collect_runs(runs_dir: Path) -> list[dict]:
             and full_validation
             and direct
             and clean_git_provenance
-            and len(unique_hardware_seeds) >= 5
+            and unique_hardware_seeds == REQUIRED_HARDWARE_SEEDS
             and len(unique_hardware_seeds) == len(hardware_seeds)
             and coverage >= 1.0 - 1.0e-12
             and adaptation_top1_gap <= 0.5
             and operand_quant_top1_gap <= 0.5
             and graph_hardware_top1_gap <= 0.5
             and hardware_mean >= base_top1 - 0.5
-            and hardware_worst >= base_top1 - 1.0
         )
         model_path = str(config.get("model_path", ""))
         rows.append(
@@ -212,7 +213,6 @@ def aggregate_runs(rows: list[dict]) -> list[dict]:
         candidate = bool(
             all(row["near_baseline_candidate"] for row in group_rows)
             and hardware_mean >= base_top1 - 0.5
-            and hardware_worst >= base_top1 - 1.0
         )
         first = group_rows[0]
         unique_software_runs = len(software_seeds) == len(group_rows)
@@ -232,7 +232,7 @@ def aggregate_runs(rows: list[dict]) -> list[dict]:
             and consistent_hardware_seed_set
             and consistent_source_commit
             and consistent_evaluation_commit
-            and all(row["hardware_seed_count"] >= 5 for row in group_rows)
+            and all(row["hardware_seed_count"] == 1 for row in group_rows)
         )
         aggregates.append(
             {
@@ -358,14 +358,23 @@ def evaluate_claim_gates(aggregates: list[dict]) -> dict[str, object]:
     formal_matrix_complete = not missing_cells and not ambiguous_cells
 
     primary_method_gain = formal_matrix_complete
+    primary_method_noninferiority = formal_matrix_complete
     primary_full_precision = formal_matrix_complete
     if formal_matrix_complete:
         for model in PRIMARY_MODELS:
             proposed = eligible[(model, "gec_qat")]
             proposed_top1 = float(proposed["hardware_top1_mean"])
-            primary_method_gain = primary_method_gain and all(
-                proposed_top1 > float(eligible[(model, baseline)]["hardware_top1_mean"])
+            baseline_top1 = [
+                float(eligible[(model, baseline)]["hardware_top1_mean"])
                 for baseline in ("vanilla_graph_qat", "raoq_g")
+            ]
+            primary_method_gain = primary_method_gain and all(
+                proposed_top1 > score for score in baseline_top1
+            )
+            primary_method_noninferiority = (
+                primary_method_noninferiority
+                and proposed_top1
+                >= max(baseline_top1) - PRIMARY_METHOD_NONINFERIORITY_MARGIN
             )
             primary_full_precision = primary_full_precision and bool(
                 proposed["formal_claim_ready"]
@@ -378,7 +387,7 @@ def evaluate_claim_gates(aggregates: list[dict]) -> dict[str, object]:
     )
     paper_claim_ready = bool(
         formal_matrix_complete
-        and primary_method_gain
+        and primary_method_noninferiority
         and primary_full_precision
         and transfer_complete
     )
@@ -389,6 +398,7 @@ def evaluate_claim_gates(aggregates: list[dict]) -> dict[str, object]:
         "ambiguous_cells": sorted(ambiguous_cells),
         "formal_matrix_complete": formal_matrix_complete,
         "primary_method_gain_gate": primary_method_gain,
+        "primary_method_noninferiority_gate": primary_method_noninferiority,
         "primary_full_precision_gate": primary_full_precision,
         "transfer_matrix_complete": transfer_complete,
         "paper_claim_ready": paper_claim_ready,

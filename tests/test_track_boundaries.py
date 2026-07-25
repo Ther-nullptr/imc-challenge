@@ -53,7 +53,7 @@ def test_paper_scope_excludes_noncore_instances():
     assert all("llm" not in str(row["task"]).lower() for row in rows)
 
 
-def test_formal_matrices_declare_full_data_and_repeated_seeds():
+def test_formal_matrices_declare_full_data_and_valid_hardware_seed_protocols():
     for track in ("challenge", "paper"):
         matrix = _load_json(f"configs/{track}/vision_formal.json")
         base = matrix["base"]
@@ -66,8 +66,13 @@ def test_formal_matrices_declare_full_data_and_repeated_seeds():
         assert base["val_limit"] is None
         assert base["formal_full_data"] is True
         assert len(axes["software_seed"]) >= 3
-        assert len(base["hardware_evaluation_seeds"]) >= 5
         assert "hardware_seed" not in axes
+        rows = expand_matrix(matrix)
+        assert all(
+            int(row["hardware_seed_count"])
+            == (1 if row["seed_invariant_hardware"] else 5)
+            for row in rows
+        )
 
 
 def test_paper_formal_matrix_is_full_data_without_hardware_seed_training_product():
@@ -208,7 +213,8 @@ def test_manuscript_is_narrowed_to_generic_graph_exact_vision_qat():
     assert "GEM-QAT" not in source
     assert "nearest conversion" in sections["problem"]
     assert r"\lambda_j^{k+1}" in sections["method"]
-    assert r"\mathcal{R}_G(\theta)-\mathcal{R}_B" in sections["analysis"]
+    assert r"\Pr(\hat y_G\neq y)" in sections["analysis"]
+    assert r"\label{eq:baseline-error-bound}" in sections["analysis"]
     assert r"\sum_t Q_{\mathrm{ADC}}" in sections["analysis"]
     assert forbidden.search(source) is None
     assert "raoq" in source.lower()

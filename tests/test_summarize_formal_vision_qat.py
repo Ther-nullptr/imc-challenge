@@ -30,7 +30,7 @@ def _write_run(
         "data_protocol": "formal_full",
         "formal_full_data": True,
         "evaluation_only": True,
-        "evaluation_revision": "vision_direct_hardware_multiseed_v2",
+        "evaluation_revision": "vision_direct_hardware_seed_protocol_v3",
         "source_training_run": f"/runs/source-{name}",
         "source_git_commit": "source123",
         "source_git_dirty": False,
@@ -48,10 +48,10 @@ def _write_run(
     )
     metrics = {
         "num_samples": 50_000,
-        "hardware_seed_count": 5,
+        "hardware_seed_count": 1,
         "hardware_top1_mean": hardware_top1,
-        "hardware_top1_std": 0.2,
-        "hardware_top1_worst": hardware_top1 - 0.2,
+        "hardware_top1_std": 0.0,
+        "hardware_top1_worst": hardware_top1,
         "hardware_top5_mean": 92.0,
         "hardware_loss_mean": 1.1,
         "base_full_precision_top1": 75.2,
@@ -67,13 +67,12 @@ def _write_run(
         writer.writerow(metrics)
     hardware_rows = [
         {
-            "hardware_seed": seed,
+            "hardware_seed": 101,
             "num_samples": 50_000,
             "loss": 1.1,
-            "top1": hardware_top1 - 0.05 * index,
+            "top1": hardware_top1,
             "top5": 92.0,
         }
-        for index, seed in enumerate((11, 17, 23, 29, 31))
     ]
     with (run_dir / "hardware_seed_metrics.csv").open(
         "w", newline="", encoding="utf-8"
@@ -104,7 +103,7 @@ def test_collect_and_aggregate_never_pool_execution_graphs(tmp_path):
     assert len(aggregates) == 2
     generic = next(row for row in aggregates if row["aimc_datapath"] == "generic_tile")
     assert generic["software_seed_count"] == 2
-    assert generic["hardware_evaluation_count"] == 10
+    assert generic["hardware_evaluation_count"] == 2
     assert generic["near_baseline_candidate"] is True
     assert generic["formal_claim_ready"] is False
 
@@ -141,6 +140,22 @@ def test_collect_rejects_dirty_reevaluation_provenance(tmp_path):
     row = summarize_formal_vision_qat.collect_runs(tmp_path)[0]
 
     assert row["clean_git_provenance"] is False
+    assert row["near_baseline_candidate"] is False
+
+
+def test_collect_rejects_an_undeclared_deterministic_hardware_seed(tmp_path):
+    _write_run(tmp_path, "run", software_seed=0, datapath="generic_tile")
+    hardware_path = tmp_path / "run/hardware_seed_metrics.csv"
+    rows = list(csv.DictReader(hardware_path.open(encoding="utf-8", newline="")))
+    rows[0]["hardware_seed"] = "999"
+    with hardware_path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    row = summarize_formal_vision_qat.collect_runs(tmp_path)[0]
+
+    assert row["hardware_seed_set"] == (999,)
     assert row["near_baseline_candidate"] is False
 
 
@@ -216,6 +231,7 @@ def test_complete_four_model_matrix_is_required_for_paper_claim_gate(tmp_path):
     assert gates["observed_required_aggregate_rows"] == 16
     assert gates["formal_matrix_complete"] is True
     assert gates["primary_method_gain_gate"] is True
+    assert gates["primary_method_noninferiority_gate"] is True
     assert gates["primary_full_precision_gate"] is True
     assert gates["transfer_matrix_complete"] is True
     assert gates["paper_claim_ready"] is True
@@ -228,3 +244,46 @@ def test_complete_four_model_matrix_is_required_for_paper_claim_gate(tmp_path):
     incomplete_gates = summarize_formal_vision_qat.evaluate_claim_gates(incomplete)
     assert incomplete_gates["formal_matrix_complete"] is False
     assert incomplete_gates["paper_claim_ready"] is False
+
+
+def test_paper_gate_does_not_require_an_unpromised_strict_baseline_win(tmp_path):
+    models = {
+        "ResNet-50": "/models/resnet-50",
+        "DeiT-Small": "/models/deit-small-patch16-224",
+        "ResNet-18": "/models/resnet-18",
+        "Swin-Tiny": "/models/swin-tiny-patch4-window7-224",
+    }
+    methods = (
+        "layer_output_qat",
+        "vanilla_graph_qat",
+        "raoq_g",
+        "gec_qat",
+    )
+    scores = {
+        "layer_output_qat": 74.8,
+        "vanilla_graph_qat": 75.1,
+        "raoq_g": 75.2,
+        "gec_qat": 75.0,
+    }
+    for model, model_path in models.items():
+        for method in methods:
+            for seed in (0, 1, 2):
+                _write_run(
+                    tmp_path,
+                    f"{model}-{method}-s{seed}",
+                    software_seed=seed,
+                    datapath="generic_tile",
+                    model_path=model_path,
+                    method_id=method,
+                    hardware_top1=scores[method],
+                )
+
+    aggregates = summarize_formal_vision_qat.aggregate_runs(
+        summarize_formal_vision_qat.collect_runs(tmp_path)
+    )
+    gates = summarize_formal_vision_qat.evaluate_claim_gates(aggregates)
+
+    assert gates["primary_method_gain_gate"] is False
+    assert gates["primary_method_noninferiority_gate"] is True
+    assert gates["primary_full_precision_gate"] is True
+    assert gates["paper_claim_ready"] is True

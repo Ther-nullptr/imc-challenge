@@ -30,32 +30,38 @@ conversion, write $p_t/\Delta=k_t+r_t$ with integer $k_t$ and
 $r_t\in[0,1)$. The error is $-\Delta r_t\in(-\Delta,0]$; uniform residuals
 give mean aggregate error $-T\Delta/2$.
 
-\paragraph{Four-path identity and feasible bound.}
+\paragraph{Four-path cross-entropy identity.}
 Add and subtract $\mathcal{R}_A$ and $\mathcal{R}_Q$ from
 $\mathcal{R}_G-\mathcal{R}_B$. This proves
-$\mathcal{R}_G-\mathcal{R}_B=\Delta_A+\Delta_Q+\Delta_G$. If all three
-constraints in Eq.~\eqref{eq:gec-program} hold, summing their inequalities
-immediately gives Eq.~\eqref{eq:baseline-risk-bound}. The statement is
-deterministic for any matched empirical dataset as well as for population
-risks.
+$\mathcal{R}_G-\mathcal{R}_B=\Delta_A+\Delta_Q+\Delta_G$. This identity is
+reported to localize cross-entropy changes. It does not order top-1 accuracy
+and is not the constraint in Eq.~\eqref{eq:gec-program}.
 
-\paragraph{Lagrangian gradient cancellation.}
-Expand Eq.~\eqref{eq:gec-objective} using
-Eq.~\eqref{eq:path-excesses}. Since $\mathcal{R}_B$ and
-$\varepsilon_j$ are constant,
+\paragraph{First-error decomposition.}
+If $E_B=1$, the right side of Eq.~\eqref{eq:first-error} is already at least
+one. Otherwise $B$ is correct. If $G$ is also correct, the inequality is
+trivial. If $G$ is wrong, scan the finite sequence $B,A,Q,G$ and select the
+first wrong path. Its predecessor is correct, so at least one adjacent
+transition indicator is one. This proves Eq.~\eqref{eq:first-error}
+pointwise.
+
+\paragraph{Margin upper bound.}
+Condition on $\hat y_s=y$. A harmful destination error has true-class margin
+$m_d\leq0$. Since $\tau_s\geq\kappa>0$,
 \[
-\nabla\mathcal{L}_{\mathrm{GEC}}
-=(1+\lambda_G)\nabla\mathcal{R}_G
-+(\lambda_Q-\lambda_G)\nabla\mathcal{R}_Q
-+(\lambda_A-\lambda_Q)\nabla\mathcal{R}_A.
+\phi_{s\rightarrow d}
+=\frac{[\tau_s-m_d]_+}{\tau_s}
+\geq\frac{\tau_s}{\tau_s}=1.
 \]
-Equal multipliers cancel both intermediate gradients. This proof requires
-gradients through both endpoints of each learned adjacent difference, which is
-why the loss-excess implementation does not detach the preceding path.
+Thus the conditional harmful-flip probability is at most
+$\mathcal{C}_{s\rightarrow d}$. Its joint probability is no larger because
+$\Pr(\hat y_s=y)\leq1$. Taking expectations in
+Eq.~\eqref{eq:first-error} and applying the three feasibility inequalities
+gives Eq.~\eqref{eq:baseline-error-bound}.
 
 \paragraph{Projected dual update.}
 For fixed primal parameters, the derivative of the Lagrangian with respect to
-$\lambda_j$ is $\Delta_j-\varepsilon_j$. A gradient-ascent step followed by
+$\lambda_j$ is $\mathcal{C}_j-\varepsilon_j$. A gradient-ascent step followed by
 projection onto $[0,\lambda_{\max}]$ gives Eq.~\eqref{eq:dual-update}. The
 projection preserves nonnegativity and bounds noisy minibatch updates. It does
 not provide a convergence guarantee for the nonconvex STE problem.

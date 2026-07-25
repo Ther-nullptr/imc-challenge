@@ -39,7 +39,7 @@ from imc_challenge.qat import (
 from imc_challenge.trace import RunTrace, sha256_file
 
 
-EVALUATION_REVISION = "vision_direct_hardware_multiseed_v2"
+EVALUATION_REVISION = "vision_direct_hardware_seed_protocol_v3"
 
 
 @dataclass(frozen=True)

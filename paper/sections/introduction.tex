@@ -33,14 +33,16 @@ and inference uses neither clean-layer bypass nor nonlinear compensation.
 
 Graph-exact training still leaves a second problem. Hardware task loss can
 improve while learned weights drift away from the full-precision checkpoint,
-or while operand quantization degrades a Clean-Q control. A single fixed
-regularization weight cannot indicate which part of this path is currently
-violating the accuracy budget, and its scale is model dependent. We therefore
-propose Graph-Exact Constrained QAT (GEC-QAT). It evaluates Base-FP,
+or while operand quantization degrades a Clean-Q control. Cross-entropy can
+decrease even when top-1 accuracy falls, so signed loss excess is not a
+decision-preservation guarantee. A single fixed regularization weight also
+cannot indicate which path segment is violating the accuracy budget. We
+therefore propose Graph-Exact Constrained QAT (GEC-QAT). It evaluates Base-FP,
 Adapted-FP, Clean-Q, and hardware paths on matched samples, minimizes hardware
-task loss, and constrains each adjacent loss increase. Projected dual ascent
-raises pressure only on a violated path segment. The three constraints
-telescope, so their sum directly controls the hardware loss gap to Base-FP.
+task loss, and constrains a margin upper bound on each adjacent
+correct-to-wrong transition. Projected dual ascent raises pressure only on a
+violated path segment. A first-error decomposition converts the three
+constraints into a direct bound on hardware error relative to Base-FP.
 
 Our scope relative to prior work is deliberate. PIM-QAT and ColumnQuant already
 establish decomposition-aware and partial-sum QAT
@@ -57,8 +59,9 @@ The paper makes three scoped contributions:
 completed-layer ADC surrogate differs from physical partial-sum conversion in
 forward values, saturation opportunities, and end-to-end task gradients.
 \item We introduce GEC-QAT, a projected primal-dual method whose three
-adjacent task-loss constraints audit and control adaptation, operand
-quantization, and ADC-graph degradation without fixed path penalties.
+decision-aligned constraints upper-bound harmful transitions caused by
+adaptation, operand quantization, and the ADC graph without fixed path
+penalties.
 \item We provide reference-equivalent vectorized CUDA operators and a locked
 full-data ImageNet protocol that applies every direct method to two CNNs and
 two vision Transformers, with RAOQ-G as the strong prior baseline.

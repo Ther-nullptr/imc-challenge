@@ -1,6 +1,6 @@
 {
-  "schema_version": 2,
-  "matrix_id": "challenge-vision-formal-v2",
+  "schema_version": 3,
+  "matrix_id": "challenge-vision-formal-v3",
   "track": "challenge",
   "results_root": "results/challenge",
   "evidence_stage": "formal",
@@ -35,6 +35,7 @@
       104,
       105
     ],
+    "seed_invariant_hardware": false,
     "minimum_mapped_mac_coverage": 1.0,
     "required_mapped_mac_coverage": 1.0,
     "required_mapped_operator_coverage": 1.0,
@@ -81,7 +82,11 @@
         "method_id": "calibrated_ptq",
         "noise_profile": "ideal_adc",
         "training_graph": "none",
-        "noise_domain": "control"
+        "noise_domain": "control",
+        "hardware_evaluation_seeds": [
+          101
+        ],
+        "seed_invariant_hardware": true
       },
       {
         "method_id": "calibrated_ptq",
@@ -93,13 +98,21 @@
         "method_id": "calibrated_ptq",
         "noise_profile": "cubic_response",
         "training_graph": "none",
-        "noise_domain": "continuous"
+        "noise_domain": "continuous",
+        "hardware_evaluation_seeds": [
+          101
+        ],
+        "seed_invariant_hardware": true
       },
       {
         "method_id": "calibrated_ptq",
         "noise_profile": "ir_drop",
         "training_graph": "none",
-        "noise_domain": "continuous"
+        "noise_domain": "continuous",
+        "hardware_evaluation_seeds": [
+          101
+        ],
+        "seed_invariant_hardware": true
       },
       {
         "method_id": "calibrated_ptq",
