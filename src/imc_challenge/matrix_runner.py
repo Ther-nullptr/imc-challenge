@@ -34,6 +34,7 @@ _COMMAND_METADATA_FIELDS = {
     "required_mapped_mac_coverage",
     "required_mapped_operator_coverage",
     "adc_bits_by_layer",
+    "correctness_gate",
 }
 _COMMAND_ALIASES = {
     "software_seed": "seed",
@@ -199,6 +200,24 @@ def execute_matrix(
             f"Expected track={expected_track}, got track={matrix.get('track')}"
         )
     plans = plan_matrix(matrix_path)
+    if matrix.get("track") == "paper" and matrix.get("evidence_stage") == "formal":
+        from .correctness_gate import validate_correctness_gate
+
+        validated_contracts: set[tuple[str, object, object]] = set()
+        for plan in plans:
+            contract = (
+                str(plan.row.get("correctness_gate", "")),
+                plan.row.get("adc_bits"),
+                plan.row.get("adc_rounding"),
+            )
+            if contract in validated_contracts:
+                continue
+            validate_correctness_gate(
+                contract[0],
+                root=Path.cwd(),
+                row=plan.row,
+            )
+            validated_contracts.add(contract)
     counts = {
         "planned": len(plans),
         "completed": 0,

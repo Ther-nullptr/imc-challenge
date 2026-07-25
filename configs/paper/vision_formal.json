@@ -14,6 +14,7 @@
     "input_bits": 8,
     "weight_bits": 8,
     "adc_mode": "fixed",
+    "adc_rounding": "floor",
     "adc_range_model": "mapped",
     "adc_hardware_k": 3.0,
     "tile_rows": 128,
@@ -31,6 +32,7 @@
     "batch_size": 64,
     "required_mapped_mac_coverage": 1.0,
     "required_mapped_operator_coverage": 1.0,
+    "correctness_gate": "results/paper/correctness_gate.json",
     "device": "cuda"
   },
   "axes": {

@@ -14,6 +14,7 @@
     "input_bits": 8,
     "weight_bits": 8,
     "adc_mode": "fixed",
+    "adc_rounding": "floor",
     "adc_range_model": "mapped",
     "adc_hardware_k": 3.0,
     "tile_rows": 128,
