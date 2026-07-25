@@ -49,3 +49,9 @@ accuracy or architecture-family claims. The formal matrix uses complete
 declared training and validation data, at least three software seeds, and at
 least five direct hardware-noise states per checkpoint. A family-level
 interaction requires at least two audited models in each family.
+
+Every CNN and ViT number in the final comparison tables must come from complete
+ImageNet validation. Every learned mitigation or QAT row must also use the
+complete declared ImageNet training schedule. Pilot rows may appear only in an
+engineering appendix labeled diagnostic; they cannot fill a missing formal
+cell, select the reported winner, or be averaged with full-data results.
