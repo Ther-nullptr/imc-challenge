@@ -164,6 +164,32 @@ def test_reconstruct_qat_config_preserves_generic_execution_graph(tmp_path):
     assert config.tile_rows == 128
 
 
+def test_reevaluation_replaces_training_surrogate_with_physical_adc_graph(tmp_path):
+    source_dir = tmp_path / "source"
+    _write_source_run(source_dir)
+    config_path = source_dir / "config.json"
+    source_config = json.loads(config_path.read_text(encoding="utf-8"))
+    source_config["effective_hardware_config"]["adc_placement"] = "layer_output"
+    config_path.write_text(json.dumps(source_config), encoding="utf-8")
+    source = reevaluate_imagenet_qat_checkpoint.load_source_run(source_dir)
+
+    deployment = reevaluate_imagenet_qat_checkpoint.deployment_qat_config(
+        source.config,
+        adc_placement="physical_partial_sum",
+    )
+
+    assert source.config["effective_hardware_config"]["adc_placement"] == "layer_output"
+    assert deployment.adc_placement == "physical_partial_sum"
+
+
+def test_reevaluation_parser_defaults_to_physical_partial_sum_adc():
+    args = reevaluate_imagenet_qat_checkpoint.build_argparser().parse_args(
+        ["/tmp/source"]
+    )
+
+    assert args.deployment_adc_placement == "physical_partial_sum"
+
+
 def test_summarize_hardware_rows_reports_mean_std_and_worst_seed():
     rows = [
         {"hardware_seed": 11, "loss": 1.2, "top1": 74.0, "top5": 91.0},

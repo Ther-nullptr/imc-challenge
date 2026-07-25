@@ -43,9 +43,22 @@ def test_cli_is_training_calibration_only():
     parser = profile_imagenet_distributions.build_argparser()
 
     args = parser.parse_args([])
+    profile_imagenet_distributions.validate_data_protocol(args)
 
     assert args.split == "train_calibration"
+    assert args.calibration_limit == 2048
     assert not any(action.dest == "val_root" for action in parser._actions)
+
+
+def test_formal_distribution_profile_forbids_a_training_subset():
+    parser = profile_imagenet_distributions.build_argparser()
+    formal = parser.parse_args(["--formal-full-data", "--calibration-limit", "2048"])
+
+    with pytest.raises(ValueError, match="complete ImageNet training split"):
+        profile_imagenet_distributions.validate_data_protocol(formal)
+
+    complete = parser.parse_args(["--formal-full-data", "--calibration-limit", "none"])
+    assert profile_imagenet_distributions.validate_data_protocol(complete) is None
 
 
 def test_weight_profile_has_one_row_per_eligible_module():
@@ -76,7 +89,7 @@ def test_activation_hooks_capture_names_types_and_remove_themselves():
     assert before == after
     assert [row["layer_name"] for row in rows] == ["conv", "head"]
     assert [row["module_type"] for row in rows] == ["Conv2d", "Linear"]
-    assert all(row["tensor_kind"] == "activation" for row in rows)
+    assert all(row["tensor_kind"] == "activation_input" for row in rows)
     assert rows[0]["channel_range_cv"] is not None
 
 
@@ -90,7 +103,7 @@ def test_activation_sampling_is_bounded_and_deterministic():
 
     assert first == second
     assert all(row["num_values"] <= 17 for row in first)
-    assert first[0]["num_values_seen"] == 7 * 2 * 8 * 8
+    assert first[0]["num_values_seen"] == 7 * 1 * 8 * 8
     assert first[0]["num_observations"] == 2
 
 

@@ -66,7 +66,94 @@ def test_formal_matrices_declare_full_data_and_repeated_seeds():
         assert base["val_limit"] is None
         assert base["formal_full_data"] is True
         assert len(axes["software_seed"]) >= 3
-        assert len(axes["hardware_seed"]) >= 5
+        assert len(base["hardware_evaluation_seeds"]) >= 5
+        assert "hardware_seed" not in axes
+
+
+def test_paper_formal_matrix_is_full_data_without_hardware_seed_training_product():
+    matrix = _load_json("configs/paper/vision_formal.json")
+    rows = expand_matrix(matrix)
+    groups: dict[tuple[str, str], set[int]] = {}
+    for row in rows:
+        groups.setdefault(
+            (str(row["model_id"]), str(row["method_id"])),
+            set(),
+        ).add(int(row["software_seed"]))
+
+    assert matrix["script"] == "scripts/run_formal_imagenet_case.py"
+    assert len(rows) == 48
+    assert {model for model, _method in groups} == {
+        "resnet50",
+        "deit_small",
+        "resnet18",
+        "swin_tiny",
+    }
+    assert {method for _model, method in groups} == {
+        "layer_output_qat",
+        "vanilla_graph_qat",
+        "raoq_g",
+        "gec_qat",
+    }
+    assert all(seeds == {0, 1, 2} for seeds in groups.values())
+    assert all("hardware_seed" not in row for row in rows)
+    assert all(row["train_limit"] is None for row in rows)
+    assert all(row["val_limit"] is None for row in rows)
+
+
+def test_challenge_formal_matrix_covers_two_cnns_and_two_vits_on_full_data():
+    matrix = _load_json("configs/challenge/vision_formal.json")
+    rows = expand_matrix(matrix)
+
+    assert matrix["script"] == "scripts/run_formal_challenge_case.py"
+    assert len(rows) == 84
+    assert {str(row["model_id"]) for row in rows} == {
+        "resnet50",
+        "deit_small",
+        "resnet18",
+        "swin_tiny",
+    }
+    families = {str(row["model_id"]): str(row["architecture_family"]) for row in rows}
+    assert list(families.values()).count("cnn") == 2
+    assert list(families.values()).count("vit") == 2
+    assert {(str(row["method_id"]), str(row["noise_profile"])) for row in rows} == {
+        ("calibrated_ptq", "ideal_adc"),
+        ("calibrated_ptq", "adc_code_noise"),
+        ("calibrated_ptq", "cubic_response"),
+        ("calibrated_ptq", "ir_drop"),
+        ("calibrated_ptq", "programming_variation"),
+        ("calibrated_ptq", "combined_aimc"),
+        ("noise_aware_qat", "combined_aimc"),
+    }
+    protocols_by_model = {
+        model_id: {
+            (str(row["method_id"]), str(row["noise_profile"]))
+            for row in rows
+            if str(row["model_id"]) == model_id
+        }
+        for model_id in {str(row["model_id"]) for row in rows}
+    }
+    assert all(len(protocols) == 7 for protocols in protocols_by_model.values())
+    assert all(row["train_limit"] is None for row in rows)
+    assert all(row["val_limit"] is None for row in rows)
+    assert all(row["formal_full_data"] is True for row in rows)
+
+
+def test_challenge_distribution_matrix_profiles_all_four_full_training_sets():
+    matrix = _load_json("configs/challenge/distribution_formal.json")
+    rows = expand_matrix(matrix)
+
+    assert matrix["script"] == "scripts/profile_imagenet_distributions.py"
+    assert len(rows) == 4
+    assert {str(row["model_id"]) for row in rows} == {
+        "resnet50",
+        "deit_small",
+        "resnet18",
+        "swin_tiny",
+    }
+    assert all(row["formal_full_data"] is True for row in rows)
+    assert all(row["calibration_limit"] is None for row in rows)
+    assert all(row["train_root"] == "/data/ImageNet/train" for row in rows)
+    assert all(row["train_label_file"] == "/data/ImageNet/train.txt" for row in rows)
 
 
 def test_claim_matrices_have_unique_ids_and_required_fields():
@@ -116,6 +203,12 @@ def test_manuscript_is_narrowed_to_generic_graph_exact_vision_qat():
     )
 
     assert "generic tiled" in sections["abstract"].lower()
+    assert "Graph-Exact Constrained QAT" in sections["abstract"]
+    assert "GEC-QAT" in sections["method"]
+    assert "GEM-QAT" not in source
+    assert "nearest conversion" in sections["problem"]
+    assert r"\lambda_j^{k+1}" in sections["method"]
+    assert r"\mathcal{R}_G(\theta)-\mathcal{R}_B" in sections["analysis"]
     assert r"\sum_t Q_{\mathrm{ADC}}" in sections["analysis"]
     assert forbidden.search(source) is None
     assert "raoq" in source.lower()

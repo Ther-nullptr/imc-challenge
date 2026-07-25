@@ -1,3 +1,4 @@
+import copy
 from dataclasses import replace
 
 import pytest
@@ -492,6 +493,10 @@ def test_boundary_layers_remain_quantized_but_use_the_digital_path():
         "digital",
     ]
     assert all(row["weight_quantizer"] == "lsq_plus" for row in contract["rows"])
+    assert contract["schema_version"] == 4
+    assert all(
+        row["adc_placement"] == "physical_partial_sum" for row in contract["rows"]
+    )
 
 
 def test_raoq_learnable_affine_parameters_initialize_and_enter_contract():
@@ -1269,6 +1274,76 @@ def test_qat_linear_quantizes_each_tile_once_and_adds_bias_digitally():
     assert not torch.allclose(output, torch.tensor([[1.0]]))
 
 
+def test_layer_output_adc_changes_only_conversion_placement_and_keeps_bias_digital():
+    physical_layer = nn.Linear(2, 1, bias=True)
+    with torch.no_grad():
+        physical_layer.weight.fill_(1.0)
+        physical_layer.bias.fill_(0.25)
+    output_layer = copy.deepcopy(physical_layer)
+    common = {
+        "input_bits": 8,
+        "weight_bits": 8,
+        "backend": "aimc",
+        "tile_rows": 1,
+        "adc_bits": 3,
+        "adc_mode": "fixed",
+        "adc_step": 1.0,
+        "fast_ops": False,
+    }
+    physical = QATWrapper(
+        physical_layer,
+        QATConfig(**common, adc_placement="physical_partial_sum"),
+        "physical",
+    ).eval()
+    surrogate = QATWrapper(
+        output_layer,
+        QATConfig(**common, adc_placement="layer_output"),
+        "surrogate",
+    ).eval()
+    inputs = torch.tensor([[0.8, -0.2]])
+
+    physical_output = physical(inputs)
+    surrogate_output = surrogate(inputs)
+
+    assert physical_output.item() == pytest.approx(1.25)
+    assert surrogate_output.item() == pytest.approx(0.25)
+
+
+def test_layer_output_conv_adc_scales_range_by_tile_count_and_keeps_bias_digital():
+    physical_layer = nn.Conv2d(2, 1, kernel_size=1, bias=True)
+    with torch.no_grad():
+        physical_layer.weight.fill_(1.0)
+        physical_layer.bias.fill_(0.25)
+    output_layer = copy.deepcopy(physical_layer)
+    common = {
+        "input_bits": 8,
+        "weight_bits": 8,
+        "backend": "aimc",
+        "tile_rows": 1,
+        "adc_bits": 3,
+        "adc_mode": "fixed",
+        "adc_step": 1.0,
+        "fast_ops": False,
+    }
+    physical = QATWrapper(
+        physical_layer,
+        QATConfig(**common, adc_placement="physical_partial_sum"),
+        "physical",
+    ).eval()
+    surrogate = QATWrapper(
+        output_layer,
+        QATConfig(**common, adc_placement="layer_output"),
+        "surrogate",
+    ).eval()
+    inputs = torch.tensor([[[[0.8]], [[-0.2]]]])
+
+    physical_output = physical(inputs)
+    surrogate_output = surrogate(inputs)
+
+    assert physical_output.item() == pytest.approx(1.25)
+    assert surrogate_output.item() == pytest.approx(0.25)
+
+
 def test_static_input_range_is_calibrated_once_and_reused_across_batches():
     layer = nn.Linear(3, 1, bias=False)
     with torch.no_grad():
@@ -1440,6 +1515,163 @@ def test_generic_qat_detaches_hardware_graph_and_keeps_linear_ste(monkeypatch):
     assert observed["grad_enabled"] is False
     output.sum().backward()
     assert x.grad is not None and torch.count_nonzero(x.grad) > 0
+    assert layer.weight.grad is not None and torch.count_nonzero(layer.weight.grad) > 0
+
+
+def test_generic_qat_detaches_hardware_graph_and_keeps_conv_ste(monkeypatch):
+    observed = {}
+
+    def fake_hardware_forward(x, weight, bias, cfg, **kwargs):
+        observed["grad_enabled"] = torch.is_grad_enabled()
+        observed["hardware"] = (
+            F.conv2d(
+                x,
+                weight,
+                bias,
+                kwargs["stride"],
+                kwargs["padding"],
+                kwargs["dilation"],
+                kwargs["groups"],
+            ).detach()
+            + 2.0
+        )
+        return observed["hardware"]
+
+    monkeypatch.setattr(qat_module, "analog_tile_conv2d", fake_hardware_forward)
+    layer = nn.Conv2d(3, 4, kernel_size=3, padding=1, bias=True)
+    wrapper = QATWrapper(
+        layer,
+        QATConfig(
+            backend="aimc",
+            aimc_datapath="generic_tile",
+            adc_placement="physical_partial_sum",
+            adc_bits=6,
+            adc_mode="fixed",
+            adc_clip=4.0,
+            alpha=0.0,
+            ir_drop=0.0,
+        ),
+        "conv",
+    )
+    inputs = torch.randn(2, 3, 5, 5, requires_grad=True)
+
+    output = wrapper(inputs)
+
+    assert torch.equal(output, observed["hardware"])
+    assert observed["grad_enabled"] is False
+    output.sum().backward()
+    assert inputs.grad is not None and torch.count_nonzero(inputs.grad) > 0
+    assert layer.weight.grad is not None and torch.count_nonzero(layer.weight.grad) > 0
+
+
+def test_noisy_continuous_linear_uses_detached_hardware_and_adc_free_surrogate(
+    monkeypatch,
+):
+    calls = []
+    hardware_output = None
+
+    def fake_hardware_forward(x, weight, bias, cfg, **kwargs):
+        nonlocal hardware_output
+        calls.append(
+            (
+                torch.is_grad_enabled(),
+                cfg.adc_bits,
+                cfg.alpha,
+                cfg.ir_drop,
+                cfg.adc_inl_std_lsb,
+                cfg.noise_std,
+            )
+        )
+        base = F.linear(x, weight, bias)
+        if not torch.is_grad_enabled():
+            hardware_output = base.detach() + 2.0
+            return hardware_output
+        return base
+
+    monkeypatch.setattr(qat_module, "analog_tile_linear", fake_hardware_forward)
+    layer = nn.Linear(3, 2, bias=True)
+    wrapper = QATWrapper(
+        layer,
+        QATConfig(
+            backend="aimc",
+            aimc_datapath="generic_tile",
+            adc_placement="physical_partial_sum",
+            adc_bits=6,
+            adc_mode="fixed",
+            adc_clip=4.0,
+            alpha=0.05,
+            ir_drop=0.03,
+            noise_std=0.02,
+            adc_inl_std_lsb=0.5,
+        ),
+        "linear",
+    )
+    inputs = torch.randn(2, 3, requires_grad=True)
+
+    output = wrapper(inputs)
+
+    assert calls == [
+        (False, 6, 0.05, 0.03, 0.5, 0.02),
+        (True, None, 0.05, 0.03, 0.0, 0.0),
+    ]
+    assert torch.equal(output, hardware_output)
+    output.sum().backward()
+    assert inputs.grad is not None and torch.count_nonzero(inputs.grad) > 0
+    assert layer.weight.grad is not None and torch.count_nonzero(layer.weight.grad) > 0
+
+
+def test_noisy_continuous_conv_uses_detached_hardware_and_adc_free_surrogate(
+    monkeypatch,
+):
+    calls = []
+    hardware_output = None
+
+    def fake_hardware_forward(x, weight, bias, cfg, **kwargs):
+        nonlocal hardware_output
+        calls.append((torch.is_grad_enabled(), cfg.adc_bits, cfg.alpha, cfg.ir_drop))
+        base = F.conv2d(
+            x,
+            weight,
+            bias,
+            kwargs["stride"],
+            kwargs["padding"],
+            kwargs["dilation"],
+            kwargs["groups"],
+        )
+        if not torch.is_grad_enabled():
+            hardware_output = base.detach() + 2.0
+            return hardware_output
+        return base
+
+    monkeypatch.setattr(qat_module, "analog_tile_conv2d", fake_hardware_forward)
+    layer = nn.Conv2d(3, 4, kernel_size=3, padding=1, bias=True)
+    wrapper = QATWrapper(
+        layer,
+        QATConfig(
+            backend="aimc",
+            aimc_datapath="generic_tile",
+            adc_placement="physical_partial_sum",
+            adc_bits=6,
+            adc_mode="fixed",
+            adc_clip=4.0,
+            alpha=0.05,
+            ir_drop=0.03,
+            adc_inl_std_lsb=0.5,
+            adc_read_noise_std_lsb=0.68,
+        ),
+        "conv",
+    )
+    inputs = torch.randn(2, 3, 5, 5, requires_grad=True)
+
+    output = wrapper(inputs)
+
+    assert calls == [
+        (False, 6, 0.05, 0.03),
+        (True, None, 0.05, 0.03),
+    ]
+    assert torch.equal(output, hardware_output)
+    output.sum().backward()
+    assert inputs.grad is not None and torch.count_nonzero(inputs.grad) > 0
     assert layer.weight.grad is not None and torch.count_nonzero(layer.weight.grad) > 0
 
 

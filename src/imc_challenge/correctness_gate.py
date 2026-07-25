@@ -90,8 +90,11 @@ def build_gate_payload(
     git_commit: str | None,
     git_dirty: bool | None,
     diagnostic: bool,
+    adc_rounding: str = "floor",
     source_paths: Sequence[str] | None = None,
 ) -> dict[str, object]:
+    if adc_rounding not in {"nearest", "floor"}:
+        raise ValueError(f"unsupported ADC rounding: {adc_rounding}")
     manifest = _source_manifest(root, source_paths)
     fingerprint = compute_source_fingerprint(root, source_paths)
     return {
@@ -106,7 +109,7 @@ def build_gate_payload(
         "adc_contract": {
             "codebook": "signed_uniform_saturating",
             "supported_bits": [4, 6, 8],
-            "rounding": "floor",
+            "rounding": adc_rounding,
             "range_lifecycle": "fixed_after_training_calibration",
         },
         "supported_mapped_operators": ["Conv2d", "Linear"],

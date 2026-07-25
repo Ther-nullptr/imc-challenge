@@ -24,6 +24,11 @@ def build_argparser() -> argparse.ArgumentParser:
     parser.add_argument("--track", choices=["paper"], default="paper")
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--adc-rounding",
+        choices=["nearest", "floor"],
+        default="nearest",
+    )
     parser.add_argument("--diagnostic", action="store_true")
     parser.add_argument("--skip-cpu", action="store_true")
     parser.add_argument("--skip-cuda", action="store_true")
@@ -100,14 +105,17 @@ def _git_state(root: Path) -> tuple[str | None, bool | None]:
 
 
 def _build_parity_result(
-    command_result: dict[str, object], parity_path: Path
+    command_result: dict[str, object],
+    parity_path: Path,
+    *,
+    adc_rounding: str,
 ) -> dict[str, object]:
     if command_result["status"] != "passed":
         return {
             "status": "failed",
             "implementation": "generic_tile",
             "device": "cuda",
-            "adc_rounding": "floor",
+            "adc_rounding": adc_rounding,
             "reason": "CUDA parity command failed.",
         }
     try:
@@ -117,7 +125,7 @@ def _build_parity_result(
             "status": "failed",
             "implementation": "generic_tile",
             "device": "cuda",
-            "adc_rounding": "floor",
+            "adc_rounding": adc_rounding,
             "reason": f"Parity artifact is invalid: {exc}",
         }
     return {
@@ -171,7 +179,7 @@ def main() -> None:
             "status": "unavailable",
             "implementation": "generic_tile",
             "device": "cuda",
-            "adc_rounding": "floor",
+            "adc_rounding": args.adc_rounding,
             "reason": "Skipped by --skip-cuda",
         }
     else:
@@ -217,7 +225,7 @@ def main() -> None:
                 "--adc-step",
                 "0.125",
                 "--adc-rounding",
-                "floor",
+                args.adc_rounding,
                 "--alpha",
                 "0.1",
                 "--warmup",
@@ -233,7 +241,11 @@ def main() -> None:
             env_overrides={"PYTHONPATH": pythonpath},
         )
         command_results.append(cuda_result)
-        parity_result = _build_parity_result(cuda_result, parity_path)
+        parity_result = _build_parity_result(
+            cuda_result,
+            parity_path,
+            adc_rounding=args.adc_rounding,
+        )
 
     git_commit, git_dirty = _git_state(root)
     payload = build_gate_payload(
@@ -242,6 +254,7 @@ def main() -> None:
         git_commit=git_commit,
         git_dirty=git_dirty,
         diagnostic=args.diagnostic,
+        adc_rounding=args.adc_rounding,
         command_results=command_results,
         parity_result=parity_result,
         external_cross_check={

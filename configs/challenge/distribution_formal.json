@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "matrix_id": "challenge-distribution-formal-v1",
+  "track": "challenge",
+  "results_root": "results/challenge",
+  "evidence_stage": "formal",
+  "evidence_scope": "formal_candidate",
+  "script": "scripts/profile_imagenet_distributions.py",
+  "base": {
+    "task": "imagenet_distribution_profile",
+    "split": "train_calibration",
+    "train_root": "/data/ImageNet/train",
+    "train_label_file": "/data/ImageNet/train.txt",
+    "calibration_limit": null,
+    "formal_full_data": true,
+    "seed": 0,
+    "num_workers": 8,
+    "max_weight_values_per_layer": 262144,
+    "max_activation_values_per_layer": 65536,
+    "manifest_limit": 128,
+    "device": "cuda"
+  },
+  "axes": {
+    "model": [
+      {
+        "model_id": "resnet50",
+        "model_path": "/home/wyj24/models/resnet-50",
+        "architecture_family": "cnn",
+        "batch_size": 192
+      },
+      {
+        "model_id": "deit_small",
+        "model_path": "/home/wyj24/models/deit-small-patch16-224",
+        "architecture_family": "vit",
+        "batch_size": 128
+      },
+      {
+        "model_id": "resnet18",
+        "model_path": "/home/wyj24/models/resnet-18",
+        "architecture_family": "cnn",
+        "batch_size": 256
+      },
+      {
+        "model_id": "swin_tiny",
+        "model_path": "/home/wyj24/models/swin-tiny-patch4-window7-224",
+        "architecture_family": "vit",
+        "batch_size": 96
+      }
+    ]
+  }
+}

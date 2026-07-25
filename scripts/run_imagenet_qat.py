@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, replace
 from itertools import islice
 import math
@@ -183,6 +184,12 @@ def build_argparser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--adc-range-model", choices=["absolute", "mapped"], default="absolute"
     )
+    parser.add_argument(
+        "--adc-placement",
+        choices=["physical_partial_sum", "layer_output"],
+        default="physical_partial_sum",
+        help="Place ADC conversion at every physical tile or after the completed operator.",
+    )
     parser.add_argument("--alpha", type=float, default=0.0)
     parser.add_argument("--noise-std", type=float, default=0.0)
     parser.add_argument("--ir-drop", type=float, default=0.0)
@@ -238,11 +245,38 @@ def build_argparser() -> argparse.ArgumentParser:
         help="Comma-separated regex patterns for layers kept on a high-SNR/digital path.",
     )
     parser.add_argument("--epochs", type=int, default=1)
+    parser.add_argument(
+        "--validation-frequency",
+        type=int,
+        default=1,
+        help="Validate every N epochs; zero validates only the final epoch.",
+    )
+    parser.add_argument(
+        "--training-amp-dtype",
+        choices=["none", "bfloat16"],
+        default="none",
+        help="Autocast training forwards only; calibration and evaluation remain FP32.",
+    )
+    parser.add_argument(
+        "--training-module-mode",
+        choices=["train", "eval"],
+        default="train",
+        help=(
+            "Module mode used during parameter updates. The eval option freezes "
+            "BatchNorm statistics and disables dropout while retaining gradients."
+        ),
+    )
     parser.add_argument("--train-limit", type=int, default=None)
     parser.add_argument("--val-limit", type=int, default=None)
     parser.add_argument("--formal-full-data", action="store_true")
     parser.add_argument("--manifest-limit", type=int, default=128)
     parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument(
+        "--calibration-batch-size",
+        type=int,
+        default=None,
+        help="Batch size for all calibration passes; defaults to --batch-size.",
+    )
     parser.add_argument("--num-workers", type=int, default=2)
     parser.add_argument("--lr", type=float, default=5e-5)
     parser.add_argument("--weight-scale-lr-factor", type=float, default=1.0)
@@ -324,6 +358,15 @@ def build_argparser() -> argparse.ArgumentParser:
         help="Comma-separated hardware-state seeds; ADC precision remains fixed.",
     )
     parser.add_argument("--calibrate-adc-gain-shifts", action="store_true")
+    parser.add_argument(
+        "--range-calibration-adc-placement",
+        choices=["primary", "physical_partial_sum"],
+        default="primary",
+        help=(
+            "Calibrate gain shifts on the training graph or force the deployed "
+            "physical partial-sum graph."
+        ),
+    )
     parser.add_argument(
         "--adc-gain-shift-candidates",
         default="-2,-1,0,1,2",
@@ -516,6 +559,49 @@ def make_lr_scheduler(
     raise ValueError(f"unsupported lr scheduler: {name}")
 
 
+def should_run_validation(*, epoch: int, epochs: int, frequency: int) -> bool:
+    if epochs <= 0:
+        raise ValueError("epochs must be positive")
+    if not 0 <= epoch < epochs:
+        raise ValueError("epoch must index the training schedule")
+    if frequency < 0:
+        raise ValueError("validation frequency must be nonnegative")
+    return epoch == epochs - 1 or (frequency > 0 and (epoch + 1) % frequency == 0)
+
+
+def resolve_training_amp_dtype(name: str) -> torch.dtype | None:
+    if name == "none":
+        return None
+    if name == "bfloat16":
+        return torch.bfloat16
+    raise ValueError(f"unsupported training AMP dtype: {name}")
+
+
+def training_autocast(
+    device: torch.device,
+    dtype: torch.dtype | None,
+):
+    if dtype is None:
+        return nullcontext()
+    if device.type != "cuda":
+        raise ValueError("training AMP currently requires a CUDA device")
+    return torch.autocast(device_type="cuda", dtype=dtype)
+
+
+def resolve_calibration_batch_size(
+    training_batch_size: int,
+    calibration_batch_size: int | None,
+) -> int:
+    effective = (
+        training_batch_size
+        if calibration_batch_size is None
+        else calibration_batch_size
+    )
+    if effective <= 0:
+        raise ValueError("calibration batch size must be positive")
+    return effective
+
+
 def distillation_kl(
     student_logits: torch.Tensor,
     teacher_logits: torch.Tensor,
@@ -610,6 +696,7 @@ def make_qat_config(args, alpha: float) -> QATConfig:
         adc_step=args.adc_step,
         adc_hardware_k=args.adc_hardware_k,
         adc_range_model=args.adc_range_model,
+        adc_placement=args.adc_placement,
         backend=args.backend,
         aimc_datapath=args.aimc_datapath,
         generic_implementation=args.generic_implementation,
@@ -673,6 +760,12 @@ def make_qat_config(args, alpha: float) -> QATConfig:
             raise ValueError("Jia BPBS does not use generic RAOQ A-shift semantics")
     if config.raoq_a_shift and config.backend != "aimc":
         raise ValueError("RAOQ A-shift baseline requires backend=aimc")
+    if config.adc_placement == "layer_output" and (
+        config.backend != "aimc" or config.aimc_datapath != "generic_tile"
+    ):
+        raise ValueError(
+            "layer-output ADC placement requires backend=aimc and generic_tile"
+        )
     return config
 
 
@@ -755,16 +848,38 @@ def validate_raoq_protocol(args: argparse.Namespace) -> None:
         raise ValueError("RAOQ ADC stage requires low-bit ADC quantization")
     if args.adc_mode != "fixed":
         raise ValueError("RAOQ ADC stage requires a fixed ADC range")
-    if args.adc_rounding != "floor":
-        raise ValueError("RAOQ ADC stage requires floor-STE ADC quantization")
-    if args.adc_range_model != "mapped" or args.adc_hardware_k is None:
-        raise ValueError("RAOQ ADC stage requires mapped hardware-k ADC ranges")
-    if args.adc_clip is not None or args.adc_step is not None:
-        raise ValueError("RAOQ ADC stage derives range only from hardware k")
-    if not math.isclose(args.adc_hardware_k, 4.0, rel_tol=0.0, abs_tol=1e-12):
-        raise ValueError("RAOQ ADC stage requires the published hardware k=4")
-    if args.raoq_protocol_variant == "published" and args.tile_rows != 512:
-        raise ValueError("published RAOQ ADC stages require 512 physical rows")
+    if args.raoq_protocol_variant == "published":
+        if args.adc_rounding != "floor":
+            raise ValueError("published RAOQ requires floor-STE ADC quantization")
+        if args.adc_range_model != "mapped" or args.adc_hardware_k is None:
+            raise ValueError("published RAOQ requires mapped hardware-k ADC ranges")
+        if args.adc_clip is not None or args.adc_step is not None:
+            raise ValueError("published RAOQ derives range only from hardware k")
+        if not math.isclose(
+            args.adc_hardware_k,
+            4.0,
+            rel_tol=0.0,
+            abs_tol=1e-12,
+        ):
+            raise ValueError("published RAOQ requires hardware k=4")
+        if args.tile_rows != 512:
+            raise ValueError("published RAOQ ADC stages require 512 physical rows")
+        return
+    if args.raoq_protocol_variant != "coverage_matched":
+        raise ValueError(
+            f"unsupported RAOQ protocol variant: {args.raoq_protocol_variant}"
+        )
+    if args.adc_rounding != "nearest":
+        raise ValueError("coverage-matched RAOQ requires nearest ADC rounding")
+    if (
+        args.adc_range_model != "mapped"
+        or args.adc_clip is None
+        or args.adc_hardware_k is not None
+        or args.adc_step is not None
+    ):
+        raise ValueError(
+            "coverage-matched RAOQ requires the shared mapped ADC clip contract"
+        )
 
 
 def validate_range_selection(args: argparse.Namespace) -> None:
@@ -1067,11 +1182,19 @@ def full_precision_qat_config(hardware: QATConfig) -> QATConfig:
     )
 
 
-def range_calibration_hardware_config(hardware: QATConfig) -> QATConfig:
+def range_calibration_hardware_config(
+    hardware: QATConfig,
+    *,
+    adc_placement: str | None = None,
+) -> QATConfig:
     """Keep deterministic hardware response while removing sampled error."""
 
+    placement = hardware.adc_placement if adc_placement is None else adc_placement
+    if placement not in {"physical_partial_sum", "layer_output"}:
+        raise ValueError(f"unsupported range calibration ADC placement: {placement}")
     return replace(
         hardware,
+        adc_placement=placement,
         noise_std=0.0,
         weight_programming_noise_std=0.0,
         bit_flip_prob=0.0,
@@ -1253,6 +1376,7 @@ def compute_multi_state_qat_loss(
     adapted_fp_logits = None
     adapted_path_task_loss = None
     fp_preservation_loss = None
+    fp_path_distribution_loss = None
     fp_constraint = None
     clean_constraint = None
     try:
@@ -1260,14 +1384,17 @@ def compute_multi_state_qat_loss(
             set_qat_config(model, full_precision_qat_config(primary_config))
             restore_rng_state()
             adapted_fp_logits = model(**inputs).logits
-            if fp_preservation_weight or use_path_kl:
-                fp_preservation_loss = compute_qat_loss(
+            if fp_preservation_weight:
+                fp_preservation_loss = distillation_kl(
                     adapted_fp_logits,
-                    labels,
-                    teacher_logits=teacher_logits,
-                    ce_weight=0.0,
-                    distill_weight=1.0,
-                    temperature=temperature,
+                    teacher_logits.detach(),
+                    temperature,
+                )
+            if use_path_kl:
+                fp_path_distribution_loss = distillation_kl(
+                    adapted_fp_logits,
+                    teacher_logits.detach(),
+                    temperature,
                 )
             if use_path_loss_excess:
                 if teacher_logits is None:
@@ -1313,14 +1440,13 @@ def compute_multi_state_qat_loss(
                     if adapted_path_task_loss is None:
                         raise AssertionError("adapted path task loss was not computed")
                     clean_path_task_loss = F.cross_entropy(clean_logits, labels)
-                    clean_constraint = (
-                        clean_path_task_loss - adapted_path_task_loss.detach()
-                    )
+                    clean_constraint = clean_path_task_loss - adapted_path_task_loss
         task_losses = []
         excess_losses = []
         matched_logit_losses = []
         matched_margin_losses = []
         graph_path_constraints = []
+        graph_path_distribution_losses = []
         for hardware_config in hardware_configs:
             set_qat_config(model, hardware_config)
             restore_rng_state()
@@ -1340,10 +1466,20 @@ def compute_multi_state_qat_loss(
                     hardware_logits, labels, reduction="none"
                 )
                 excess_losses.append(hardware_excess(hardware_losses, clean_losses))
-            if matched_logit_weight or use_path_distribution_kl:
+            if matched_logit_weight:
                 if clean_logits is None:
                     raise AssertionError("matched clean logits were not computed")
                 matched_logit_losses.append(
+                    distillation_kl(
+                        hardware_logits,
+                        clean_logits.detach(),
+                        temperature,
+                    )
+                )
+            if use_path_distribution_kl:
+                if clean_logits is None:
+                    raise AssertionError("matched clean logits were not computed")
+                graph_path_distribution_losses.append(
                     distillation_kl(
                         hardware_logits,
                         clean_logits.detach(),
@@ -1354,8 +1490,7 @@ def compute_multi_state_qat_loss(
                 if clean_path_task_loss is None:
                     raise AssertionError("clean path task loss was not computed")
                 graph_path_constraints.append(
-                    F.cross_entropy(hardware_logits, labels)
-                    - clean_path_task_loss.detach()
+                    F.cross_entropy(hardware_logits, labels) - clean_path_task_loss
                 )
             if matched_margin_weight:
                 if clean_logits is None:
@@ -1386,14 +1521,17 @@ def compute_multi_state_qat_loss(
             if clean_constraint is None:
                 raise AssertionError("adaptive path constraints were not computed")
             if path_constraint_metric == "kl":
-                if fp_preservation_loss is None or not matched_logit_losses:
+                if (
+                    fp_path_distribution_loss is None
+                    or not graph_path_distribution_losses
+                ):
                     raise AssertionError("path KL constraints were not computed")
-                fp_constraint = fp_preservation_loss
-                graph_constraint = torch.stack(matched_logit_losses).mean()
+                fp_constraint = fp_path_distribution_loss
+                graph_constraint = torch.stack(graph_path_distribution_losses).mean()
             elif path_constraint_metric == "hybrid":
-                if fp_constraint is None or not matched_logit_losses:
+                if fp_constraint is None or not graph_path_distribution_losses:
                     raise AssertionError("hybrid path constraints were not computed")
-                graph_constraint = torch.stack(matched_logit_losses).mean()
+                graph_constraint = torch.stack(graph_path_distribution_losses).mean()
             else:
                 if fp_constraint is None or not graph_path_constraints:
                     raise AssertionError("path loss constraints were not computed")
@@ -1499,6 +1637,13 @@ def main() -> None:
     validate_adaptive_path_dual(args)
     torch.manual_seed(args.seed)
     device = resolve_device(args.device)
+    training_amp_dtype = resolve_training_amp_dtype(args.training_amp_dtype)
+    calibration_batch_size = resolve_calibration_batch_size(
+        args.batch_size,
+        args.calibration_batch_size,
+    )
+    if training_amp_dtype is not None and device.type != "cuda":
+        raise ValueError("training AMP currently requires a CUDA device")
     model_path = resolve_path(args.model_path)
     processor = AutoImageProcessor.from_pretrained(model_path, local_files_only=True)
 
@@ -1600,6 +1745,7 @@ def main() -> None:
         vars(args)
         | {
             "adc_semantics": adc_semantics,
+            "calibration_batch_size_effective": calibration_batch_size,
             "data_protocol": data_protocol,
             "digital_boundary_layer_names": digital_boundary_layer_names,
             "effective_hardware_config": asdict(primary_qat_config),
@@ -1647,7 +1793,7 @@ def main() -> None:
         )
         input_range_loader = DataLoader(
             input_range_dataset,
-            batch_size=args.batch_size,
+            batch_size=calibration_batch_size,
             shuffle=False,
             num_workers=args.num_workers,
             collate_fn=lambda batch: batch,
@@ -1660,6 +1806,7 @@ def main() -> None:
                 "root": args.train_root,
                 "num_samples": len(input_range_dataset),
                 "max_batches": args.input_range_calibration_batches,
+                "batch_size": calibration_batch_size,
                 "samples": sample_records(
                     input_range_dataset, max_samples=args.manifest_limit
                 ),
@@ -1718,7 +1865,7 @@ def main() -> None:
         )
         raoq_range_loader = DataLoader(
             raoq_range_dataset,
-            batch_size=args.batch_size,
+            batch_size=calibration_batch_size,
             shuffle=False,
             num_workers=args.num_workers,
             collate_fn=lambda batch: batch,
@@ -1731,6 +1878,7 @@ def main() -> None:
                 "root": args.train_root,
                 "num_samples": len(raoq_range_dataset),
                 "max_batches": args.input_range_calibration_batches,
+                "batch_size": calibration_batch_size,
                 "samples": sample_records(
                     raoq_range_dataset, max_samples=args.manifest_limit
                 ),
@@ -1800,7 +1948,7 @@ def main() -> None:
         )
         calibration_loader = DataLoader(
             calibration_dataset,
-            batch_size=args.batch_size,
+            batch_size=calibration_batch_size,
             shuffle=False,
             num_workers=args.num_workers,
             collate_fn=lambda batch: batch,
@@ -1813,6 +1961,7 @@ def main() -> None:
                 "root": args.train_root,
                 "num_samples": len(calibration_dataset),
                 "max_batches": args.range_calibration_batches,
+                "batch_size": calibration_batch_size,
                 "samples": sample_records(
                     calibration_dataset, max_samples=args.manifest_limit
                 ),
@@ -1876,7 +2025,14 @@ def main() -> None:
             loss_closure=calibration_loss,
             global_loss_closure=global_loss_closure,
             clean_config=clean_qat_config(primary_qat_config),
-            hardware_config=range_calibration_hardware_config(primary_qat_config),
+            hardware_config=range_calibration_hardware_config(
+                primary_qat_config,
+                adc_placement=(
+                    None
+                    if args.range_calibration_adc_placement == "primary"
+                    else args.range_calibration_adc_placement
+                ),
+            ),
             gain_shifts=parse_int_list(args.adc_gain_shift_candidates),
             projected_weight=args.range_projected_weight,
             saturation_weight=args.range_saturation_weight,
@@ -2010,7 +2166,10 @@ def main() -> None:
             )
             primary_qat_config = make_qat_config(args, alpha)
             set_qat_config(model, primary_qat_config)
-            model.train()
+            if args.training_module_mode == "train":
+                model.train()
+            else:
+                model.eval()
             total_loss = 0.0
             total = 0
             path_constraint_sum = torch.zeros(3, device=device)
@@ -2024,130 +2183,139 @@ def main() -> None:
                 }
                 labels = labels.to(device, non_blocking=True)
                 optimizer.zero_grad(set_to_none=True)
-                teacher_logits = None
-                if teacher is not None:
-                    with torch.no_grad():
-                        teacher_logits = teacher(**inputs).logits
-                global_step = epoch * len(train_loader) + step
-                use_multi_state = (
-                    args.hardware_states_per_batch > 1
-                    or args.cvar_weight > 0.0
-                    or args.clean_quant_weight > 0.0
-                    or args.fp_preservation_weight > 0.0
-                    or args.matched_logit_weight > 0.0
-                    or args.matched_margin_weight > 0.0
-                    or args.adaptive_path_dual
-                )
-                path_output = None
-                if use_multi_state:
-                    hardware_configs = build_hardware_state_configs(
-                        primary_qat_config,
-                        states_per_batch=args.hardware_states_per_batch,
-                        hardware_seeds=hardware_seeds,
-                        range_jitter=args.hardware_state_range_jitter,
-                        global_step=global_step,
+                with training_autocast(device, training_amp_dtype):
+                    teacher_logits = None
+                    if teacher is not None:
+                        with torch.no_grad():
+                            teacher_logits = teacher(**inputs).logits
+                    global_step = epoch * len(train_loader) + step
+                    use_multi_state = (
+                        args.hardware_states_per_batch > 1
+                        or args.cvar_weight > 0.0
+                        or args.clean_quant_weight > 0.0
+                        or args.fp_preservation_weight > 0.0
+                        or args.matched_logit_weight > 0.0
+                        or args.matched_margin_weight > 0.0
+                        or args.adaptive_path_dual
                     )
-                    multi_state_output = compute_multi_state_qat_loss(
-                        model,
-                        inputs,
-                        labels,
-                        primary_config=primary_qat_config,
-                        hardware_configs=hardware_configs,
-                        teacher_logits=teacher_logits,
-                        ce_weight=args.ce_weight,
-                        distill_weight=args.distill_weight,
-                        temperature=args.distill_temperature,
-                        clean_quant_weight=args.clean_quant_weight,
-                        fp_preservation_weight=args.fp_preservation_weight,
-                        matched_logit_weight=args.matched_logit_weight,
-                        matched_margin_weight=args.matched_margin_weight,
-                        cvar_weight=args.cvar_weight,
-                        cvar_tau=args.cvar_tau,
-                        path_dual_weights=path_dual_weights,
-                        path_constraint_metric=args.path_constraint_metric,
-                    )
-                    if args.adaptive_path_dual:
-                        if not isinstance(multi_state_output, PathConstrainedQATOutput):
-                            raise AssertionError(
-                                "path-constrained QAT output is missing"
-                            )
-                        path_output = multi_state_output
-                        loss = multi_state_output.loss
-                    else:
-                        if not torch.is_tensor(multi_state_output):
-                            raise AssertionError("multi-state QAT returned metadata")
-                        loss = multi_state_output
-                else:
-                    logits = model(**inputs).logits
-                    loss = compute_qat_loss(
-                        logits,
-                        labels,
-                        teacher_logits=teacher_logits,
-                        ce_weight=args.ce_weight,
-                        distill_weight=args.distill_weight,
-                        temperature=args.distill_temperature,
-                    )
-                if args.w_reshape_weight:
-                    loss = (
-                        args.w_reshape_weight
-                        * weight_kurtosis_loss(
-                            model, reduction=args.w_reshape_reduction
+                    path_output = None
+                    if use_multi_state:
+                        hardware_configs = build_hardware_state_configs(
+                            primary_qat_config,
+                            states_per_batch=args.hardware_states_per_batch,
+                            hardware_seeds=hardware_seeds,
+                            range_jitter=args.hardware_state_range_jitter,
+                            global_step=global_step,
                         )
-                        + loss
-                    )
-                if args.adc_bitaug_weight and bitaug_bits:
-                    bit = select_bitaug_bit(
-                        bitaug_bits,
-                        global_step,
-                        args.adc_bitaug_sampling,
-                        bitaug_generator,
-                    )
-                    bitaug_weight = scheduled_auxiliary_weight(
-                        args.adc_bitaug_weight,
-                        args.adc_bitaug_schedule,
-                        global_step,
-                        total_training_steps,
-                    )
-                    try:
-                        set_qat_config(model, replace(primary_qat_config, adc_bits=bit))
-                        aug_logits = model(**inputs).logits
-                        aug_loss = compute_qat_loss(
-                            aug_logits,
+                        multi_state_output = compute_multi_state_qat_loss(
+                            model,
+                            inputs,
+                            labels,
+                            primary_config=primary_qat_config,
+                            hardware_configs=hardware_configs,
+                            teacher_logits=teacher_logits,
+                            ce_weight=args.ce_weight,
+                            distill_weight=args.distill_weight,
+                            temperature=args.distill_temperature,
+                            clean_quant_weight=args.clean_quant_weight,
+                            fp_preservation_weight=args.fp_preservation_weight,
+                            matched_logit_weight=args.matched_logit_weight,
+                            matched_margin_weight=args.matched_margin_weight,
+                            cvar_weight=args.cvar_weight,
+                            cvar_tau=args.cvar_tau,
+                            path_dual_weights=path_dual_weights,
+                            path_constraint_metric=args.path_constraint_metric,
+                        )
+                        if args.adaptive_path_dual:
+                            if not isinstance(
+                                multi_state_output, PathConstrainedQATOutput
+                            ):
+                                raise AssertionError(
+                                    "path-constrained QAT output is missing"
+                                )
+                            path_output = multi_state_output
+                            loss = multi_state_output.loss
+                        else:
+                            if not torch.is_tensor(multi_state_output):
+                                raise AssertionError(
+                                    "multi-state QAT returned metadata"
+                                )
+                            loss = multi_state_output
+                    else:
+                        logits = model(**inputs).logits
+                        loss = compute_qat_loss(
+                            logits,
                             labels,
                             teacher_logits=teacher_logits,
                             ce_weight=args.ce_weight,
                             distill_weight=args.distill_weight,
                             temperature=args.distill_temperature,
                         )
-                        loss = loss + bitaug_weight * aug_loss
-                    finally:
-                        set_qat_config(model, primary_qat_config)
-                if (
-                    args.adc_clipaug_weight
-                    and clipaug_factors
-                    and primary_qat_config.adc_clip is not None
-                ):
-                    factor = clipaug_factors[
-                        (epoch * len(train_loader) + step) % len(clipaug_factors)
-                    ]
-                    set_qat_config(
-                        model,
-                        replace(
-                            primary_qat_config,
-                            adc_clip=primary_qat_config.adc_clip * factor,
-                        ),
-                    )
-                    aug_logits = model(**inputs).logits
-                    aug_loss = compute_qat_loss(
-                        aug_logits,
-                        labels,
-                        teacher_logits=teacher_logits,
-                        ce_weight=args.ce_weight,
-                        distill_weight=args.distill_weight,
-                        temperature=args.distill_temperature,
-                    )
-                    loss = loss + args.adc_clipaug_weight * aug_loss
-                    set_qat_config(model, primary_qat_config)
+                    if args.w_reshape_weight:
+                        loss = (
+                            args.w_reshape_weight
+                            * weight_kurtosis_loss(
+                                model, reduction=args.w_reshape_reduction
+                            )
+                            + loss
+                        )
+                    if args.adc_bitaug_weight and bitaug_bits:
+                        bit = select_bitaug_bit(
+                            bitaug_bits,
+                            global_step,
+                            args.adc_bitaug_sampling,
+                            bitaug_generator,
+                        )
+                        bitaug_weight = scheduled_auxiliary_weight(
+                            args.adc_bitaug_weight,
+                            args.adc_bitaug_schedule,
+                            global_step,
+                            total_training_steps,
+                        )
+                        try:
+                            set_qat_config(
+                                model, replace(primary_qat_config, adc_bits=bit)
+                            )
+                            aug_logits = model(**inputs).logits
+                            aug_loss = compute_qat_loss(
+                                aug_logits,
+                                labels,
+                                teacher_logits=teacher_logits,
+                                ce_weight=args.ce_weight,
+                                distill_weight=args.distill_weight,
+                                temperature=args.distill_temperature,
+                            )
+                            loss = loss + bitaug_weight * aug_loss
+                        finally:
+                            set_qat_config(model, primary_qat_config)
+                    if (
+                        args.adc_clipaug_weight
+                        and clipaug_factors
+                        and primary_qat_config.adc_clip is not None
+                    ):
+                        factor = clipaug_factors[
+                            (epoch * len(train_loader) + step) % len(clipaug_factors)
+                        ]
+                        set_qat_config(
+                            model,
+                            replace(
+                                primary_qat_config,
+                                adc_clip=primary_qat_config.adc_clip * factor,
+                            ),
+                        )
+                        try:
+                            aug_logits = model(**inputs).logits
+                            aug_loss = compute_qat_loss(
+                                aug_logits,
+                                labels,
+                                teacher_logits=teacher_logits,
+                                ce_weight=args.ce_weight,
+                                distill_weight=args.distill_weight,
+                                temperature=args.distill_temperature,
+                            )
+                            loss = loss + args.adc_clipaug_weight * aug_loss
+                        finally:
+                            set_qat_config(model, primary_qat_config)
                 loss.backward()
                 optimizer.step()
                 if path_output is not None:
@@ -2182,24 +2350,32 @@ def main() -> None:
                 )
             )
             set_qat_config(model, primary_qat_config)
-            if args.record_adc_metrics and args.backend == "aimc":
-                enable_adc_observers(model, max_samples=args.adc_observer_max_samples)
-            validation_started = start_runtime_phase(device)
-            metrics = evaluate_classifier(model, val_loader, device, collate)
-            runtime_rows.append(
-                finish_runtime_phase(
-                    phase="validation",
-                    epoch=epoch,
-                    num_items=int(metrics["num_samples"]),
-                    started_at=validation_started,
-                    device=device,
+            metrics = None
+            if should_run_validation(
+                epoch=epoch,
+                epochs=args.epochs,
+                frequency=args.validation_frequency,
+            ):
+                if args.record_adc_metrics and args.backend == "aimc":
+                    enable_adc_observers(
+                        model, max_samples=args.adc_observer_max_samples
+                    )
+                validation_started = start_runtime_phase(device)
+                metrics = evaluate_classifier(model, val_loader, device, collate)
+                runtime_rows.append(
+                    finish_runtime_phase(
+                        phase="validation",
+                        epoch=epoch,
+                        num_items=int(metrics["num_samples"]),
+                        started_at=validation_started,
+                        device=device,
+                    )
                 )
-            )
-            if args.record_adc_metrics and args.backend == "aimc":
-                adc_rows = adc_observer_summaries(model)
-                trace.write_csv(f"adc_layer_metrics_epoch_{epoch}.csv", adc_rows)
-                trace.write_csv("adc_layer_metrics.csv", adc_rows)
-                disable_adc_observers(model)
+                if args.record_adc_metrics and args.backend == "aimc":
+                    adc_rows = adc_observer_summaries(model)
+                    trace.write_csv(f"adc_layer_metrics_epoch_{epoch}.csv", adc_rows)
+                    trace.write_csv("adc_layer_metrics.csv", adc_rows)
+                    disable_adc_observers(model)
             path_metrics = {}
             if path_dual_weights is not None and path_dual_targets is not None:
                 mean_constraints = path_constraint_sum / max(path_constraint_batches, 1)
@@ -2236,18 +2412,28 @@ def main() -> None:
                 }
                 trace.write_json(f"path_dual_state_epoch_{epoch}.json", path_state)
                 trace.write_json("path_dual_state.json", path_state)
-            trace.append_metric(
-                {
-                    "epoch": epoch,
-                    "alpha": alpha,
-                    "learning_rate": optimizer.param_groups[0]["lr"],
-                    "train_loss": total_loss / max(total, 1),
-                    **path_metrics,
-                    **coverage,
-                    **metrics,
-                }
-            )
-            print({"epoch": epoch, "alpha": alpha, **metrics})
+            if metrics is not None:
+                trace.append_metric(
+                    {
+                        "epoch": epoch,
+                        "alpha": alpha,
+                        "learning_rate": optimizer.param_groups[0]["lr"],
+                        "train_loss": total_loss / max(total, 1),
+                        **path_metrics,
+                        **coverage,
+                        **metrics,
+                    }
+                )
+                print({"epoch": epoch, "alpha": alpha, **metrics})
+            else:
+                print(
+                    {
+                        "epoch": epoch,
+                        "alpha": alpha,
+                        "train_loss": total_loss / max(total, 1),
+                        "validation": "skipped",
+                    }
+                )
     else:
         if args.record_adc_metrics and args.backend == "aimc":
             enable_adc_observers(model, max_samples=args.adc_observer_max_samples)

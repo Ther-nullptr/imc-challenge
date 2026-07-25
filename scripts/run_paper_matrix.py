@@ -23,7 +23,25 @@ def build_argparser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--max-parallel", type=int, default=1)
+    parser.add_argument("--model-id", dest="model_ids", action="append")
+    parser.add_argument("--method-id", dest="method_ids", action="append")
+    parser.add_argument("--noise-profile", dest="noise_profiles", action="append")
+    parser.add_argument("--seed", dest="software_seeds", type=int, action="append")
+    parser.add_argument("--run-key", dest="run_keys", action="append")
     return parser
+
+
+def selectors_from_args(args: argparse.Namespace) -> dict[str, set[object]]:
+    candidates = {
+        "model_id": args.model_ids,
+        "method_id": args.method_ids,
+        "noise_profile": args.noise_profiles,
+        "software_seed": args.software_seeds,
+        "run_key": args.run_keys,
+    }
+    return {
+        field: set(values) for field, values in candidates.items() if values is not None
+    }
 
 
 def main() -> None:
@@ -33,6 +51,7 @@ def main() -> None:
         dry_run=args.dry_run,
         max_parallel=args.max_parallel,
         expected_track="paper",
+        selectors=selectors_from_args(args),
     )
     print(json.dumps(summary["counts"], sort_keys=True))
     if not args.dry_run and summary["counts"]["failed"]:

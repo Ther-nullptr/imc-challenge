@@ -17,13 +17,15 @@ def _write_run(
     software_seed: int,
     datapath: str,
     model_path: str = "/models/resnet-50",
+    method_id: str = "gec_qat",
+    hardware_top1: float = 75.0,
     complete: bool = True,
 ) -> None:
     run_dir = root / name
-    run_dir.mkdir()
+    run_dir.mkdir(parents=True)
     config = {
         "model_path": model_path,
-        "method_id": "EGC-QAT",
+        "method_id": method_id,
         "seed": software_seed,
         "data_protocol": "formal_full",
         "formal_full_data": True,
@@ -47,9 +49,9 @@ def _write_run(
     metrics = {
         "num_samples": 50_000,
         "hardware_seed_count": 5,
-        "hardware_top1_mean": 75.0,
+        "hardware_top1_mean": hardware_top1,
         "hardware_top1_std": 0.2,
-        "hardware_top1_worst": 74.7,
+        "hardware_top1_worst": hardware_top1 - 0.2,
         "hardware_top5_mean": 92.0,
         "hardware_loss_mean": 1.1,
         "base_full_precision_top1": 75.2,
@@ -68,7 +70,7 @@ def _write_run(
             "hardware_seed": seed,
             "num_samples": 50_000,
             "loss": 1.1,
-            "top1": 75.0 - 0.05 * index,
+            "top1": hardware_top1 - 0.05 * index,
             "top5": 92.0,
         }
         for index, seed in enumerate((11, 17, 23, 29, 31))
@@ -159,3 +161,70 @@ def test_collect_rejects_hardware_score_that_hides_adaptation_drift(tmp_path):
     assert row["hardware_top1_mean"] >= row["base_full_precision_top1"] - 0.5
     assert row["adaptation_top1_gap"] > 10.0
     assert row["near_baseline_candidate"] is False
+
+
+def test_collect_runs_recurses_into_formal_case_artifacts(tmp_path):
+    nested = tmp_path / "runs/run-key/artifacts/reevaluation"
+    _write_run(
+        nested,
+        "20260725-120000-imagenet-qat-reeval",
+        software_seed=0,
+        datapath="generic_tile",
+        model_path="/models/resnet-18",
+    )
+
+    rows = summarize_formal_vision_qat.collect_runs(tmp_path)
+
+    assert len(rows) == 1
+    assert rows[0]["model"] == "ResNet-18"
+    assert "run-key/artifacts/reevaluation" in rows[0]["run_dir"]
+
+
+def test_complete_four_model_matrix_is_required_for_paper_claim_gate(tmp_path):
+    models = {
+        "ResNet-50": "/models/resnet-50",
+        "DeiT-Small": "/models/deit-small-patch16-224",
+        "ResNet-18": "/models/resnet-18",
+        "Swin-Tiny": "/models/swin-tiny-patch4-window7-224",
+    }
+    methods = (
+        "layer_output_qat",
+        "vanilla_graph_qat",
+        "raoq_g",
+        "gec_qat",
+    )
+    for model, model_path in models.items():
+        for method in methods:
+            for seed in (0, 1, 2):
+                score = 75.0 if method == "gec_qat" else 74.5
+                _write_run(
+                    tmp_path,
+                    f"{model}-{method}-s{seed}",
+                    software_seed=seed,
+                    datapath="generic_tile",
+                    model_path=model_path,
+                    method_id=method,
+                    hardware_top1=score,
+                )
+
+    aggregates = summarize_formal_vision_qat.aggregate_runs(
+        summarize_formal_vision_qat.collect_runs(tmp_path)
+    )
+    gates = summarize_formal_vision_qat.evaluate_claim_gates(aggregates)
+
+    assert gates["required_aggregate_rows"] == 16
+    assert gates["observed_required_aggregate_rows"] == 16
+    assert gates["formal_matrix_complete"] is True
+    assert gates["primary_method_gain_gate"] is True
+    assert gates["primary_full_precision_gate"] is True
+    assert gates["transfer_matrix_complete"] is True
+    assert gates["paper_claim_ready"] is True
+
+    incomplete = [
+        row
+        for row in aggregates
+        if not (row["model"] == "Swin-Tiny" and row["method_id"] == "layer_output_qat")
+    ]
+    incomplete_gates = summarize_formal_vision_qat.evaluate_claim_gates(incomplete)
+    assert incomplete_gates["formal_matrix_complete"] is False
+    assert incomplete_gates["paper_claim_ready"] is False

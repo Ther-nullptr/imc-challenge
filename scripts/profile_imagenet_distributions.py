@@ -26,6 +26,15 @@ from imc_challenge.model_utils import resolve_device, resolve_path  # noqa: E402
 from imc_challenge.trace import RunTrace  # noqa: E402
 
 
+def optional_int(value: str) -> int | None:
+    if value.lower() in {"none", "null", "all"}:
+        return None
+    parsed = int(value)
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("limit must be positive or 'none'")
+    return parsed
+
+
 def build_argparser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
@@ -42,7 +51,16 @@ def build_argparser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--train-root", default="/data/ImageNet/train")
     parser.add_argument("--train-label-file", default="/data/ImageNet/train.txt")
-    parser.add_argument("--calibration-limit", type=int, default=2048)
+    parser.add_argument(
+        "--calibration-limit",
+        type=optional_int,
+        default=None,
+        help=(
+            "Training images to profile. Formal mode defaults to all images; "
+            "diagnostic mode defaults to 2048."
+        ),
+    )
+    parser.add_argument("--formal-full-data", action="store_true")
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--num-workers", type=int, default=2)
     parser.add_argument("--seed", type=int, default=0)
@@ -52,6 +70,18 @@ def build_argparser() -> argparse.ArgumentParser:
     parser.add_argument("--device", default="auto")
     parser.add_argument("--results-dir", default="results/challenge/distributions")
     return parser
+
+
+def validate_data_protocol(args: argparse.Namespace) -> None:
+    if args.formal_full_data and args.calibration_limit is not None:
+        raise ValueError(
+            "formal distribution profiling requires the complete ImageNet "
+            "training split; use --calibration-limit none"
+        )
+    if not args.formal_full_data and args.calibration_limit is None:
+        args.calibration_limit = 2048
+    if args.calibration_limit is not None and args.calibration_limit <= 0:
+        raise ValueError("--calibration-limit must be positive")
 
 
 def make_collate(processor):
@@ -65,8 +95,7 @@ def make_collate(processor):
 
 def main() -> None:
     args = build_argparser().parse_args()
-    if args.calibration_limit <= 0:
-        raise ValueError("--calibration-limit must be positive")
+    validate_data_protocol(args)
 
     device = resolve_device(args.device)
     model_path = resolve_path(args.model_path)
@@ -79,13 +108,15 @@ def main() -> None:
 
     source_dataset = ImageNetTxtDataset(args.train_root, args.train_label_file)
     dataset = select_subset(source_dataset, args.calibration_limit, seed=args.seed)
+    loader_generator = torch.Generator().manual_seed(args.seed)
     dataloader = DataLoader(
         dataset,
         batch_size=args.batch_size,
-        shuffle=False,
+        shuffle=args.formal_full_data,
         num_workers=args.num_workers,
         collate_fn=make_collate(processor),
         pin_memory=device.type == "cuda",
+        generator=loader_generator,
     )
 
     trace = RunTrace.create(
@@ -97,6 +128,10 @@ def main() -> None:
             "model_id_resolved": model_id,
             "device_resolved": str(device),
             "num_calibration_samples": len(dataset),
+            "source_training_samples": len(source_dataset),
+            "data_protocol": (
+                "formal_full" if args.formal_full_data else "diagnostic_subset"
+            ),
         },
     )
     trace.write_dataset_manifest(
@@ -135,12 +170,32 @@ def main() -> None:
             "track": "challenge",
             "model_id": model_id,
             "activation_split": args.split,
+            "data_protocol": (
+                "formal_full" if args.formal_full_data else "diagnostic_subset"
+            ),
+            "source_training_samples": len(source_dataset),
             "num_calibration_samples": len(dataset),
             "weight_layer_count": len(weight_layers),
             "activation_layer_count": len(activation_layers),
             "missing_activation_layers": sorted(weight_layers - activation_layers),
             "max_weight_values_per_layer": args.max_weight_values_per_layer,
             "max_activation_values_per_layer": (args.max_activation_values_per_layer),
+            "activation_tensor": "mapped operator input",
+            "full_stream_metrics": [
+                "num_values_seen",
+                "mean",
+                "std",
+                "absmax",
+                "zero_fraction",
+                "channel_range_cv",
+                "token_range_cv",
+            ],
+            "bounded_sample_metrics": [
+                "kurtosis",
+                "tail_mass_3sigma",
+                "q99_9_over_q50",
+                "top_1pct_energy_share",
+            ],
             "moments": "population",
             "group_range": "coefficient of variation of per-group absmax",
             "quantile_ratio": "absolute q99.9 divided by absolute q50",

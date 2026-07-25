@@ -246,5 +246,25 @@ def test_gate_builder_parser_defaults_to_full_checks():
     )
 
     assert args.track == "paper"
+    assert args.adc_rounding == "nearest"
     assert args.skip_cpu is False
     assert args.skip_cuda is False
+
+
+def test_gate_payload_records_the_requested_adc_rounding(tmp_path):
+    source_paths = _make_source_tree(tmp_path)
+
+    payload = build_gate_payload(
+        root=tmp_path,
+        track="paper",
+        source_paths=source_paths,
+        git_commit="abc123",
+        git_dirty=False,
+        diagnostic=False,
+        adc_rounding="nearest",
+        command_results=[],
+        parity_result={},
+        external_cross_check={"status": "unavailable"},
+    )
+
+    assert payload["adc_contract"]["rounding"] == "nearest"

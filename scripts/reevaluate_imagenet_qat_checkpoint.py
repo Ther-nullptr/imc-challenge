@@ -64,6 +64,12 @@ def build_argparser() -> argparse.ArgumentParser:
         default=ROOT / "results/runs_formal_vision_reeval",
     )
     parser.add_argument("--device", default="auto")
+    parser.add_argument(
+        "--deployment-adc-placement",
+        choices=["physical_partial_sum"],
+        default="physical_partial_sum",
+        help="Formal reevaluation always executes the physical tile-level ADC graph.",
+    )
     parser.add_argument("--batch-size", type=int, default=None)
     parser.add_argument("--num-workers", type=int, default=None)
     parser.add_argument("--record-adc-metrics", action="store_true")
@@ -155,6 +161,19 @@ def reconstruct_qat_config(source_config: dict) -> QATConfig:
     return config
 
 
+def deployment_qat_config(
+    source_config: dict,
+    *,
+    adc_placement: str,
+) -> QATConfig:
+    if adc_placement != "physical_partial_sum":
+        raise ValueError("formal deployment requires physical_partial_sum placement")
+    return replace(
+        reconstruct_qat_config(source_config),
+        adc_placement="physical_partial_sum",
+    )
+
+
 def summarize_hardware_rows(rows: list[dict]) -> dict[str, float | int]:
     if not rows:
         raise ValueError("at least one hardware-seed row is required")
@@ -231,7 +250,11 @@ def main() -> None:
         require_formal=not args.allow_pilot,
         allow_dirty_pilot=args.allow_dirty_source,
     )
-    primary_config = reconstruct_qat_config(source.config)
+    training_config = reconstruct_qat_config(source.config)
+    primary_config = deployment_qat_config(
+        source.config,
+        adc_placement=args.deployment_adc_placement,
+    )
     hardware_seeds = run_imagenet_qat.parse_int_list(args.hardware_seeds)
     if not hardware_seeds:
         raise ValueError("at least one hardware seed is required")
@@ -371,6 +394,8 @@ def main() -> None:
             "source_checkpoint_sha256": sha256_file(source.checkpoint_path),
             "source_git_commit": source.git_commit,
             "source_git_dirty": source.git_dirty,
+            "training_adc_placement": training_config.adc_placement,
+            "deployment_adc_placement": primary_config.adc_placement,
             "hardware_evaluation_seeds": list(hardware_seeds),
             "effective_hardware_config": asdict(primary_config),
             "record_adc_metrics": args.record_adc_metrics,

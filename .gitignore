@@ -13,6 +13,8 @@ venv/
 /results/runs*/
 /results/construct_validity/
 /results/raoq_protocol_pilots/
+/results/challenge/
+/results/paper/
 *.ckpt
 *.pt
 *.pth

@@ -10,6 +10,16 @@ import statistics
 
 ROOT = Path(__file__).resolve().parents[1]
 DIRECT_HARDWARE_EVALUATION_REVISION = "vision_direct_hardware_multiseed_v2"
+REQUIRED_MODELS = ("ResNet-50", "DeiT-Small", "ResNet-18", "Swin-Tiny")
+PRIMARY_MODELS = ("ResNet-50", "DeiT-Small")
+TRANSFER_MODELS = ("ResNet-18", "Swin-Tiny")
+REQUIRED_METHODS = (
+    "layer_output_qat",
+    "vanilla_graph_qat",
+    "raoq_g",
+    "gec_qat",
+)
+REQUIRED_SOFTWARE_SEEDS = frozenset((0, 1, 2))
 
 
 def build_argparser() -> argparse.ArgumentParser:
@@ -45,6 +55,8 @@ def _model_label(model_path: str) -> str:
     lower = model_path.lower()
     if "resnet-50" in lower or "resnet50" in lower:
         return "ResNet-50"
+    if "resnet-18" in lower or "resnet18" in lower:
+        return "ResNet-18"
     if "deit-small" in lower:
         return "DeiT-Small"
     if "deit-tiny" in lower:
@@ -65,7 +77,7 @@ def _model_family(model_path: str) -> str:
 
 def collect_runs(runs_dir: Path) -> list[dict]:
     rows = []
-    for metrics_path in sorted(runs_dir.glob("*/metrics.csv")):
+    for metrics_path in sorted(runs_dir.rglob("metrics.csv")):
         run_dir = metrics_path.parent
         if not (run_dir / "artifact_manifest.json").is_file():
             continue
@@ -115,7 +127,7 @@ def collect_runs(runs_dir: Path) -> list[dict]:
             and clean_git_provenance
             and len(unique_hardware_seeds) >= 5
             and len(unique_hardware_seeds) == len(hardware_seeds)
-            and coverage >= 0.99
+            and coverage >= 1.0 - 1.0e-12
             and adaptation_top1_gap <= 0.5
             and operand_quant_top1_gap <= 0.5
             and graph_hardware_top1_gap <= 0.5
@@ -125,7 +137,7 @@ def collect_runs(runs_dir: Path) -> list[dict]:
         model_path = str(config.get("model_path", ""))
         rows.append(
             {
-                "run_name": run_dir.name,
+                "run_name": str(run_dir.relative_to(runs_dir)),
                 "run_dir": str(run_dir),
                 "source_training_run": config.get("source_training_run", ""),
                 "model": _model_label(model_path),
@@ -215,7 +227,7 @@ def aggregate_runs(rows: list[dict]) -> list[dict]:
             for row in group_rows
         )
         seed_requirement = (
-            len(software_seeds) >= 3
+            software_seeds == REQUIRED_SOFTWARE_SEEDS
             and unique_software_runs
             and consistent_hardware_seed_set
             and consistent_source_commit
@@ -234,6 +246,9 @@ def aggregate_runs(rows: list[dict]) -> list[dict]:
                 "adc_bits": first["adc_bits"],
                 "tile_rows": first["tile_rows"],
                 "software_seed_count": len(software_seeds),
+                "software_seed_set": ";".join(
+                    str(seed) for seed in sorted(software_seeds)
+                ),
                 "hardware_evaluation_count": len(hardware_top1),
                 "hardware_seed_set": ";".join(
                     str(seed) for seed in first["hardware_seed_set"]
@@ -300,6 +315,86 @@ def aggregate_runs(rows: list[dict]) -> list[dict]:
     )
 
 
+def _eligible_formal_aggregate(row: dict) -> bool:
+    return bool(
+        row["aimc_datapath"] == "generic_tile"
+        and row["input_bits"] == 8
+        and row["weight_bits"] == 8
+        and row["adc_bits"] == 6
+        and row["tile_rows"] == 128
+        and row["all_runs_full_validation"]
+        and row["all_runs_direct_hardware_evaluation"]
+        and row["all_runs_clean_git_provenance"]
+        and row["wrapped_module_ratio_min"] >= 1.0 - 1.0e-12
+        and row["wrapped_mac_ratio_min"] >= 1.0 - 1.0e-12
+        and row["seed_requirement_met"]
+    )
+
+
+def evaluate_claim_gates(aggregates: list[dict]) -> dict[str, object]:
+    expected_cells = {
+        (model, method) for model in REQUIRED_MODELS for method in REQUIRED_METHODS
+    }
+    indexed: dict[tuple[str, str], list[dict]] = {}
+    for row in aggregates:
+        key = (str(row["model"]), str(row["method_id"]))
+        if key in expected_cells:
+            indexed.setdefault(key, []).append(row)
+
+    eligible: dict[tuple[str, str], dict] = {}
+    ambiguous_cells = []
+    for key, rows in indexed.items():
+        valid = [row for row in rows if _eligible_formal_aggregate(row)]
+        if len(valid) == 1:
+            eligible[key] = valid[0]
+        elif len(valid) > 1:
+            ambiguous_cells.append(f"{key[0]}::{key[1]}")
+
+    missing_cells = sorted(
+        f"{model}::{method}"
+        for model, method in expected_cells
+        if (model, method) not in eligible
+    )
+    formal_matrix_complete = not missing_cells and not ambiguous_cells
+
+    primary_method_gain = formal_matrix_complete
+    primary_full_precision = formal_matrix_complete
+    if formal_matrix_complete:
+        for model in PRIMARY_MODELS:
+            proposed = eligible[(model, "gec_qat")]
+            proposed_top1 = float(proposed["hardware_top1_mean"])
+            primary_method_gain = primary_method_gain and all(
+                proposed_top1 > float(eligible[(model, baseline)]["hardware_top1_mean"])
+                for baseline in ("vanilla_graph_qat", "raoq_g")
+            )
+            primary_full_precision = primary_full_precision and bool(
+                proposed["formal_claim_ready"]
+            )
+
+    transfer_complete = all(
+        (model, method) in eligible
+        for model in TRANSFER_MODELS
+        for method in REQUIRED_METHODS
+    )
+    paper_claim_ready = bool(
+        formal_matrix_complete
+        and primary_method_gain
+        and primary_full_precision
+        and transfer_complete
+    )
+    return {
+        "required_aggregate_rows": len(expected_cells),
+        "observed_required_aggregate_rows": len(eligible),
+        "missing_cells": missing_cells,
+        "ambiguous_cells": sorted(ambiguous_cells),
+        "formal_matrix_complete": formal_matrix_complete,
+        "primary_method_gain_gate": primary_method_gain,
+        "primary_full_precision_gate": primary_full_precision,
+        "transfer_matrix_complete": transfer_complete,
+        "paper_claim_ready": paper_claim_ready,
+    }
+
+
 def _write_csv(path: Path, rows: list[dict]) -> None:
     if not rows:
         return
@@ -320,15 +415,7 @@ def main() -> None:
         {key: value for key, value in row.items() if key != "hardware_rows"}
         for row in rows
     ]
-    generic_ready = [
-        row
-        for row in aggregates
-        if row["aimc_datapath"] == "generic_tile" and row["formal_claim_ready"]
-    ]
-    cnn_vit_gate = bool(
-        any(row["family"] == "CNN" for row in generic_ready)
-        and any(row["family"] == "ViT" for row in generic_ready)
-    )
+    claim_gates = evaluate_claim_gates(aggregates)
     _write_csv(args.output_dir / "vision_runs.csv", serializable_rows)
     _write_csv(args.output_dir / "vision_summary.csv", aggregates)
     args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -337,7 +424,7 @@ def main() -> None:
             {
                 "runs": serializable_rows,
                 "aggregates": aggregates,
-                "generic_cnn_vit_gate": cnn_vit_gate,
+                "claim_gates": claim_gates,
             },
             indent=2,
         )
@@ -348,7 +435,7 @@ def main() -> None:
         {
             "completed_runs": len(rows),
             "aggregate_rows": len(aggregates),
-            "generic_cnn_vit_gate": cnn_vit_gate,
+            "paper_claim_ready": claim_gates["paper_claim_ready"],
             "output_dir": str(args.output_dir),
         }
     )

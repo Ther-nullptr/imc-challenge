@@ -147,6 +147,39 @@ def test_formal_vision_guard_requires_full_data_fixed_range_and_coverage():
         validate_row(common | {"software_seed_count": 2})
 
 
+def test_formal_matrix_counts_checkpoint_reevaluation_seeds_without_expanding_them():
+    matrix = {
+        "schema_version": 1,
+        "matrix_id": "formal-seed-contract",
+        "track": "paper",
+        "results_root": "results/paper",
+        "evidence_stage": "formal",
+        "evidence_scope": "formal_candidate",
+        "script": "run.py",
+        "base": {
+            "task": "imagenet_graph_exact_qat",
+            "backend": "aimc",
+            "aimc_datapath": "generic_tile",
+            "adc_mode": "fixed",
+            "adc_bits": 6,
+            "compensate": False,
+            "protect_layer_patterns": None,
+            "train_limit": None,
+            "val_limit": None,
+            "formal_full_data": True,
+            "required_mapped_mac_coverage": 1.0,
+            "hardware_evaluation_seeds": [101, 102, 103, 104, 105],
+        },
+        "axes": {"software_seed": [0, 1, 2]},
+    }
+
+    rows = expand_matrix(matrix)
+
+    assert len(rows) == 3
+    assert all(row["hardware_seed_count"] == 5 for row in rows)
+    assert all("hardware_seed" not in row for row in rows)
+
+
 def test_challenge_adaptive_diagnostics_are_scoped():
     common = {
         "track": "challenge",

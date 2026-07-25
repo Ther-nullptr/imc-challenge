@@ -531,13 +531,11 @@ def test_raoq_published_adc_protocol_requires_512_physical_rows():
         run_imagenet_qat.validate_raoq_protocol(args)
 
 
-def test_raoq_adc_protocol_rejects_nonpublished_hardware_k():
+def test_raoq_published_adc_protocol_rejects_nonpublished_hardware_k():
     args = run_imagenet_qat.build_argparser().parse_args(
         [
             "--raoq-protocol-stage",
             "adc",
-            "--raoq-protocol-variant",
-            "coverage_matched",
             "--mode",
             "qat_finetune",
             "--backend",
@@ -548,6 +546,7 @@ def test_raoq_adc_protocol_rejects_nonpublished_hardware_k():
             "tensor",
             "--weight-quantizer",
             "lsq_plus",
+            "--digital-boundary-layers",
             "--raoq-affine-activation",
             "--raoq-learnable-affine",
             "--raoq-affine-init",
@@ -567,6 +566,8 @@ def test_raoq_adc_protocol_rejects_nonpublished_hardware_k():
             "3.0",
             "--adc-range-model",
             "mapped",
+            "--tile-rows",
+            "512",
         ]
     )
 
@@ -605,8 +606,8 @@ def test_raoq_coverage_matched_adc_allows_declared_generic_rows():
             "--adc-mode",
             "fixed",
             "--adc-rounding",
-            "floor",
-            "--adc-hardware-k",
+            "nearest",
+            "--adc-clip",
             "4.0",
             "--adc-range-model",
             "mapped",
@@ -959,6 +960,7 @@ def test_range_calibration_config_keeps_adc_and_deterministic_response_only():
         adc_bits=6,
         adc_mode="fixed",
         adc_clip=4.0,
+        adc_placement="layer_output",
         alpha=0.2,
         ir_drop=0.03,
         noise_std=0.1,
@@ -970,10 +972,14 @@ def test_range_calibration_config_keeps_adc_and_deterministic_response_only():
         adc_read_noise_std_lsb=0.68,
     )
 
-    calibration = run_imagenet_qat.range_calibration_hardware_config(primary)
+    calibration = run_imagenet_qat.range_calibration_hardware_config(
+        primary,
+        adc_placement="physical_partial_sum",
+    )
 
     assert calibration.adc_bits == 6
     assert calibration.adc_clip == 4.0
+    assert calibration.adc_placement == "physical_partial_sum"
     assert calibration.alpha == 0.2
     assert calibration.ir_drop == 0.03
     assert calibration.noise_std == 0.0
@@ -991,6 +997,20 @@ def test_parser_exposes_range_reconstruction_weight():
     args = parser.parse_args(["--range-reconstruction-weight", "0.25"])
 
     assert args.range_reconstruction_weight == 0.25
+
+
+def test_parser_can_calibrate_the_physical_graph_for_an_output_qat_control():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        [
+            "--adc-placement",
+            "layer_output",
+            "--range-calibration-adc-placement",
+            "physical_partial_sum",
+        ]
+    )
+
+    assert args.adc_placement == "layer_output"
+    assert args.range_calibration_adc_placement == "physical_partial_sum"
 
 
 def test_parser_exposes_dimensionless_range_score_controls():
@@ -1053,6 +1073,14 @@ def test_weighted_range_selection_does_not_require_feasibility_budgets():
     args = run_imagenet_qat.build_argparser().parse_args([])
 
     run_imagenet_qat.validate_range_selection(args)
+
+
+def test_parser_exposes_frozen_training_module_mode():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        ["--training-module-mode", "eval"]
+    )
+
+    assert args.training_module_mode == "eval"
 
 
 def test_parser_exposes_global_replay_range_controls():
@@ -1255,6 +1283,83 @@ def test_parser_exposes_matched_logit_weight():
     args = parser.parse_args(["--matched-logit-weight", "0.75"])
 
     assert args.matched_logit_weight == 0.75
+
+
+def test_parser_exposes_explicit_adc_placement_contract():
+    parser = run_imagenet_qat.build_argparser()
+
+    args = parser.parse_args(["--adc-placement", "layer_output"])
+    config = run_imagenet_qat.make_qat_config(args, alpha=0.0)
+
+    assert args.adc_placement == "layer_output"
+    assert config.adc_placement == "layer_output"
+
+
+def test_validation_schedule_always_runs_final_epoch_and_can_skip_intermediate():
+    assert (
+        run_imagenet_qat.should_run_validation(epoch=0, epochs=3, frequency=0) is False
+    )
+    assert (
+        run_imagenet_qat.should_run_validation(epoch=2, epochs=3, frequency=0) is True
+    )
+    assert (
+        run_imagenet_qat.should_run_validation(epoch=1, epochs=3, frequency=2) is True
+    )
+    assert (
+        run_imagenet_qat.should_run_validation(epoch=2, epochs=3, frequency=2) is True
+    )
+    with pytest.raises(ValueError, match="frequency"):
+        run_imagenet_qat.should_run_validation(epoch=0, epochs=3, frequency=-1)
+
+
+def test_parser_exposes_final_only_validation_schedule():
+    args = run_imagenet_qat.build_argparser().parse_args(
+        ["--validation-frequency", "0"]
+    )
+
+    assert args.validation_frequency == 0
+
+
+def test_training_amp_contract_supports_bfloat16_without_changing_default():
+    parser = run_imagenet_qat.build_argparser()
+
+    default_args = parser.parse_args([])
+    bf16_args = parser.parse_args(["--training-amp-dtype", "bfloat16"])
+
+    assert default_args.training_amp_dtype == "none"
+    assert run_imagenet_qat.resolve_training_amp_dtype("none") is None
+    assert (
+        run_imagenet_qat.resolve_training_amp_dtype(bf16_args.training_amp_dtype)
+        == torch.bfloat16
+    )
+    with pytest.raises(ValueError, match="training AMP"):
+        run_imagenet_qat.resolve_training_amp_dtype("float16")
+
+
+def test_calibration_batch_size_is_independent_from_training_batch_size():
+    parser = run_imagenet_qat.build_argparser()
+
+    inherited = parser.parse_args(["--batch-size", "192"])
+    explicit = parser.parse_args(
+        ["--batch-size", "192", "--calibration-batch-size", "32"]
+    )
+
+    assert (
+        run_imagenet_qat.resolve_calibration_batch_size(
+            inherited.batch_size,
+            inherited.calibration_batch_size,
+        )
+        == 192
+    )
+    assert (
+        run_imagenet_qat.resolve_calibration_batch_size(
+            explicit.batch_size,
+            explicit.calibration_batch_size,
+        )
+        == 32
+    )
+    with pytest.raises(ValueError, match="calibration batch size"):
+        run_imagenet_qat.resolve_calibration_batch_size(192, 0)
 
 
 def test_parser_exposes_adaptive_path_dual_controls():
@@ -1545,6 +1650,18 @@ def test_multi_state_qat_loss_backpropagates_full_precision_preservation():
         distill_weight=0.0,
         fp_preservation_weight=1.0,
     )
+    run_imagenet_qat.set_qat_config(
+        model, run_imagenet_qat.full_precision_qat_config(primary)
+    )
+    adapted_logits = model(**inputs).logits
+    expected = run_imagenet_qat.distillation_kl(
+        adapted_logits,
+        teacher_logits.detach(),
+        temperature=2.0,
+    )
+    run_imagenet_qat.set_qat_config(model, primary)
+
+    torch.testing.assert_close(loss, expected)
     loss.backward()
 
     assert loss.item() > 0.0
@@ -1643,7 +1760,6 @@ def test_multi_state_qat_loss_adds_detached_matched_logit_kl():
     inputs = {"pixel_values": torch.randn(5, 4)}
     labels = torch.tensor([0, 1, 2, 0, 1])
     temperature = 1.5
-
     hardware_only = run_imagenet_qat.compute_multi_state_qat_loss(
         model,
         inputs,
@@ -1664,11 +1780,11 @@ def test_multi_state_qat_loss_adds_detached_matched_logit_kl():
     clean_logits = model(**inputs).logits
     run_imagenet_qat.set_qat_config(model, primary)
     hardware_logits = model(**inputs).logits
-    expected_kl = torch.nn.functional.kl_div(
-        torch.nn.functional.log_softmax(hardware_logits / temperature, dim=-1),
-        torch.nn.functional.softmax(clean_logits.detach() / temperature, dim=-1),
-        reduction="batchmean",
-    ) * (temperature**2)
+    expected_kl = run_imagenet_qat.distillation_kl(
+        hardware_logits,
+        clean_logits.detach(),
+        temperature,
+    )
     run_imagenet_qat.set_qat_config(model, primary)
 
     torch.testing.assert_close(combined, hardware_only + 0.75 * expected_kl)
@@ -1794,6 +1910,59 @@ def test_multi_state_qat_loss_returns_three_path_lagrangian_terms():
     assert model.fc.module.weight.grad is not None
     assert torch.isfinite(model.fc.module.weight.grad).all()
     assert model.fc.config == primary
+
+
+def test_equal_loss_excess_duals_telescope_in_value_and_gradient():
+    class ToyClassifier(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = torch.nn.Linear(4, 3)
+
+        def forward(self, pixel_values):
+            return SimpleNamespace(logits=self.fc(pixel_values))
+
+    primary = run_imagenet_qat.QATConfig(
+        backend="aimc",
+        input_bits=4,
+        weight_bits=4,
+        adc_bits=3,
+        adc_mode="fixed",
+        adc_step=0.25,
+        tile_rows=2,
+        fast_ops=False,
+    )
+    model = ToyClassifier()
+    run_imagenet_qat.wrap_qat_model(model, primary)
+    inputs = {"pixel_values": torch.randn(5, 4)}
+    labels = torch.tensor([0, 1, 2, 0, 1])
+    dual_weight = 0.75
+
+    output = run_imagenet_qat.compute_multi_state_qat_loss(
+        model,
+        inputs,
+        labels,
+        primary_config=primary,
+        hardware_configs=(primary,),
+        teacher_logits=torch.randn(5, 3),
+        path_dual_weights=torch.full((3,), dual_weight),
+        path_constraint_metric="loss_excess",
+    )
+
+    assert isinstance(output, run_imagenet_qat.PathConstrainedQATOutput)
+    parameter = model.fc.module.weight
+    lagrangian_gradient = torch.autograd.grad(
+        output.loss,
+        parameter,
+        retain_graph=True,
+    )[0]
+    hardware_gradient = torch.autograd.grad(
+        output.hardware_task_loss,
+        parameter,
+    )[0]
+    torch.testing.assert_close(
+        lagrangian_gradient,
+        (1.0 + dual_weight) * hardware_gradient,
+    )
 
 
 def test_multi_state_qat_loss_retains_kl_constraint_ablation():

@@ -494,6 +494,53 @@ def test_model_calibration_streams_scores_and_applies_per_layer_shifts():
         assert wrapper.config == original_configs[layer_name]
 
 
+def test_model_calibration_accepts_mapped_hardware_k_ranges():
+    hardware = QATConfig(
+        backend="aimc",
+        aimc_datapath="generic_tile",
+        generic_implementation="vectorized",
+        input_bits=8,
+        weight_bits=8,
+        linear_input_granularity="static",
+        adc_bits=3,
+        adc_mode="fixed",
+        adc_hardware_k=4.0,
+        adc_range_model="mapped",
+        tile_rows=2,
+        fast_ops=False,
+    )
+    clean = QATConfig(
+        backend="fake",
+        input_bits=8,
+        weight_bits=8,
+        linear_input_granularity="static",
+        fast_ops=False,
+    )
+    model = wrap_qat_model(
+        torch.nn.Sequential(torch.nn.Linear(2, 2, bias=False)),
+        hardware,
+    )
+    wrapper = next(
+        module for module in model.modules() if isinstance(module, QATWrapper)
+    )
+    wrapper._input_range.fill_(1.0)
+    batch = (torch.ones(2, 2), torch.tensor([0, 1]))
+
+    rows = calibrate_model_gain_shifts(
+        model,
+        [batch],
+        loss_closure=lambda active_model, item: F.cross_entropy(
+            active_model(item[0]), item[1]
+        ),
+        clean_config=clean,
+        hardware_config=hardware,
+        gain_shifts=(0, 1),
+    )
+
+    assert len(rows) == 2
+    assert sum(bool(row["selected"]) for row in rows) == 1
+
+
 def test_model_global_replay_records_monotonic_full_graph_trials():
     class ToyModel(torch.nn.Module):
         def __init__(self):

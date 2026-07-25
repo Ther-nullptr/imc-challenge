@@ -144,10 +144,15 @@ class _ActivationState:
     num_observations: int = 0
     channel_axis: int | None = None
     token_axis: int | None = None
-    channel_cv_weighted_sum: float = 0.0
-    channel_cv_weight: int = 0
-    token_cv_weighted_sum: float = 0.0
-    token_cv_weight: int = 0
+    finite: Tensor | None = None
+    value_sum: Tensor | None = None
+    squared_sum: Tensor | None = None
+    zero_count: Tensor | None = None
+    absolute_maximum: Tensor | None = None
+    channel_cv_weighted_sum: Tensor | None = None
+    channel_cv_weight: Tensor | None = None
+    token_cv_weighted_sum: Tensor | None = None
+    token_cv_weight: Tensor | None = None
 
 
 class ActivationDistributionAccumulator:
@@ -168,8 +173,6 @@ class ActivationDistributionAccumulator:
         detached = output.detach()
         if detached.numel() == 0:
             return
-        if not torch.isfinite(detached).all().item():
-            raise ValueError(f"Non-finite activation observed at layer {layer_name}")
 
         state = self._states.setdefault(
             layer_name, _ActivationState(module_type=module_type)
@@ -177,15 +180,44 @@ class ActivationDistributionAccumulator:
         if state.module_type != module_type:
             raise ValueError(f"Layer {layer_name} changed module type during profiling")
 
-        sample = deterministic_sample(detached, self.max_values_per_layer).to(
-            device="cpu", dtype=torch.float32
+        working = detached.to(dtype=torch.float32)
+        batch_finite = torch.isfinite(working).all()
+        state.finite = (
+            batch_finite
+            if state.finite is None
+            else torch.logical_and(state.finite, batch_finite)
         )
-        if state.sample.numel():
-            sample = deterministic_sample(
-                torch.cat((state.sample, sample)),
-                self.max_values_per_layer,
+        batch_sum = working.sum()
+        batch_squared_sum = working.square().sum()
+        batch_zero_count = torch.count_nonzero(working == 0)
+        batch_absmax = working.abs().amax()
+        state.value_sum = (
+            batch_sum if state.value_sum is None else state.value_sum + batch_sum
+        )
+        state.squared_sum = (
+            batch_squared_sum
+            if state.squared_sum is None
+            else state.squared_sum + batch_squared_sum
+        )
+        state.zero_count = (
+            batch_zero_count
+            if state.zero_count is None
+            else state.zero_count + batch_zero_count
+        )
+        state.absolute_maximum = (
+            batch_absmax
+            if state.absolute_maximum is None
+            else torch.maximum(state.absolute_maximum, batch_absmax)
+        )
+
+        remaining = self.max_values_per_layer - state.sample.numel()
+        if remaining > 0:
+            sample = deterministic_sample(working, remaining)
+            state.sample = (
+                sample
+                if not state.sample.numel()
+                else torch.cat((state.sample, sample))
             )
-        state.sample = sample
         state.num_values_seen += detached.numel()
         state.num_observations += 1
 
@@ -194,35 +226,83 @@ class ActivationDistributionAccumulator:
         state.token_axis = token_axis
         weight = detached.numel()
         if channel_axis is not None:
-            channel_cv = group_absmax_cv(detached, channel_axis)
-            if channel_cv is not None:
-                state.channel_cv_weighted_sum += channel_cv * weight
-                state.channel_cv_weight += weight
+            channel_cv, channel_valid = _group_absmax_cv_tensor(working, channel_axis)
+            channel_weight = channel_valid.to(working) * weight
+            weighted = channel_cv * channel_weight
+            state.channel_cv_weighted_sum = (
+                weighted
+                if state.channel_cv_weighted_sum is None
+                else state.channel_cv_weighted_sum + weighted
+            )
+            state.channel_cv_weight = (
+                channel_weight
+                if state.channel_cv_weight is None
+                else state.channel_cv_weight + channel_weight
+            )
         if token_axis is not None:
-            token_cv = group_absmax_cv(detached, token_axis)
-            if token_cv is not None:
-                state.token_cv_weighted_sum += token_cv * weight
-                state.token_cv_weight += weight
+            token_cv, token_valid = _group_absmax_cv_tensor(working, token_axis)
+            token_weight = token_valid.to(working) * weight
+            weighted = token_cv * token_weight
+            state.token_cv_weighted_sum = (
+                weighted
+                if state.token_cv_weighted_sum is None
+                else state.token_cv_weighted_sum + weighted
+            )
+            state.token_cv_weight = (
+                token_weight
+                if state.token_cv_weight is None
+                else state.token_cv_weight + token_weight
+            )
 
     def rows(self) -> list[dict[str, object]]:
         rows: list[dict[str, object]] = []
         for layer_name, state in self._states.items():
+            if state.finite is None or not bool(state.finite.item()):
+                raise ValueError(
+                    f"Non-finite activation observed at layer {layer_name}"
+                )
+            if (
+                state.value_sum is None
+                or state.squared_sum is None
+                or state.zero_count is None
+                or state.absolute_maximum is None
+            ):
+                raise AssertionError(f"Activation moments are missing for {layer_name}")
             summary = summarize_tensor(state.sample)
+            full_mean = float((state.value_sum / state.num_values_seen).item())
+            full_second_moment = float(
+                (state.squared_sum / state.num_values_seen).item()
+            )
+            full_variance = max(full_second_moment - full_mean * full_mean, 0.0)
+            summary.update(
+                {
+                    "mean": full_mean,
+                    "std": math.sqrt(full_variance),
+                    "absmax": float(state.absolute_maximum.item()),
+                    "zero_fraction": float(
+                        (state.zero_count / state.num_values_seen).item()
+                    ),
+                }
+            )
             channel_cv = (
-                state.channel_cv_weighted_sum / state.channel_cv_weight
-                if state.channel_cv_weight
+                float((state.channel_cv_weighted_sum / state.channel_cv_weight).item())
+                if state.channel_cv_weight is not None
+                and state.channel_cv_weighted_sum is not None
+                and float(state.channel_cv_weight.item()) > 0.0
                 else None
             )
             token_cv = (
-                state.token_cv_weighted_sum / state.token_cv_weight
-                if state.token_cv_weight
+                float((state.token_cv_weighted_sum / state.token_cv_weight).item())
+                if state.token_cv_weight is not None
+                and state.token_cv_weighted_sum is not None
+                and float(state.token_cv_weight.item()) > 0.0
                 else None
             )
             rows.append(
                 {
                     "layer_name": layer_name,
                     "module_type": state.module_type,
-                    "tensor_kind": "activation",
+                    "tensor_kind": "activation_input",
                     "num_values_seen": state.num_values_seen,
                     "num_observations": state.num_observations,
                     "sample_fraction": (state.sample.numel() / state.num_values_seen),
@@ -247,6 +327,21 @@ def _activation_group_axes(
     if module_type == "Linear" and tensor_rank == 2:
         return 1, None
     return None, None
+
+
+def _group_absmax_cv_tensor(
+    values: Tensor,
+    group_axis: int,
+) -> tuple[Tensor, Tensor]:
+    normalized_axis = group_axis % values.ndim
+    grouped = values.movedim(normalized_axis, 0).reshape(
+        values.shape[normalized_axis], -1
+    )
+    ranges = grouped.abs().amax(dim=1)
+    mean_range = ranges.mean()
+    valid = mean_range > 0.0
+    range_std = (ranges - mean_range).square().mean().sqrt()
+    return range_std / mean_range.clamp_min(1e-12), valid
 
 
 def profile_weight_distributions(
@@ -295,18 +390,23 @@ def activation_distribution_hooks(
 
             def record_activation(
                 current_module: nn.Module,
-                _inputs: tuple[object, ...],
-                output: Tensor,
+                inputs: tuple[object, ...],
                 *,
                 name: str = layer_name,
             ) -> None:
+                activation = next(
+                    (value for value in inputs if isinstance(value, Tensor)),
+                    None,
+                )
+                if activation is None:
+                    return
                 accumulator.observe(
                     name,
                     type(current_module).__name__,
-                    output,
+                    activation,
                 )
 
-            handles.append(module.register_forward_hook(record_activation))
+            handles.append(module.register_forward_pre_hook(record_activation))
         yield accumulator
     finally:
         for handle in handles:

@@ -137,6 +137,17 @@ def _adc_clip_for_weight_mapping(
     return (normalized_bound * input_range * weight_range).clamp_min(1e-12)
 
 
+def adc_clip_for_weight_mapping(
+    cfg: CIMConfig,
+    weight: torch.Tensor,
+    *,
+    tile_axis: int | None = None,
+) -> float | torch.Tensor | None:
+    """Expose the physical mapped-range rule to placement-control baselines."""
+
+    return _adc_clip_for_weight_mapping(cfg, weight, tile_axis=tile_axis)
+
+
 def analog_tile_linear_reference(
     x: torch.Tensor,
     weight: torch.Tensor,

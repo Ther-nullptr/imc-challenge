@@ -16,6 +16,7 @@ from .adc_observer import ADCObserver
 from .bpbs import bpbs_tile_conv2d, bpbs_tile_linear
 from .cim_simulator import (
     CIMConfig,
+    adc_clip_for_weight_mapping,
     analog_tile_conv2d,
     analog_tile_linear,
     digital_bitserial_conv2d,
@@ -29,6 +30,7 @@ from .fast_ops import (
 from .nonlinearity import cubic_nonlinearity
 from .quantization import (
     adc_fake_quantize,
+    adc_quantize,
     dequantize_symmetric,
     fake_quantize,
     fake_quantize_static_range,
@@ -84,6 +86,9 @@ class QATConfig:
     adc_step: float | None = None
     adc_hardware_k: float | None = None
     adc_range_model: Literal["absolute", "mapped"] = "absolute"
+    adc_placement: Literal["physical_partial_sum", "layer_output"] = (
+        "physical_partial_sum"
+    )
     backend: Literal["float", "fake", "aimc", "dimc"] = "fake"
     aimc_datapath: Literal["generic_tile", "jia_bpbs"] = "generic_tile"
     generic_implementation: Literal["reference", "vectorized", "auto"] = "auto"
@@ -112,6 +117,30 @@ class QATConfig:
     seed: int | None = None
     fast_ops: bool = True
     compensate: bool = False
+
+
+def _continuous_surrogate_config(config: CIMConfig) -> CIMConfig:
+    """Keep differentiable analog effects while removing sampled/ADC effects."""
+
+    return replace(
+        config,
+        adc_bits=None,
+        adc_mode="dynamic",
+        adc_clip=None,
+        adc_step=None,
+        adc_hardware_k=None,
+        adc_range_model="absolute",
+        adc_input_range=None,
+        adc_weight_range=None,
+        adc_gain_shift=0,
+        noise_std=0.0,
+        bit_flip_prob=0.0,
+        stuck_at_prob=0.0,
+        adc_gain_mismatch_std=0.0,
+        adc_offset_mismatch_std_lsb=0.0,
+        adc_inl_std_lsb=0.0,
+        adc_read_noise_std_lsb=0.0,
+    )
 
 
 class QATWrapper(nn.Module):
@@ -271,6 +300,99 @@ class QATWrapper(nn.Module):
             seed=cfg.seed,
             compensate=cfg.compensate,
         )
+
+    def _validate_layer_output_adc(self) -> None:
+        cfg = self.config
+        if cfg.adc_placement != "layer_output":
+            return
+        if cfg.backend != "aimc" or cfg.aimc_datapath != "generic_tile":
+            raise ValueError(
+                "layer-output ADC placement requires the generic AIMC backend"
+            )
+        unsupported = (
+            cfg.alpha
+            or cfg.noise_std
+            or cfg.ir_drop
+            or cfg.bit_flip_prob
+            or cfg.stuck_at_prob
+            or cfg.adc_gain_mismatch_std
+            or cfg.adc_offset_mismatch_std_lsb
+            or cfg.adc_inl_std_lsb
+            or cfg.adc_read_noise_std_lsb
+            or cfg.compensate
+        )
+        if unsupported:
+            raise ValueError(
+                "layer-output placement is an ADC-only control and rejects "
+                "additional hardware nonidealities"
+            )
+
+    def _layer_output_adc(
+        self,
+        partial: torch.Tensor,
+        mapped_weight: torch.Tensor,
+        *,
+        output_channel_axis: int,
+    ) -> torch.Tensor:
+        cfg = self.config
+        self._validate_layer_output_adc()
+        if cfg.adc_bits is None:
+            return partial
+
+        rows = mapped_weight[0].numel()
+        tile_count = (rows + cfg.tile_rows - 1) // cfg.tile_rows
+        hardware = self._cim_config(mapped_weight)
+        clip: float | torch.Tensor | None
+        step: float | torch.Tensor | None
+        if hardware.adc_step is not None:
+            clip = None
+            step = hardware.adc_step * tile_count
+        elif hardware.adc_range_model == "absolute":
+            clip = None if hardware.adc_clip is None else hardware.adc_clip * tile_count
+            step = None
+        else:
+            padded_rows = tile_count * cfg.tile_rows
+            flattened = mapped_weight.reshape(mapped_weight.shape[0], rows)
+            if padded_rows != rows:
+                flattened = F.pad(flattened, (0, padded_rows - rows))
+            tiled_weight = flattened.reshape(
+                mapped_weight.shape[0], tile_count, cfg.tile_rows
+            )
+            tile_clip = adc_clip_for_weight_mapping(
+                hardware,
+                tiled_weight,
+                tile_axis=1,
+            )
+            if tile_clip is None:
+                raise RuntimeError("mapped layer-output ADC has no clipping range")
+            tile_clip = torch.as_tensor(
+                tile_clip,
+                device=partial.device,
+                dtype=partial.dtype,
+            )
+            if tile_clip.ndim >= 2 and tile_clip.shape[0] == tile_count:
+                clip = tile_clip.sum(dim=0)
+            else:
+                clip = tile_clip * tile_count
+            step = None
+
+        if torch.is_tensor(clip) and clip.ndim == 1:
+            shape = [1] * partial.ndim
+            shape[output_channel_axis] = clip.numel()
+            clip = clip.reshape(shape)
+        result = adc_quantize(
+            partial,
+            bits=cfg.adc_bits,
+            mode=cfg.adc_mode,
+            clip=clip,
+            step=step,
+            gain_shift=self.get_adc_gain_shift(),
+            rounding=cfg.adc_rounding,
+        )
+        observer = self._active_adc_observer()
+        if observer is not None:
+            observer.update(partial, result)
+        return result.value
 
     def start_input_range_calibration(
         self,
@@ -916,6 +1038,21 @@ class QATWrapper(nn.Module):
         hardware_config = self._cim_config(nominal_wq)
         wq = self._apply_weight_programming_noise(nominal_wq)
         if cfg.backend == "aimc":
+            if cfg.adc_placement == "layer_output":
+                output = self._layer_output_adc(
+                    F.linear(xq, wq, None),
+                    nominal_wq,
+                    output_channel_axis=-1,
+                )
+                if correction is not None:
+                    output = output.to(torch.float32) + correction.to(
+                        torch.float32
+                    ) * wq.to(torch.float32).sum(dim=-1)
+                if self.module.bias is not None:
+                    output = output + self.module.bias.to(torch.float32)
+                return output.to(dtype=xq.dtype)
+            if cfg.adc_placement != "physical_partial_sum":
+                raise ValueError(f"unsupported ADC placement: {cfg.adc_placement}")
             if cfg.aimc_datapath == "jia_bpbs":
                 return bpbs_tile_linear(
                     xq,
@@ -929,8 +1066,6 @@ class QATWrapper(nn.Module):
                 raise ValueError(f"unsupported AIMC datapath: {cfg.aimc_datapath}")
             use_linear_ste = bool(
                 correction is None
-                and not cfg.alpha
-                and not cfg.ir_drop
                 and not cfg.compensate
                 and torch.is_grad_enabled()
                 and (xq.requires_grad or wq.requires_grad)
@@ -945,7 +1080,15 @@ class QATWrapper(nn.Module):
                         random_stream=self._random_stream(),
                         adc_observer=self._active_adc_observer(),
                     )
-                surrogate = F.linear(xq, wq, self.module.bias)
+                if cfg.alpha or cfg.ir_drop:
+                    surrogate = analog_tile_linear(
+                        xq,
+                        wq,
+                        self.module.bias,
+                        _continuous_surrogate_config(hardware_config),
+                    )
+                else:
+                    surrogate = F.linear(xq, wq, self.module.bias)
                 merged = (
                     surrogate.float()
                     + (hardware_output.float() - surrogate.float()).detach()
@@ -1090,6 +1233,43 @@ class QATWrapper(nn.Module):
             hardware_config = self._cim_config(nominal_wq)
             wq = self._apply_weight_programming_noise(nominal_wq)
             if cfg.backend == "aimc":
+                if cfg.adc_placement == "layer_output":
+                    output = self._layer_output_adc(
+                        F.conv2d(
+                            xq,
+                            wq,
+                            None,
+                            self.module.stride,
+                            self.module.padding,
+                            self.module.dilation,
+                            self.module.groups,
+                        ),
+                        nominal_wq,
+                        output_channel_axis=1,
+                    )
+                    if correction is not None:
+                        if correction.numel() != 1:
+                            raise ValueError(
+                                "Conv2d A-shift requires one affine input range"
+                            )
+                        correction_input = torch.ones_like(xq, dtype=torch.float32)
+                        correction_input = correction_input * correction.float()
+                        output = output.float() + F.conv2d(
+                            correction_input,
+                            wq.float(),
+                            None,
+                            self.module.stride,
+                            self.module.padding,
+                            self.module.dilation,
+                            self.module.groups,
+                        )
+                    if self.module.bias is not None:
+                        output = output.float() + self.module.bias.float().reshape(
+                            1, -1, 1, 1
+                        )
+                    return output.to(dtype=xq.dtype)
+                if cfg.adc_placement != "physical_partial_sum":
+                    raise ValueError(f"unsupported ADC placement: {cfg.adc_placement}")
                 if cfg.aimc_datapath == "jia_bpbs":
                     return bpbs_tile_conv2d(
                         xq,
@@ -1105,6 +1285,52 @@ class QATWrapper(nn.Module):
                     )
                 if cfg.aimc_datapath != "generic_tile":
                     raise ValueError(f"unsupported AIMC datapath: {cfg.aimc_datapath}")
+                use_conv_ste = bool(
+                    correction is None
+                    and not cfg.compensate
+                    and torch.is_grad_enabled()
+                    and (xq.requires_grad or wq.requires_grad)
+                )
+                if use_conv_ste:
+                    with torch.no_grad():
+                        hardware_output = analog_tile_conv2d(
+                            xq,
+                            wq,
+                            self.module.bias,
+                            hardware_config,
+                            stride=self.module.stride,
+                            padding=self.module.padding,
+                            dilation=self.module.dilation,
+                            groups=self.module.groups,
+                            random_stream=self._random_stream(),
+                            adc_observer=self._active_adc_observer(),
+                        )
+                    if cfg.alpha or cfg.ir_drop:
+                        surrogate = analog_tile_conv2d(
+                            xq,
+                            wq,
+                            self.module.bias,
+                            _continuous_surrogate_config(hardware_config),
+                            stride=self.module.stride,
+                            padding=self.module.padding,
+                            dilation=self.module.dilation,
+                            groups=self.module.groups,
+                        )
+                    else:
+                        surrogate = F.conv2d(
+                            xq,
+                            wq,
+                            self.module.bias,
+                            self.module.stride,
+                            self.module.padding,
+                            self.module.dilation,
+                            self.module.groups,
+                        )
+                    output = (
+                        surrogate.float()
+                        + (hardware_output.float() - surrogate.float()).detach()
+                    )
+                    return output.to(dtype=surrogate.dtype)
                 output = analog_tile_conv2d(
                     xq,
                     wq,
@@ -1650,6 +1876,7 @@ def activation_quantizer_contract(model: nn.Module) -> dict[str, object]:
             "weight_granularity": module.config.weight_quantization_granularity,
             "weight_quantizer": module.config.weight_quantizer,
             "scale_parameterization": module.config.scale_parameterization,
+            "adc_placement": module.config.adc_placement,
             "execution_path": module.execution_path,
             "quantizer": (
                 "raoq_affine" if module._uses_raoq_affine_activation() else "symmetric"
@@ -1688,7 +1915,7 @@ def activation_quantizer_contract(model: nn.Module) -> dict[str, object]:
         allow_nan=False,
     )
     return {
-        "schema_version": 3,
+        "schema_version": 4,
         "sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
         "num_layers": len(rows),
         "rows": rows,

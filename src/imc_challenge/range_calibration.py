@@ -563,8 +563,12 @@ def calibrate_model_gain_shifts(
         raise ValueError("gain-shift calibration supports only generic AIMC tiles")
     if hardware_config.adc_bits is None or hardware_config.adc_mode != "fixed":
         raise ValueError("range calibration requires a fixed low-bit ADC")
-    if hardware_config.adc_clip is None and hardware_config.adc_step is None:
-        raise ValueError("fixed ADC calibration requires clip or step")
+    if (
+        hardware_config.adc_clip is None
+        and hardware_config.adc_step is None
+        and hardware_config.adc_hardware_k is None
+    ):
+        raise ValueError("fixed ADC calibration requires clip, step, or hardware k")
     if clean_config.backend != "fake" or clean_config.adc_bits is not None:
         raise ValueError("clean calibration config must be ADC-free fake quantization")
     if observer_max_samples <= 0:

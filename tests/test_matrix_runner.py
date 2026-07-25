@@ -24,6 +24,7 @@ def test_build_command_uses_argv_without_shell_interpolation():
         "matrix_id": "unit",
         "task": "vision",
         "run_key": "abc",
+        "method_id": "gem_qat",
         "model_path": "/tmp/a model; touch injected",
         "adc_bits": 6,
         "record_adc_metrics": True,
@@ -45,6 +46,7 @@ def test_build_command_uses_argv_without_shell_interpolation():
     assert "--protect-layer-patterns" not in command
     assert not any("adc-bits-by-layer" in token for token in command)
     assert command[command.index("--seed") + 1] == "2"
+    assert command[command.index("--method-id") + 1] == "gem_qat"
     assert command[command.index("--static-hardware-seeds") + 1] == "101"
     assert ";" not in {token for token in command if token != row["model_path"]}
 
@@ -61,12 +63,48 @@ def test_build_command_joins_sequence_values_without_shell_syntax():
     assert command[-2:] == ["--static-hardware-seeds", "1,7,9"]
 
 
+def test_build_command_maps_formal_challenge_noise_profile_to_cli():
+    command = build_command(
+        {
+            "script": "scripts/run_formal_challenge_case.py",
+            "track": "challenge",
+            "noise_profile": "adc_code_noise",
+            "noise_domain": "adc_code",
+        }
+    )
+
+    assert command[-2:] == ["--perturbation-id", "adc_code_noise"]
+    assert "--noise-domain" not in command
+
+
 def test_track_wrappers_have_isolated_default_configs():
     challenge_args = run_challenge_matrix.build_argparser().parse_args(["--dry-run"])
     paper_args = run_paper_matrix.build_argparser().parse_args(["--dry-run"])
 
     assert challenge_args.config == Path("configs/challenge/vision_pilot.json")
     assert paper_args.config == Path("configs/paper/vision_pilot.json")
+
+
+def test_track_wrappers_expose_disjoint_formal_row_selectors():
+    arguments = [
+        "--model-id",
+        "resnet50",
+        "--method-id",
+        "gec_qat",
+        "--seed",
+        "2",
+        "--run-key",
+        "abc123",
+    ]
+
+    challenge = run_challenge_matrix.build_argparser().parse_args(arguments)
+    paper = run_paper_matrix.build_argparser().parse_args(arguments)
+
+    for parsed in (challenge, paper):
+        assert parsed.model_ids == ["resnet50"]
+        assert parsed.method_ids == ["gec_qat"]
+        assert parsed.software_seeds == [2]
+        assert parsed.run_keys == ["abc123"]
 
 
 def _write_complete_run(run_dir: Path, run_key: str) -> Path:
@@ -187,6 +225,20 @@ def test_plan_matrix_has_deterministic_isolated_run_directories(tmp_path):
     assert all("--results-dir" in run.command for run in first)
 
 
+def test_plan_and_execute_matrix_filter_disjoint_rows(tmp_path):
+    matrix_path = _write_matrix(tmp_path, _write_child_script(tmp_path))
+    selectors = {"value": {"ok", "ok-again"}}
+
+    plans = plan_matrix(matrix_path, selectors=selectors)
+    summary = execute_matrix(matrix_path, dry_run=True, selectors=selectors)
+
+    assert {plan.row["value"] for plan in plans} == {"ok", "ok-again"}
+    assert summary["counts"]["planned"] == 2
+    assert summary["selection"] == {"value": ["ok", "ok-again"]}
+    manifests = list((tmp_path / "results/manifests").glob("runner-unit__*.json"))
+    assert len(manifests) == 1
+
+
 def test_execute_continues_after_failure_and_resumes_complete_rows(tmp_path):
     matrix_path = _write_matrix(tmp_path, _write_child_script(tmp_path))
 
@@ -204,6 +256,52 @@ def test_execute_continues_after_failure_and_resumes_complete_rows(tmp_path):
     assert second["counts"]["failed"] == 1
     manifest = tmp_path / "results" / "manifests" / "runner-unit.json"
     assert manifest.is_file()
+
+
+def test_resume_in_place_preserves_partial_pipeline_artifacts(tmp_path):
+    child = tmp_path / "resumable_child.py"
+    child.write_text(
+        "\n".join(
+            [
+                "import argparse",
+                "from pathlib import Path",
+                "parser = argparse.ArgumentParser()",
+                "parser.add_argument('--results-dir', required=True)",
+                "parser.add_argument('--case')",
+                "args = parser.parse_args()",
+                "output = Path(args.results_dir)",
+                "output.mkdir(parents=True, exist_ok=True)",
+                "marker = output / 'stage-one.done'",
+                "if not marker.exists():",
+                "    marker.write_text('complete')",
+                "    raise SystemExit(3)",
+                "(output / 'result.txt').write_text('resumed')",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    matrix = {
+        "schema_version": 1,
+        "matrix_id": "resumable",
+        "track": "challenge",
+        "results_root": str(tmp_path / "results"),
+        "evidence_stage": "pilot",
+        "evidence_scope": "diagnostic",
+        "script": str(child),
+        "base": {"resume_in_place": True},
+        "axes": {"case": ["only"]},
+    }
+    matrix_path = tmp_path / "matrix.json"
+    matrix_path.write_text(json.dumps(matrix), encoding="utf-8")
+
+    first = execute_matrix(matrix_path, dry_run=False)
+    second = execute_matrix(matrix_path, dry_run=False)
+    run_dir = plan_matrix(matrix_path)[0].run_dir
+
+    assert first["counts"]["failed"] == 1
+    assert second["counts"]["completed"] == 1
+    assert (run_dir / "artifacts" / "stage-one.done").is_file()
+    assert not list(run_dir.glob("artifacts.stale-*"))
 
 
 def test_dry_run_writes_manifest_without_starting_children(tmp_path):

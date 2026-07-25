@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
@@ -29,16 +30,19 @@ _COMMAND_METADATA_FIELDS = {
     "architecture_family",
     "comparison_role",
     "perturbation_id",
+    "noise_domain",
     "training_graph",
     "baseline",
     "required_mapped_mac_coverage",
     "required_mapped_operator_coverage",
     "adc_bits_by_layer",
     "correctness_gate",
+    "resume_in_place",
 }
 _COMMAND_ALIASES = {
     "software_seed": "seed",
     "hardware_seed": "static_hardware_seeds",
+    "noise_profile": "perturbation_id",
 }
 
 
@@ -129,12 +133,39 @@ def inspect_completion(run_dir: Path, row: Mapping[str, object]) -> CompletionSt
     return CompletionState(True, "complete and hash-verified")
 
 
-def plan_matrix(matrix_path: str | Path) -> list[PlannedRun]:
+def _matches_selectors(
+    row: Mapping[str, object],
+    selectors: Mapping[str, set[object]] | None,
+) -> bool:
+    if not selectors:
+        return True
+    return all(row.get(field) in allowed for field, allowed in selectors.items())
+
+
+def _serializable_selection(
+    selectors: Mapping[str, set[object]] | None,
+) -> dict[str, list[object]]:
+    if not selectors:
+        return {}
+    return {
+        field: sorted(values, key=str)
+        for field, values in sorted(selectors.items())
+        if values
+    }
+
+
+def plan_matrix(
+    matrix_path: str | Path,
+    *,
+    selectors: Mapping[str, set[object]] | None = None,
+) -> list[PlannedRun]:
     matrix = load_matrix(matrix_path)
     rows = expand_matrix(matrix)
     results_root = Path(str(matrix["results_root"]))
     planned: list[PlannedRun] = []
     for row in rows:
+        if not _matches_selectors(row, selectors):
+            continue
         run_dir = results_root / "runs" / str(row["run_key"])
         command_row = {
             **row,
@@ -184,12 +215,45 @@ def _build_artifact_manifest(run_dir: Path) -> dict[str, object]:
     return {"artifacts": rows}
 
 
+def _record_gpu_preflight(run_dir: Path) -> None:
+    queries = (
+        (
+            "devices",
+            [
+                "nvidia-smi",
+                "--query-gpu=index,uuid,name,utilization.gpu,memory.used,memory.total",
+                "--format=csv,noheader,nounits",
+            ],
+        ),
+        (
+            "processes",
+            [
+                "nvidia-smi",
+                "--query-compute-apps=gpu_uuid,pid,process_name,used_gpu_memory",
+                "--format=csv,noheader",
+            ],
+        ),
+    )
+    for label, command in queries:
+        completed = subprocess.run(
+            command,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        (run_dir / f"gpu-preflight-{label}.csv").write_text(
+            completed.stdout,
+            encoding="utf-8",
+        )
+
+
 def execute_matrix(
     matrix_path: str | Path,
     *,
     dry_run: bool,
     max_parallel: int = 1,
     expected_track: str | None = None,
+    selectors: Mapping[str, set[object]] | None = None,
 ) -> dict[str, object]:
     if max_parallel != 1:
         raise ValueError("Only serial matrix execution is currently supported")
@@ -199,7 +263,7 @@ def execute_matrix(
         raise ValueError(
             f"Expected track={expected_track}, got track={matrix.get('track')}"
         )
-    plans = plan_matrix(matrix_path)
+    plans = plan_matrix(matrix_path, selectors=selectors)
     if matrix.get("track") == "paper" and matrix.get("evidence_stage") == "formal":
         from .correctness_gate import validate_correctness_gate
 
@@ -237,7 +301,8 @@ def execute_matrix(
             state = "dry_run"
         else:
             plan.run_dir.mkdir(parents=True, exist_ok=True)
-            _archive_stale_artifacts(plan.run_dir)
+            if not plan.row.get("resume_in_place", False):
+                _archive_stale_artifacts(plan.run_dir)
             _write_json(
                 plan.run_dir / "status.json",
                 {
@@ -248,6 +313,8 @@ def execute_matrix(
                 },
             )
             try:
+                if str(plan.row.get("device", "")).startswith("cuda"):
+                    _record_gpu_preflight(plan.run_dir)
                 with (
                     (plan.run_dir / "stdout.log").open("w", encoding="utf-8") as stdout,
                     (plan.run_dir / "stderr.log").open("w", encoding="utf-8") as stderr,
@@ -309,11 +376,23 @@ def execute_matrix(
         "matrix_id": matrix["matrix_id"],
         "track": matrix["track"],
         "dry_run": dry_run,
+        "selection": _serializable_selection(selectors),
         "counts": counts,
         "runs": run_rows,
     }
+    manifest_stem = str(matrix["matrix_id"])
+    if selectors:
+        selection_payload = json.dumps(
+            _serializable_selection(selectors),
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        selection_hash = hashlib.sha256(selection_payload.encode("utf-8")).hexdigest()[
+            :12
+        ]
+        manifest_stem = f"{manifest_stem}__{selection_hash}"
     manifest_path = (
-        Path(str(matrix["results_root"])) / "manifests" / f"{matrix['matrix_id']}.json"
+        Path(str(matrix["results_root"])) / "manifests" / (f"{manifest_stem}.json")
     )
     _write_json(manifest_path, summary)
     return summary

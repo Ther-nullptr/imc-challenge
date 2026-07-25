@@ -103,6 +103,19 @@ def validate_row(row: Mapping[str, object]) -> None:
                 "Adaptive challenge bypasses are permitted only as diagnostic evidence"
             )
 
+    is_formal_distribution = (
+        row.get("evidence_stage") == "formal"
+        and task == "imagenet_distribution_profile"
+    )
+    if is_formal_distribution:
+        if row.get("calibration_limit") is not None:
+            raise ValueError(
+                "Formal distribution rows require the complete training split"
+            )
+        if row.get("formal_full_data") is not True:
+            raise ValueError("Formal distribution rows must set formal_full_data=true")
+        return
+
     is_formal_vision = row.get("evidence_stage") == "formal" and (
         "vision" in task or "imagenet" in task
     )
@@ -141,7 +154,20 @@ def expand_matrix(matrix: Mapping[str, object]) -> list[dict[str, object]]:
         len(_axis_values(axes, "software_seed")) if "software_seed" in axes else 0
     )
     hardware_seed_count = (
-        len(_axis_values(axes, "hardware_seed")) if "hardware_seed" in axes else 0
+        len(_axis_values(axes, "hardware_seed"))
+        if "hardware_seed" in axes
+        else len(
+            base.get("hardware_evaluation_seeds", [])
+            if isinstance(
+                base.get("hardware_evaluation_seeds", []),
+                Sequence,
+            )
+            and not isinstance(
+                base.get("hardware_evaluation_seeds", []),
+                (str, bytes, bytearray),
+            )
+            else []
+        )
     )
 
     rows: list[dict[str, object]] = []

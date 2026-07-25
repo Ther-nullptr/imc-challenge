@@ -1,20 +1,20 @@
 {
-  "schema_version": 1,
-  "matrix_id": "challenge-vision-formal-v1",
+  "schema_version": 2,
+  "matrix_id": "challenge-vision-formal-v2",
   "track": "challenge",
   "results_root": "results/challenge",
   "evidence_stage": "formal",
   "evidence_scope": "formal_candidate",
-  "script": "scripts/run_imagenet_qat.py",
+  "script": "scripts/run_formal_challenge_case.py",
   "base": {
     "task": "imagenet_noise_sensitivity",
-    "mode": "qat_finetune",
     "backend": "aimc",
     "aimc_datapath": "generic_tile",
-    "input_bits": 8,
-    "weight_bits": 8,
     "adc_mode": "fixed",
+    "adc_rounding": "nearest",
     "adc_range_model": "mapped",
+    "adc_bits": 6,
+    "adc_clip": 4.0,
     "tile_rows": 128,
     "compensate": false,
     "protect_layer_patterns": null,
@@ -25,71 +25,99 @@
     "train_limit": null,
     "val_limit": null,
     "formal_full_data": true,
-    "epochs": 40,
-    "batch_size": 64,
-    "required_mapped_mac_coverage": 1.0,
-    "device": "cuda"
-  },
-  "axes": {
-    "hardware_seed": [
+    "epochs": 1,
+    "calibration_batch_size": 32,
+    "num_workers": 8,
+    "hardware_evaluation_seeds": [
       101,
       102,
       103,
       104,
       105
     ],
-    "method": [
-      {
-        "method_id": "fixed_range_ptq",
-        "training_graph": "none"
-      },
-      {
-        "method_id": "distribution_initialized_qat",
-        "training_graph": "physical_partial_sum"
-      },
-      {
-        "method_id": "graph_exact_noise_aware_qat",
-        "training_graph": "physical_partial_sum"
-      }
-    ],
+    "minimum_mapped_mac_coverage": 1.0,
+    "required_mapped_mac_coverage": 1.0,
+    "required_mapped_operator_coverage": 1.0,
+    "resume_in_place": true,
+    "device": "cuda"
+  },
+  "axes": {
     "model": [
       {
         "model_id": "resnet50",
-        "model_path": "~/models/resnet-50",
+        "model_path": "/home/wyj24/models/resnet-50",
         "architecture_family": "cnn",
-        "comparison_role": "primary"
+        "comparison_role": "primary",
+        "batch_size": 192,
+        "eval_batch_size": 192
       },
       {
         "model_id": "deit_small",
-        "model_path": "~/models/deit-small-patch16-224",
+        "model_path": "/home/wyj24/models/deit-small-patch16-224",
         "architecture_family": "vit",
-        "comparison_role": "primary"
+        "comparison_role": "primary",
+        "batch_size": 128,
+        "eval_batch_size": 128
+      },
+      {
+        "model_id": "resnet18",
+        "model_path": "/home/wyj24/models/resnet-18",
+        "architecture_family": "cnn",
+        "comparison_role": "transfer",
+        "batch_size": 256,
+        "eval_batch_size": 256
       },
       {
         "model_id": "swin_tiny",
-        "model_path": "~/models/swin-tiny",
+        "model_path": "/home/wyj24/models/swin-tiny-patch4-window7-224",
         "architecture_family": "vit",
-        "comparison_role": "transfer"
+        "comparison_role": "transfer",
+        "batch_size": 64,
+        "eval_batch_size": 96
       }
     ],
-    "perturbation": [
+    "protocol": [
       {
-        "perturbation_id": "low_bit_adc",
-        "backend": "aimc",
-        "adc_bits": 6,
-        "adc_hardware_k": 3.0
+        "method_id": "calibrated_ptq",
+        "noise_profile": "ideal_adc",
+        "training_graph": "none",
+        "noise_domain": "control"
       },
       {
-        "perturbation_id": "continuous_cubic",
-        "backend": "aimc",
-        "adc_bits": null,
-        "alpha": 0.1
+        "method_id": "calibrated_ptq",
+        "noise_profile": "adc_code_noise",
+        "training_graph": "none",
+        "noise_domain": "adc_code"
       },
       {
-        "perturbation_id": "dimc_bit_flip",
-        "backend": "dimc",
-        "adc_bits": null,
-        "bit_flip_prob": 0.0001
+        "method_id": "calibrated_ptq",
+        "noise_profile": "cubic_response",
+        "training_graph": "none",
+        "noise_domain": "continuous"
+      },
+      {
+        "method_id": "calibrated_ptq",
+        "noise_profile": "ir_drop",
+        "training_graph": "none",
+        "noise_domain": "continuous"
+      },
+      {
+        "method_id": "calibrated_ptq",
+        "noise_profile": "programming_variation",
+        "training_graph": "none",
+        "noise_domain": "continuous"
+      },
+      {
+        "method_id": "calibrated_ptq",
+        "noise_profile": "combined_aimc",
+        "training_graph": "none",
+        "noise_domain": "combined"
+      },
+      {
+        "method_id": "noise_aware_qat",
+        "noise_profile": "combined_aimc",
+        "training_graph": "physical_partial_sum",
+        "noise_domain": "combined"
       }
     ],
     "software_seed": [
