@@ -693,7 +693,10 @@ def validate_reevaluation_trace(
         or config.get("reevaluation_scope") != "formal"
     ):
         raise ValueError("formal reevaluation used a diagnostic scope")
-    if Path(str(config.get("source_training_run", ""))) != source_run:
+    configured_source_run = Path(
+        str(config.get("source_training_run", ""))
+    ).expanduser()
+    if configured_source_run.resolve() != source_run.expanduser().resolve():
         raise ValueError("formal reevaluation points to a different training run")
     if config.get("deployment_adc_placement") != "physical_partial_sum":
         raise ValueError("formal reevaluation did not execute the physical ADC graph")
@@ -979,7 +982,7 @@ def execute_formal_vision_case(
         )
     if reevaluation_trace is None:
         raise RuntimeError(
-            "reevaluation returned without five valid full-data hardware replays"
+            "reevaluation returned without the configured full-data hardware replay set"
         )
     reevaluation_summary = validate_reevaluation_trace(
         reevaluation_trace,

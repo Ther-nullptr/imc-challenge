@@ -426,3 +426,24 @@ def test_reevaluation_trace_gate_requires_one_full_deterministic_replay(tmp_path
             hardware_seeds=(101,),
             required_mapped_mac_coverage=1.0,
         )
+
+
+def test_reevaluation_trace_gate_normalizes_equivalent_source_paths(
+    tmp_path,
+    monkeypatch,
+):
+    monkeypatch.chdir(tmp_path)
+    source_run = Path("source")
+    trace = Path("reevaluation")
+    _write_reevaluation_trace(trace, source_run.resolve())
+
+    summary = validate_reevaluation_trace(
+        trace,
+        source_run=source_run,
+        expected_method_id="gec_qat",
+        expected_seed=7,
+        hardware_seeds=(101,),
+        required_mapped_mac_coverage=1.0,
+    )
+
+    assert summary["hardware_seed_count"] == 1

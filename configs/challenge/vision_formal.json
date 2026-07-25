@@ -1,6 +1,6 @@
 {
   "schema_version": 3,
-  "matrix_id": "challenge-vision-formal-v3",
+  "matrix_id": "challenge-vision-formal-v4",
   "track": "challenge",
   "results_root": "results/challenge",
   "evidence_stage": "formal",

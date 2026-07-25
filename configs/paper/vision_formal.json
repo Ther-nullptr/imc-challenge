@@ -1,6 +1,6 @@
 {
   "schema_version": 4,
-  "matrix_id": "paper-vision-formal-v4",
+  "matrix_id": "paper-vision-formal-v5",
   "track": "paper",
   "results_root": "results/paper",
   "evidence_stage": "formal",

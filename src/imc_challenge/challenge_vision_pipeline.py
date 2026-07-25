@@ -556,7 +556,8 @@ def execute_challenge_vision_case(
         )
     if reevaluation_trace is None:
         raise RuntimeError(
-            "challenge reevaluation returned without five full-data replays"
+            "challenge reevaluation returned without the configured full-data "
+            "hardware replay set"
         )
     reevaluation_summary = validate_reevaluation_trace(
         reevaluation_trace,
