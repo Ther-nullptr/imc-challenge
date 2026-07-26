@@ -1564,6 +1564,114 @@ def test_generic_qat_detaches_hardware_graph_and_keeps_conv_ste(monkeypatch):
     assert layer.weight.grad is not None and torch.count_nonzero(layer.weight.grad) > 0
 
 
+def test_raoq_a_shift_linear_detaches_hardware_graph_and_keeps_corrected_ste(
+    monkeypatch,
+):
+    calls = []
+
+    def fake_hardware_forward(x, weight, bias, cfg, **kwargs):
+        calls.append(torch.is_grad_enabled())
+        base = F.linear(x, weight, bias)
+        return base.detach() + 2.0 if not torch.is_grad_enabled() else base
+
+    layer = nn.Linear(3, 2, bias=True)
+    wrapper = QATWrapper(
+        layer,
+        QATConfig(
+            backend="fake",
+            linear_input_granularity="static",
+            raoq_affine_activation=True,
+            raoq_affine_learnable=True,
+        ),
+        "linear",
+    )
+    start_input_range_calibration(wrapper, std_alpha=0.01)
+    wrapper(torch.tensor([[-1.0, 0.0, 3.0]]))
+    finish_input_range_calibration(wrapper)
+    wrapper.config = replace(
+        wrapper.config,
+        backend="aimc",
+        aimc_datapath="generic_tile",
+        adc_placement="physical_partial_sum",
+        adc_bits=6,
+        adc_mode="fixed",
+        adc_range_model="mapped",
+        raoq_a_shift=True,
+    )
+    monkeypatch.setattr(qat_module, "analog_tile_linear", fake_hardware_forward)
+    inputs = torch.randn(2, 3)
+    with torch.no_grad():
+        expected = wrapper(inputs)
+    calls.clear()
+    inputs = inputs.detach().requires_grad_()
+
+    output = wrapper(inputs)
+
+    assert calls == [False]
+    assert torch.equal(output, expected)
+    output.sum().backward()
+    assert inputs.grad is not None and torch.count_nonzero(inputs.grad) > 0
+    assert layer.weight.grad is not None and torch.count_nonzero(layer.weight.grad) > 0
+
+
+def test_raoq_a_shift_conv_detaches_hardware_graph_and_keeps_corrected_ste(
+    monkeypatch,
+):
+    calls = []
+
+    def fake_hardware_forward(x, weight, bias, cfg, **kwargs):
+        calls.append(torch.is_grad_enabled())
+        base = F.conv2d(
+            x,
+            weight,
+            bias,
+            kwargs["stride"],
+            kwargs["padding"],
+            kwargs["dilation"],
+            kwargs["groups"],
+        )
+        return base.detach() + 2.0 if not torch.is_grad_enabled() else base
+
+    layer = nn.Conv2d(3, 4, kernel_size=3, padding=1, bias=True)
+    wrapper = QATWrapper(
+        layer,
+        QATConfig(
+            backend="fake",
+            linear_input_granularity="static",
+            raoq_affine_activation=True,
+            raoq_affine_learnable=True,
+        ),
+        "conv",
+    )
+    start_input_range_calibration(wrapper, std_alpha=0.01)
+    wrapper(torch.randn(1, 3, 5, 5))
+    finish_input_range_calibration(wrapper)
+    wrapper.config = replace(
+        wrapper.config,
+        backend="aimc",
+        aimc_datapath="generic_tile",
+        adc_placement="physical_partial_sum",
+        adc_bits=6,
+        adc_mode="fixed",
+        adc_range_model="mapped",
+        raoq_a_shift=True,
+    )
+    monkeypatch.setattr(qat_module, "analog_tile_conv2d", fake_hardware_forward)
+    inputs = torch.randn(2, 3, 5, 5)
+    with torch.no_grad():
+        expected = wrapper(inputs)
+    calls.clear()
+    inputs = inputs.detach().requires_grad_()
+
+    output = wrapper(inputs)
+
+    assert calls == [False]
+    assert torch.equal(output, expected)
+    output.sum().backward()
+    assert inputs.grad is not None and torch.count_nonzero(inputs.grad) > 0
+    assert layer.weight.grad is not None and torch.count_nonzero(layer.weight.grad) > 0
+
+
 def test_noisy_continuous_linear_uses_detached_hardware_and_adc_free_surrogate(
     monkeypatch,
 ):

@@ -1065,8 +1065,7 @@ class QATWrapper(nn.Module):
             if cfg.aimc_datapath != "generic_tile":
                 raise ValueError(f"unsupported AIMC datapath: {cfg.aimc_datapath}")
             use_linear_ste = bool(
-                correction is None
-                and not cfg.compensate
+                not cfg.compensate
                 and torch.is_grad_enabled()
                 and (xq.requires_grad or wq.requires_grad)
             )
@@ -1075,7 +1074,7 @@ class QATWrapper(nn.Module):
                     hardware_output = analog_tile_linear(
                         xq,
                         wq,
-                        self.module.bias,
+                        None if correction is not None else self.module.bias,
                         hardware_config,
                         random_stream=self._random_stream(),
                         adc_observer=self._active_adc_observer(),
@@ -1084,11 +1083,30 @@ class QATWrapper(nn.Module):
                     surrogate = analog_tile_linear(
                         xq,
                         wq,
-                        self.module.bias,
+                        None if correction is not None else self.module.bias,
                         _continuous_surrogate_config(hardware_config),
                     )
                 else:
-                    surrogate = F.linear(xq, wq, self.module.bias)
+                    surrogate = F.linear(
+                        xq,
+                        wq,
+                        None if correction is not None else self.module.bias,
+                    )
+                if correction is not None:
+                    correction_output = correction.float() * wq.float().sum(dim=-1)
+                    hardware_output = (
+                        hardware_output.float() + correction_output.detach()
+                    )
+                    surrogate = surrogate.float() + correction_output
+                    if self.module.bias is not None:
+                        hardware_output = (
+                            hardware_output + self.module.bias.detach().float()
+                        )
+                        surrogate = surrogate + self.module.bias.float()
+                    hardware_output = hardware_output.to(dtype=xq.dtype)
+                    surrogate = surrogate.to(dtype=xq.dtype)
+                    merged = hardware_output + (surrogate - surrogate.detach())
+                    return merged.to(dtype=surrogate.dtype)
                 merged = (
                     surrogate.float()
                     + (hardware_output.float() - surrogate.float()).detach()
@@ -1286,8 +1304,7 @@ class QATWrapper(nn.Module):
                 if cfg.aimc_datapath != "generic_tile":
                     raise ValueError(f"unsupported AIMC datapath: {cfg.aimc_datapath}")
                 use_conv_ste = bool(
-                    correction is None
-                    and not cfg.compensate
+                    not cfg.compensate
                     and torch.is_grad_enabled()
                     and (xq.requires_grad or wq.requires_grad)
                 )
@@ -1296,7 +1313,7 @@ class QATWrapper(nn.Module):
                         hardware_output = analog_tile_conv2d(
                             xq,
                             wq,
-                            self.module.bias,
+                            None if correction is not None else self.module.bias,
                             hardware_config,
                             stride=self.module.stride,
                             padding=self.module.padding,
@@ -1309,7 +1326,7 @@ class QATWrapper(nn.Module):
                         surrogate = analog_tile_conv2d(
                             xq,
                             wq,
-                            self.module.bias,
+                            None if correction is not None else self.module.bias,
                             _continuous_surrogate_config(hardware_config),
                             stride=self.module.stride,
                             padding=self.module.padding,
@@ -1320,12 +1337,40 @@ class QATWrapper(nn.Module):
                         surrogate = F.conv2d(
                             xq,
                             wq,
-                            self.module.bias,
+                            None if correction is not None else self.module.bias,
                             self.module.stride,
                             self.module.padding,
                             self.module.dilation,
                             self.module.groups,
                         )
+                    if correction is not None:
+                        if correction.numel() != 1:
+                            raise ValueError(
+                                "Conv2d A-shift requires one affine input range"
+                            )
+                        correction_input = torch.ones_like(xq, dtype=torch.float32)
+                        correction_input = correction_input * correction.float()
+                        correction_output = F.conv2d(
+                            correction_input,
+                            wq.float(),
+                            None,
+                            self.module.stride,
+                            self.module.padding,
+                            self.module.dilation,
+                            self.module.groups,
+                        )
+                        hardware_output = (
+                            hardware_output.float() + correction_output.detach()
+                        )
+                        surrogate = surrogate.float() + correction_output
+                        if self.module.bias is not None:
+                            bias = self.module.bias.float().reshape(1, -1, 1, 1)
+                            hardware_output = hardware_output + bias.detach()
+                            surrogate = surrogate + bias
+                        hardware_output = hardware_output.to(dtype=xq.dtype)
+                        surrogate = surrogate.to(dtype=xq.dtype)
+                        output = hardware_output + (surrogate - surrogate.detach())
+                        return output.to(dtype=surrogate.dtype)
                     output = (
                         surrogate.float()
                         + (hardware_output.float() - surrogate.float()).detach()
