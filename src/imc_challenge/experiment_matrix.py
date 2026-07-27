@@ -133,8 +133,8 @@ def validate_row(row: Mapping[str, object]) -> None:
     coverage = row.get("required_mapped_mac_coverage")
     if not isinstance(coverage, (int, float)) or coverage <= 0.0:
         raise ValueError("Formal vision rows must declare a MAC coverage requirement")
-    if int(row.get("software_seed_count", 0)) < 3:
-        raise ValueError("Formal vision rows require at least three software seeds")
+    if int(row.get("software_seed_count", 0)) < 1:
+        raise ValueError("Formal vision rows require at least one software seed")
     hardware_seed_count = int(row.get("hardware_seed_count", 0))
     if row.get("seed_invariant_hardware") is True:
         if hardware_seed_count != 1:

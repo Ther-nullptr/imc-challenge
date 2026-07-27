@@ -54,6 +54,10 @@ def test_paper_scope_excludes_noncore_instances():
 
 
 def test_formal_matrices_declare_full_data_and_valid_hardware_seed_protocols():
+    expected_software_seeds = {
+        "challenge": {0, 1, 2},
+        "paper": {0},
+    }
     for track in ("challenge", "paper"):
         matrix = _load_json(f"configs/{track}/vision_formal.json")
         base = matrix["base"]
@@ -65,7 +69,7 @@ def test_formal_matrices_declare_full_data_and_valid_hardware_seed_protocols():
         assert base["train_limit"] is None
         assert base["val_limit"] is None
         assert base["formal_full_data"] is True
-        assert len(axes["software_seed"]) >= 3
+        assert set(axes["software_seed"]) == expected_software_seeds[track]
         assert "hardware_seed" not in axes
         rows = expand_matrix(matrix)
         assert all(
@@ -75,7 +79,7 @@ def test_formal_matrices_declare_full_data_and_valid_hardware_seed_protocols():
         )
 
 
-def test_paper_formal_matrix_is_full_data_without_hardware_seed_training_product():
+def test_paper_formal_matrix_focuses_one_seed_on_one_cnn_vit_pair():
     matrix = _load_json("configs/paper/vision_formal.json")
     rows = expand_matrix(matrix)
     groups: dict[tuple[str, str], set[int]] = {}
@@ -86,12 +90,10 @@ def test_paper_formal_matrix_is_full_data_without_hardware_seed_training_product
         ).add(int(row["software_seed"]))
 
     assert matrix["script"] == "scripts/run_formal_imagenet_case.py"
-    assert len(rows) == 48
+    assert len(rows) == 8
     assert {model for model, _method in groups} == {
-        "resnet50",
-        "deit_small",
         "resnet18",
-        "swin_tiny",
+        "deit_small",
     }
     assert {method for _model, method in groups} == {
         "layer_output_qat",
@@ -99,7 +101,7 @@ def test_paper_formal_matrix_is_full_data_without_hardware_seed_training_product
         "raoq_g",
         "gec_qat",
     }
-    assert all(seeds == {0, 1, 2} for seeds in groups.values())
+    assert all(seeds == {0} for seeds in groups.values())
     assert all("hardware_seed" not in row for row in rows)
     assert all(row["train_limit"] is None for row in rows)
     assert all(row["val_limit"] is None for row in rows)

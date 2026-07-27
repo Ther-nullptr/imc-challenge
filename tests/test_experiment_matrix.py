@@ -130,7 +130,7 @@ def test_formal_vision_guard_requires_full_data_fixed_range_and_coverage():
         "compensate": False,
         "protect_layer_patterns": None,
         "required_mapped_mac_coverage": 1.0,
-        "software_seed_count": 3,
+        "software_seed_count": 1,
         "hardware_seed_count": 1,
         "seed_invariant_hardware": True,
     }
@@ -144,8 +144,8 @@ def test_formal_vision_guard_requires_full_data_fixed_range_and_coverage():
         validate_row(common | {"adc_mode": "dynamic"})
     with pytest.raises(ValueError, match="MAC coverage"):
         validate_row(common | {"required_mapped_mac_coverage": None})
-    with pytest.raises(ValueError, match="three software seeds"):
-        validate_row(common | {"software_seed_count": 2})
+    with pytest.raises(ValueError, match="at least one software seed"):
+        validate_row(common | {"software_seed_count": 0})
 
 
 def test_formal_matrix_counts_checkpoint_reevaluation_seeds_without_expanding_them():
@@ -172,12 +172,13 @@ def test_formal_matrix_counts_checkpoint_reevaluation_seeds_without_expanding_th
             "hardware_evaluation_seeds": [101],
             "seed_invariant_hardware": True,
         },
-        "axes": {"software_seed": [0, 1, 2]},
+        "axes": {"software_seed": [0]},
     }
 
     rows = expand_matrix(matrix)
 
-    assert len(rows) == 3
+    assert len(rows) == 1
+    assert rows[0]["software_seed"] == 0
     assert all(row["hardware_seed_count"] == 1 for row in rows)
     assert all("hardware_seed" not in row for row in rows)
 

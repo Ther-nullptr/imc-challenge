@@ -1,6 +1,6 @@
 {
   "schema_version": 4,
-  "matrix_id": "paper-vision-formal-v5",
+  "matrix_id": "paper-vision-formal-v6-focused",
   "track": "paper",
   "results_root": "results/paper",
   "evidence_stage": "formal",
@@ -41,51 +41,6 @@
   "axes": {
     "case": [
       {
-        "model_id": "resnet50",
-        "model_path": "/home/wyj24/models/resnet-50",
-        "architecture_family": "cnn",
-        "comparison_role": "primary",
-        "method_id": "layer_output_qat",
-        "training_graph": "layer_output_surrogate",
-        "epochs": 1,
-        "batch_size": 192,
-        "eval_batch_size": 192
-      },
-      {
-        "model_id": "resnet50",
-        "model_path": "/home/wyj24/models/resnet-50",
-        "architecture_family": "cnn",
-        "comparison_role": "primary",
-        "method_id": "vanilla_graph_qat",
-        "training_graph": "physical_partial_sum",
-        "epochs": 1,
-        "batch_size": 192,
-        "eval_batch_size": 192
-      },
-      {
-        "model_id": "resnet50",
-        "model_path": "/home/wyj24/models/resnet-50",
-        "architecture_family": "cnn",
-        "comparison_role": "primary",
-        "method_id": "raoq_g",
-        "training_graph": "physical_partial_sum",
-        "baseline": "RAOQ-G",
-        "epochs": 2,
-        "batch_size": 96,
-        "eval_batch_size": 128
-      },
-      {
-        "model_id": "resnet50",
-        "model_path": "/home/wyj24/models/resnet-50",
-        "architecture_family": "cnn",
-        "comparison_role": "primary",
-        "method_id": "gec_qat",
-        "training_graph": "physical_partial_sum",
-        "epochs": 1,
-        "batch_size": 128,
-        "eval_batch_size": 128
-      },
-      {
         "model_id": "deit_small",
         "model_path": "/home/wyj24/models/deit-small-patch16-224",
         "architecture_family": "vit",
@@ -134,7 +89,7 @@
         "model_id": "resnet18",
         "model_path": "/home/wyj24/models/resnet-18",
         "architecture_family": "cnn",
-        "comparison_role": "transfer",
+        "comparison_role": "primary",
         "method_id": "layer_output_qat",
         "training_graph": "layer_output_surrogate",
         "epochs": 1,
@@ -145,7 +100,7 @@
         "model_id": "resnet18",
         "model_path": "/home/wyj24/models/resnet-18",
         "architecture_family": "cnn",
-        "comparison_role": "transfer",
+        "comparison_role": "primary",
         "method_id": "vanilla_graph_qat",
         "training_graph": "physical_partial_sum",
         "epochs": 1,
@@ -156,7 +111,7 @@
         "model_id": "resnet18",
         "model_path": "/home/wyj24/models/resnet-18",
         "architecture_family": "cnn",
-        "comparison_role": "transfer",
+        "comparison_role": "primary",
         "method_id": "raoq_g",
         "training_graph": "physical_partial_sum",
         "baseline": "RAOQ-G",
@@ -168,63 +123,16 @@
         "model_id": "resnet18",
         "model_path": "/home/wyj24/models/resnet-18",
         "architecture_family": "cnn",
-        "comparison_role": "transfer",
+        "comparison_role": "primary",
         "method_id": "gec_qat",
         "training_graph": "physical_partial_sum",
         "epochs": 1,
         "batch_size": 192,
         "eval_batch_size": 192
-      },
-      {
-        "model_id": "swin_tiny",
-        "model_path": "/home/wyj24/models/swin-tiny-patch4-window7-224",
-        "architecture_family": "vit",
-        "comparison_role": "transfer",
-        "method_id": "layer_output_qat",
-        "training_graph": "layer_output_surrogate",
-        "epochs": 1,
-        "batch_size": 64,
-        "eval_batch_size": 96
-      },
-      {
-        "model_id": "swin_tiny",
-        "model_path": "/home/wyj24/models/swin-tiny-patch4-window7-224",
-        "architecture_family": "vit",
-        "comparison_role": "transfer",
-        "method_id": "vanilla_graph_qat",
-        "training_graph": "physical_partial_sum",
-        "epochs": 1,
-        "batch_size": 64,
-        "eval_batch_size": 96
-      },
-      {
-        "model_id": "swin_tiny",
-        "model_path": "/home/wyj24/models/swin-tiny-patch4-window7-224",
-        "architecture_family": "vit",
-        "comparison_role": "transfer",
-        "method_id": "raoq_g",
-        "training_graph": "physical_partial_sum",
-        "baseline": "RAOQ-G",
-        "epochs": 2,
-        "batch_size": 48,
-        "eval_batch_size": 64
-      },
-      {
-        "model_id": "swin_tiny",
-        "model_path": "/home/wyj24/models/swin-tiny-patch4-window7-224",
-        "architecture_family": "vit",
-        "comparison_role": "transfer",
-        "method_id": "gec_qat",
-        "training_graph": "physical_partial_sum",
-        "epochs": 1,
-        "batch_size": 48,
-        "eval_batch_size": 64
       }
     ],
     "software_seed": [
-      0,
-      1,
-      2
+      0
     ]
   }
 }
