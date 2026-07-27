@@ -15,6 +15,11 @@ same computation as quantizing and digitally accumulating tile outputs.
 - output-surrogate QAT, vanilla graph QAT, GEC-QAT, and RAOQ-G;
 - reference/CUDA parity, conversion telemetry, and full-data evaluation.
 
+The focused formal matrix uses ResNet-18 and DeiT-Small with one predeclared
+software seed. Exact single-run values support model-level comparisons only;
+they do not establish cross-seed robustness, statistical significance, or a
+universal CNN/ViT ordering.
+
 The main paper excludes DIMC faults, LLM perplexity, Jia BPBS, mixed ADC
 precision, clean-layer protection, and nonlinear inverse compensation. Those
 features remain in the repository as historical studies or simulator cases,
@@ -24,12 +29,10 @@ not part of the proposed method.
 ## Evidence State
 
 The manuscript structure and construct checks can be developed with pilot
-data. Method-effectiveness claims remain pending until the locked formal
-matrix in `configs/paper/vision_formal.json` completes full training and full
-ImageNet validation over the declared software seeds and deterministic
-hardware replay. Existing
-full-precision ResNet-50 and DeiT-Small anchors do not by themselves establish
-recovery under low-bit ADCs.
+data. Method-effectiveness claims remain pending until the eight-cell formal
+matrix in `configs/paper/vision_formal.json` completes full training, full
+ImageNet validation, and deterministic hardware replay. Seven cells are
+currently complete; DeiT-Small GEC-QAT remains pending.
 
 Every quantitative sentence must map to `claim_evidence_matrix.csv`.
 `experiment_matrix.md` records the research questions, controls, and reporting

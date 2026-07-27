@@ -236,6 +236,21 @@ def test_manuscript_does_not_promote_pending_full_data_results():
     assert "reaches the full-precision baseline" not in abstract
 
 
+def test_manuscript_declares_focused_single_seed_protocol():
+    sections = _paper_section_text()
+    source = "\n".join(sections.values()).lower()
+    experiments = sections["experiments"].lower()
+
+    assert "single predeclared software seed" in experiments
+    assert "resnet-18" in experiments
+    assert "deit-small" in experiments
+    assert "cross-seed" in source
+    assert "statistical significance" in source
+    assert "48 full-data" not in source
+    assert "three software seeds" not in source
+    assert "two cnns and two vision transformers" not in source
+
+
 def test_paper_claim_matrix_contains_only_core_generic_vision_claims():
     _fields, rows = _load_claims("paper/claim_evidence_matrix.csv")
     rendered = "\n".join(

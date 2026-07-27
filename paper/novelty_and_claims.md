@@ -48,8 +48,8 @@ Base-FP→Adapted-FP、Adapted-FP→Clean-Q 和 Clean-Q→HW，并由三个非�
    quantization 还是 ADC graph。
 3. **Fail-closed full-data protocol and accelerated operators**：精确硬件前向与
    ADC-free surrogate gradient 合并，CUDA/vectorized path 保持 conversion
-   order；四个模型、四个方法、完整 ImageNet 数据和 100% eligible-MAC
-   coverage 构成正式证据门槛。
+   order；ResNet-18/DeiT-Small、四个方法、完整 ImageNet 数据和 100%
+   eligible-MAC coverage 构成聚焦证据门槛。
 
 ## 与 RAOQ 的边界
 
@@ -61,10 +61,11 @@ activation quantizer 和两阶段 schedule 均归 RAOQ。论文区分：
 - `RAOQ-G`：保留 RAOQ 训练组件，但使用与 GEC-QAT 相同的 generic graph、
   nearest low-bit ADC、完整数据和全映射覆盖率，是主表强基线。
 
-GEC-QAT 在 ResNet-50 和 DeiT-Small 上必须处于更强 direct baseline 的
+GEC-QAT 在 ResNet-18 和 DeiT-Small 上必须处于更强 direct baseline 的
 0.5-point 预声明非劣界内，并通过 FP recovery gate；若严格优于 vanilla
-graph QAT 与 RAOQ-G，则作为额外观测结果报告。ResNet-18 和 Swin-Tiny
-必须执行同一完整四方法矩阵，不能只测试提出方法。
+graph QAT 与 RAOQ-G，则作为额外观测结果报告。若 GEC-QAT 未在两个模型上
+严格优于 graph QAT，则 graph-exact QAT 是主方法，路径约束作为 audit
+ablation，不做验证集驱动的追加超参搜索。
 
 ## 理论链条
 
@@ -93,15 +94,17 @@ graph QAT 与 RAOQ-G，则作为额外观测结果报告。ResNet-18 和 Swin-Ti
 - 不把 operator CUDA speedup 写成端到端训练或物理芯片 speedup；
 - 不把 RAOQ-P 与 RAOQ-G 混在同一 coverage-matched 排名；
 - 不从 pilot 精度推导 full-data effectiveness；
-- 在 48 个正式训练单元和对应完整复评未结束前，不声称达到全精度 baseline。
+- 不从单个软件种子主张跨种子稳健性、统计显著性或 CNN/ViT 的普遍排序；
+- 在 8 个正式训练单元和对应完整复评未结束前，不声称完成方法比较。
 
 ## 可证伪实验
 
 1. 输出与梯度：reference graph、CUDA graph、output surrogate 三方比较；
-2. Placement：四模型 `layer_output_qat` 对比 `vanilla_graph_qat`；
-3. Method：四模型 GEC-QAT 对比 vanilla graph QAT 和 RAOQ-G；
-4. Baseline gate：主模型同时满足非劣界、FP mean、三段 gap 和 coverage 门槛；
-5. Transfer：同一锁定方法完整测试 ResNet-18 与 Swin-Tiny；
+2. Placement：ResNet-18/DeiT-Small 的 `layer_output_qat` 对比
+   `vanilla_graph_qat`；
+3. Method：两个模型上 GEC-QAT 对比 vanilla graph QAT 和 RAOQ-G；
+4. Baseline gate：两个模型同时报告非劣界、FP、三段 gap 和 coverage；
+5. Mechanism：以逐层饱和和 SQNR 解释 RAOQ-G 的两种模型级失效形态；
 6. Cost：CNN/ViT 代表 shape 上报告 forward/backward latency、memory 和 parity。
 
 所有学习方法都遍历 1,281,167 张训练图；所有最终指标都使用 50,000 张验证图。

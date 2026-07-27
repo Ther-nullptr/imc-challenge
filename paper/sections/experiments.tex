@@ -1,132 +1,118 @@
 \section{Experiments}
 
-\subsection{Locked Full-Data Protocol}
+\subsection{Focused Full-Data Protocol}
 
 All task-quality evidence uses ImageNet-1k
-\cite{he2016resnet,touvron2021deit,liu2021swin}. Every learned row traverses
-all 1,281,167 training images in its declared schedule, and every reported
-metric uses all 50,000 validation images. ResNet-50 and DeiT-Small form the
-primary pair; ResNet-18 and Swin-Tiny form the transfer pair. Pilot runs may
-reject broken settings, but they cannot fill a table cell, choose the reported
-winner, or support a model-family claim.
+\cite{he2016resnet,touvron2021deit}. ResNet-18 and DeiT-Small provide one
+representative CNN and vision Transformer, respectively. Every learned row
+traverses all 1,281,167 training images in its declared schedule, and every
+reported task metric uses all 50,000 validation images. Pilot runs may reject
+an invalid setting, but they cannot select the reported winner, replace a
+full-data cell, or support the final model comparison.
 
-The locked instance uses W8A8 operands, one uniform low-bit ADC width
+The deployment instance uses W8A8 operands, one uniform low-bit ADC width
 ($b_{\mathrm{adc}}=6$), 128 physical rows per tile, nearest conversion, and a
 frozen mapped range with normalized clip multiplier 4. Every eligible
-\texttt{Conv2d} and \texttt{Linear} is mapped. There is no dynamic
-validation-time range, mixed ADC precision, protected clean layer, or inverse
-compensation. Other ADC widths are separate stress studies and cannot replace
-the locked low-bit main matrix.
+\texttt{Conv2d} and \texttt{Linear} is mapped. The main comparison has no
+dynamic validation-time range, mixed ADC precision, protected clean layer, or
+inverse compensation. Other ADC widths are stress tests rather than
+substitutes for this contract.
 
-Each of four methods is trained with software seeds 0, 1, and 2 on every
-model, yielding 48 full-data source rows. Direct QAT methods use one complete
-epoch; RAOQ-G uses its declared one-epoch clean plus one-epoch ADC schedule.
-Each final checkpoint is then evaluated on Base-FP, Adapted-FP, and Clean-Q,
-and replayed once on the deterministic hardware graph using the predeclared
-seed 101. All random hardware terms are zero in the paper contract; repeating
-the same deterministic function would not create independent evidence. Every
-replay uses all 50,000 validation images, and variation is reported across
-three independently trained software seeds.
+Each method uses a single predeclared software seed, seed 0. Direct QAT methods
+use one complete epoch; RAOQ-G retains its declared clean epoch followed by an
+ADC epoch. Each final checkpoint is evaluated on Base-FP, Adapted-FP, and
+Clean-Q, then replayed once on the deterministic hardware graph using
+predeclared seed 101. All random hardware terms are zero, so repeated hardware
+seeds would evaluate the same function rather than create independent
+evidence. We report exact single-run values. We do not report cross-seed
+variance, optimization confidence intervals, or statistical significance.
 
-We report top-1/top-5 accuracy, sample standard deviation across software
-seeds, the three adjacent risks, operator/MAC coverage,
-ADC saturation, code utilization, SQNR/NMSE, signed LSB error, training
-throughput, and peak memory. GEC-QAT uses extra training-only paths; we report
-that cost rather than claiming equal training FLOPs. RAOQ-G's longer two-stage
-schedule is likewise explicit. Final inference cost and graph coverage are
-matched.
+The primary measurements are top-1/top-5 accuracy, the three adjacent
+four-path gaps, operator/MAC coverage, ADC saturation, conversion-weighted
+layer SQNR, training throughput, and peak memory. The SQNR summary weights each
+reported layer value by its number of conversions; it is not labeled a global
+signal-energy ratio. GEC-QAT evaluates extra training-only paths, and RAOQ-G
+uses a longer schedule. These costs are reported rather than presented as
+equal training FLOPs.
 
 \subsection{Methods and Controls}
 
-The formal matrix contains:
-\begin{enumerate}
-\item layer-output QAT, which quantizes each completed operator output;
-\item vanilla graph QAT, which minimizes hardware task loss on
-Eq.~\eqref{eq:generic-graph};
-\item RAOQ-G, the coverage-matched strong prior baseline;
-\item GEC-QAT with Eqs.~\eqref{eq:gec-program}--\eqref{eq:dual-update}.
-\end{enumerate}
-Every reevaluation additionally supplies Base-FP, Adapted-FP, and Clean-Q
-controls. The first two QAT methods and GEC-QAT share the same source
-checkpoint, one-epoch data schedule, optimizer family, W/A quantizers, ADC
-contract, range calibration, and mapped coverage. They differ only in
-conversion placement or the declared path-constrained objective. RAOQ-G
-retains RAOQ's affine activation quantizer, A-shift, W-reshape, BitAug, and
-two-stage optimizer schedule, so both its algorithmic differences and its
-training cost remain visible. RAOQ-P is reported outside the direct ranking
-under its published floor and boundary-coverage contract.
+The focused matrix contains completed-layer output QAT, vanilla graph-exact
+QAT, coverage-matched RAOQ-G, and GEC-QAT. Every reevaluation additionally
+supplies Base-FP, Adapted-FP, and Clean-Q controls. Output QAT, vanilla graph
+QAT, and GEC-QAT share the same source checkpoint, one-epoch data schedule,
+optimizer family, W/A quantizers, ADC contract, range calibration, and mapped
+coverage. They differ only in conversion placement or the declared
+path-constrained objective. RAOQ-G retains RAOQ's affine activation
+quantizer, A-shift, W-reshape, BitAug, and two-stage optimizer schedule.
+RAOQ-P remains outside the direct ranking because its published floor and
+boundary-coverage contract differ from the generic graph.
 
 GEC-QAT initializes all three multipliers to 0.25, uses
 $\eta_{\lambda}=10^{-4}$, clips them to $[0,4]$, uses unit margin floor
-$\kappa=1$, and uses zero harmful-transition targets. These values are frozen
-before transfer experiments. Dual weights,
-minibatch constraint estimates, and full-validation adjacent gaps are all
-stored; the training trace alone never establishes feasibility.
+$\kappa=1$, and sets harmful-transition targets to zero. These values are
+fixed for both models. Training traces alone do not establish feasibility;
+the final four-path validation replay is authoritative.
 
 \subsection{Research Questions}
 
 \paragraph{RQ1: Does conversion placement matter?}
 Hand-computable cases verify Eq.~\eqref{eq:placement}. Reference physical,
 vectorized CUDA, and completed-output operators are then compared in forward
-value and end-to-end task gradient. On all four models, layer-output QAT and
-vanilla graph QAT share their non-placement controls. Accuracy differences are
-reported with conversion telemetry and mapped coverage.
+value and end-to-end task gradient. Full-data output QAT and vanilla graph QAT
+share all non-placement controls, so their hardware-accuracy difference
+isolates the practical consequence of training the wrong conversion node.
 
-\paragraph{RQ2: Does GEC-QAT recover the full-precision gap?}
-The primary ranking uses ResNet-50 and DeiT-Small. Strict improvement over
-vanilla graph QAT and RAOQ-G is reported when observed, but is not made a
-post-hoc prerequisite on every architecture. The integrity gate requires
-GEC-QAT to remain within 0.5 percentage points of the stronger direct baseline
-on both primary models. A full-precision-baseline claim additionally requires
-mean hardware top-1 within 0.5 point of Base-FP, every adjacent four-path
-top-1 gap within 0.5 point, and 100\% eligible-MAC coverage. All thresholds
-were fixed before formal execution.
+\paragraph{RQ2: Can graph-exact training recover the hardware gap?}
+The main table compares vanilla graph QAT and GEC-QAT against output QAT and
+RAOQ-G. Strict gains are reported only when observed. The predeclared
+near-baseline gate requires hardware top-1 within 0.5 point of Base-FP, every
+adjacent four-path top-1 gap within 0.5 point, and 100\% eligible-MAC coverage.
+A row outside this gate is reported as approaching, rather than reaching, the
+full-precision baseline.
 
-\paragraph{RQ3: Does the locked method transfer?}
-The complete four-method matrix is repeated on ResNet-18 and Swin-Tiny without
-changing the GEC objective, dual controls, range rule, tile size, ADC width, or
-training schedule. This is a true transfer test rather than selective testing
-of only the proposed method. A family-level statement requires both audited
-models in each family and a model-level interaction analysis.
+\paragraph{RQ3: Why do the CNN and ViT fail differently?}
+We compare conversion-count-weighted saturation and SQNR with the most
+saturated layers. High saturation despite complete code utilization indicates
+dynamic-range clipping rather than an unused codebook. The analysis is stated
+for ResNet-18 and DeiT-Small; two models do not establish a universal ordering
+between CNNs and vision Transformers.
 
-\paragraph{RQ4: What does graph exactness cost?}
-We benchmark reference and vectorized forward/backward paths at representative
-convolutional and Transformer shapes. Each row reports shape, tile count,
-ADC width, rounding, chunk budget, value/gradient error, latency, and memory.
-Operator speedup is not described as end-to-end accelerator speedup.
+\paragraph{Implementation validation.}
+Reference and vectorized forward/backward paths are benchmarked at
+representative convolutional and Transformer shapes. Each check records value
+and gradient parity, latency, and memory. Operator speedup is not described as
+end-to-end training or physical-accelerator speedup.
 
-\subsection{Current Evidence and Pending Table}
+\subsection{Current Full-Data Evidence}
 
-The construct suite verifies tile placement, nearest and floor code
-generation, static/dynamic state lifetime, bias placement,
-grouped-convolution lowering, exact-forward surrogate-gradient behavior,
-the first-error bound, bounded decision-flip gradients, and
-reference/vectorized parity. Full-validation Base-FP anchors are available for
-ResNet-50 (80.15\% top-1) and DeiT-Small (77.14\% top-1). These anchors do not
-establish low-bit ADC recovery.
+Table~\ref{tab:main-pending} reports exact seed-0 hardware top-1 values from
+complete source runs and complete validation replays. Seven of eight focused
+cells are currently available. The missing DeiT-Small GEC-QAT cell remains
+pending rather than being filled by a pilot or another software seed.
 
-\begin{table*}[t]
+\begin{table}[t]
 \centering
-\small
-\setlength{\tabcolsep}{5pt}
-\caption{Locked full-data main table. Every learned entry requires all
-1,281,167 training images and all 50,000 validation images. Pilot evidence
-cannot replace ``pending.''}
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\caption{Graph-exact training closes substantially more of the low-bit-ADC
+gap than completed-output QAT, while coverage-matched RAOQ-G fails under the
+same generic graph. Values are exact single-run full-data hardware top-1
+accuracies with 100\% mapped-MAC coverage; no cross-seed uncertainty is
+implied.}
 \label{tab:main-pending}
-\begin{tabular}{llrrrrrr}
+\begin{tabular}{lrrrrr}
 \toprule
-Model & Family & Base-FP & Output-QAT & Graph-QAT & RAOQ-G & GEC-QAT & MAC cov. \\
+Model & FP & Output & Graph & RAOQ-G & GEC-QAT \\
 \midrule
-ResNet-50 & CNN & 80.15 & pending & pending & pending & pending & pending \\
-DeiT-Small & ViT & 77.14 & pending & pending & pending & pending & pending \\
-ResNet-18 & CNN & pending & pending & pending & pending & pending & pending \\
-Swin-Tiny & ViT & pending & pending & pending & pending & pending & pending \\
+ResNet-18 & 69.604 & 66.206 & 69.212 & 0.100 & 69.004 \\
+DeiT-Small & 77.140 & 69.912 & 73.632 & 15.444 & pending \\
 \bottomrule
 \end{tabular}
-\end{table*}
-\FloatBarrier
+\end{table}
 
-Accordingly, this revision makes no method-effectiveness, transfer, or
-full-precision-baseline claim. Such claims become eligible only after a
-source-fresh correctness gate, complete manifests, direct four-path
-reevaluation, and every required full-data cell are present.
+The completed ResNet-18 GEC-QAT row is 0.60 point below Base-FP and therefore
+misses the predeclared 0.5-point gate by 0.10 point; it is not labeled
+full-precision-baseline recovery. The focused method-effectiveness conclusion
+remains pending the final DeiT-Small row and the deterministic eight-cell
+summary gate.

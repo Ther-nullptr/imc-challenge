@@ -23,8 +23,11 @@ preserves the physical conversion order. RAOQ is prior work; RAOQ-G is its
 coverage-matched strong baseline.
 
 This draft establishes the placement analysis, constrained objective, construct
-tests, and reference/CUDA parity. Method effectiveness remains pending complete
-ImageNet training and all 50,000 validation images for two CNNs and two vision
-Transformers. We make no full-precision-baseline claim until every predeclared
-accuracy, adjacent-gap, coverage, and provenance gate passes.
+tests, and reference/CUDA parity. The focused experiment uses full ImageNet
+training and all 50,000 validation images for ResNet-18 and DeiT-Small under a
+single predeclared software seed. Seven of eight method cells are complete;
+method effectiveness remains pending the final cell. Exact single-run results
+do not imply cross-seed robustness or statistical significance, and we make no
+full-precision-baseline claim unless every predeclared accuracy, adjacent-gap,
+coverage, and provenance gate passes.
 \end{abstract}

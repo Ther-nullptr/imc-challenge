@@ -11,10 +11,11 @@ weights expose the active source of degradation. RAOQ-G remains the strong
 coverage-matched prior baseline.
 
 Current evidence supports placement semantics, the constrained implementation,
-and reference/CUDA parity, but not task effectiveness. That claim remains
-conditional on complete ImageNet training and all 50,000 validation images for
-two CNNs and two vision Transformers. Limitations include empirical rather
-than population constraint estimates, nonconvex STE optimization, simulator
-to silicon transfer, hardware-specific range support, and the cost of
-tile-exact forward simulation. We therefore claim graph exactness only for the
-declared generic tiled instance, not a universal model of IMC hardware.
+and reference/CUDA parity. The focused task-effectiveness claim remains
+conditional on the final full-data DeiT-Small cell and the eight-cell audit.
+Limitations include one software seed, no cross-seed or statistical
+significance claim, two representative architectures, empirical rather than
+population constraint estimates, nonconvex STE optimization, simulator to
+silicon transfer, hardware-specific range support, and the cost of tile-exact
+forward simulation. We therefore claim graph exactness only for the declared
+generic tiled instance, not a universal model of IMC hardware.

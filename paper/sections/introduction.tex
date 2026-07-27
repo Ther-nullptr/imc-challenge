@@ -62,13 +62,14 @@ forward values, saturation opportunities, and end-to-end task gradients.
 decision-aligned constraints upper-bound harmful transitions caused by
 adaptation, operand quantization, and the ADC graph without fixed path
 penalties.
-\item We provide reference-equivalent vectorized CUDA operators and a locked
-full-data ImageNet protocol that applies every direct method to two CNNs and
-two vision Transformers, with RAOQ-G as the strong prior baseline.
+\item We provide reference-equivalent vectorized CUDA operators and a focused
+full-data ImageNet comparison on ResNet-18 and DeiT-Small, with complete mapped
+coverage and RAOQ-G as the strong prior baseline.
 \end{enumerate}
 The third contribution is an experimental protocol at this revision:
-task-effectiveness remains pending the complete matrix and is not inferred
-from pilot data.
+task-effectiveness remains pending the final focused cell and is not inferred
+from pilot data. The single-seed design supports exact model-level comparisons,
+not cross-seed robustness or statistical significance.
 
 \begin{figure*}[t]
 \centering
