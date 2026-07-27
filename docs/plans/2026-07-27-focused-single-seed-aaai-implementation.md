@@ -103,7 +103,9 @@ Require the summarizer to:
 - retain exact Base-FP, Adapted-FP, Clean-Q, and HW top-1 values;
 - compute global ADC saturation as
   `sum(num_saturated) / sum(num_values)`;
-- compute signal-weighted aggregate NMSE and convert it to aggregate SQNR;
+- compute a conversion-count-weighted mean of the reported per-layer SQNR and
+  name it `conversion_weighted_layer_sqnr_db` rather than a global energy
+  ratio;
 - report the three most saturated layers without changing the claim gate.
 
 Use hand-written temporary CSV fixtures with known weighted results.
