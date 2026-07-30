@@ -894,6 +894,7 @@ def build_evidence(
         for model, _family in ACCURACY_MODELS
     }
     nat_gain = {}
+    nat_gap_to_full_precision = {}
     scratch_gap = {}
     for model, _family in ACCURACY_MODELS:
         raw_alpha_point = next(
@@ -904,6 +905,15 @@ def build_evidence(
         nat_gain[model] = (
             training_index[(model, "pretrained")]["hardware_top1"]
             - raw_alpha_point["top1"]
+        )
+        full_precision_point = next(
+            row
+            for row in sensitivity_index[model]["alpha_results"]
+            if math.isclose(float(row["alpha"]), 0.0)
+        )
+        nat_gap_to_full_precision[model] = (
+            full_precision_point["top1"]
+            - training_index[(model, "pretrained")]["hardware_top1"]
         )
         scratch_gap[model] = (
             training_index[(model, "pretrained")]["hardware_top1"]
@@ -962,6 +972,7 @@ def build_evidence(
             "gec_gain_over_graph_top1": gec_gain,
             "graph_gap_to_full_precision_top1": graph_gap,
             "nat_gain_over_raw_alpha_0_1_top1": nat_gain,
+            "nat_gap_to_full_precision_top1": nat_gap_to_full_precision,
             "scratch_gap_to_pretrained_hardware_top1": scratch_gap,
         },
         "validation": {
@@ -1091,6 +1102,8 @@ def render_tex(evidence: dict) -> str:
                 f"{{{_format(scratch['hardware_top1'])}}}",
                 f"\\def\\{prefix}NATGain"
                 f"{{{_format(evidence['derived_results']['nat_gain_over_raw_alpha_0_1_top1'][model])}}}",
+                f"\\def\\{prefix}NATGapToFP"
+                f"{{{_format(evidence['derived_results']['nat_gap_to_full_precision_top1'][model])}}}",
             )
         )
 

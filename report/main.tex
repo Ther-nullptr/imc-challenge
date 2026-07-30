@@ -36,11 +36,13 @@
 \providecommand{\RNScratchNATClean}{--}
 \providecommand{\RNScratchNATHardware}{--}
 \providecommand{\RNNATGain}{--}
+\providecommand{\RNNATGapToFP}{--}
 \providecommand{\DSPretrainedNATClean}{--}
 \providecommand{\DSPretrainedNATHardware}{--}
 \providecommand{\DSScratchNATClean}{--}
 \providecommand{\DSScratchNATHardware}{--}
 \providecommand{\DSNATGain}{--}
+\providecommand{\DSNATGapToFP}{--}
 
 \title{存算一体芯片三次非线性误差分析与全层感知训练}
 \author{IMC Challenge 实验框架组}
@@ -116,7 +118,17 @@ $\alpha=0$ 时响应为理想线性；$\alpha$ 增大时，中等幅度输入相
     \leq \frac{2|\alpha|s}{3\sqrt{3}}.
     \label{eq:element-bound}
 \end{equation}
-因此，若第 $l$ 个线性或卷积算子的矩阵形式为 $W_l$，其直接输出误差满足
+对样本分布取均方可进一步得到
+\begin{equation}
+    \mathbb E[\delta_\alpha(x)^2]
+    =\alpha^2s^2\left(
+      \mathbb E[z^2]-2\mathbb E[z^4]+\mathbb E[z^6]
+    \right).
+    \label{eq:distortion-moments}
+\end{equation}
+式~\eqref{eq:distortion-moments} 说明相同 $\alpha$ 下的误差仍由激活的
+尺度和归一化偶数阶矩决定，因此后文需要直接测量 CNN 与 Transformer 的
+激活分布。经过第 $l$ 个线性或卷积算子后，直接输出误差满足
 \begin{equation}
     \|\Delta h_l\|_2
     \leq \|W_l\|_2\|\delta_\alpha(h_{l-1})\|_2.
@@ -298,26 +310,28 @@ DeiT-Small 的最大值集中在第 7--9 个 block 的 MLP \texttt{fc1}。前者
 \centering
 \small
 \caption{一次完整 ImageNet 训练遍历后的结果（top-1，\%）。}
-\begin{tabular}{llrrr}
+\begin{tabular}{llrrrr}
 \toprule
-模型 & 初始化 & 训练后 clean & 训练后 $\alpha=0.1$ & 相对裸推理提升 \\
+模型 & 初始化 & 训练后 clean & 训练后 $\alpha=0.1$ &
+相对裸推理提升 & FP$-$NAT \\
 \midrule
 ResNet-18 & pretrained & \RNPretrainedNATClean &
-\RNPretrainedNATHardware & \RNNATGain \\
+\RNPretrainedNATHardware & \RNNATGain & \RNNATGapToFP \\
 ResNet-18 & random & \RNScratchNATClean &
-\RNScratchNATHardware & -- \\
+\RNScratchNATHardware & -- & -- \\
 DeiT-Small & pretrained & \DSPretrainedNATClean &
-\DSPretrainedNATHardware & \DSNATGain \\
+\DSPretrainedNATHardware & \DSNATGain & \DSNATGapToFP \\
 DeiT-Small & random & \DSScratchNATClean &
-\DSScratchNATHardware & -- \\
+\DSScratchNATHardware & -- & -- \\
 \bottomrule
 \end{tabular}
 \end{table}
 
 主比较看 pretrained 行的硬件路径与任务一裸推理之差；clean 列用于检查
-鲁棒训练是否破坏原模型。random 行只说明相同一轮预算下从头训练尚未充分
-收敛。因为本报告按要求取消多轮种子验证，以上数字是确定性单次实验，
-不能解释为均值、方差或显著性检验。
+鲁棒训练是否破坏原模型；FP$-$NAT 以任务一的 $\alpha=0$ 为基准，越接近
+零越好。random 行只说明相同一轮预算下从头训练尚未充分收敛。因为本报告
+按要求取消多轮种子验证，以上数字是确定性单次实验，不能解释为均值、方差
+或显著性检验。
 
 \section{扩展研究：架构分布与 low-bit ADCs}
 

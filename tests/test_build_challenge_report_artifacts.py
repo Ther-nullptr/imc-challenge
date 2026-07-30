@@ -414,12 +414,17 @@ def test_build_evidence_accepts_only_the_complete_focused_matrix(tmp_path):
         "DeiT-Small": pytest.approx(3.5),
         "ResNet-18": pytest.approx(5.0),
     }
+    assert evidence["derived_results"]["nat_gap_to_full_precision_top1"] == {
+        "DeiT-Small": pytest.approx(3.1),
+        "ResNet-18": pytest.approx(1.6),
+    }
     assert evidence["validation"]["all_full_validation"] is True
     assert evidence["validation"]["all_mapped_mac_coverage"] is True
     assert evidence["distribution_profiles"][0]["weight_kurtosis_median"] == 6.0
     assert "\\RNGraphTopOne{69.212}" in tex
     assert "\\RNCubicCoordinates{(0.0,69.600) (0.1,63.000) (0.2,35.000)}" in tex
     assert "\\RNPretrainedNATHardware{68.000}" in tex
+    assert "\\RNNATGapToFP{1.600}" in tex
     assert "__aggregate__" not in tex
 
 
