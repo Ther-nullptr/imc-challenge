@@ -760,7 +760,7 @@
       "mapped_operator_coverage": 1.0,
       "model": "ResNet-18",
       "software_seed": 0,
-      "source_trace": "/home/wyj24/project/imc-challenge/results/challenge/runs/cubic_full/20260731-004610-imagenet-aimc-cdfcc81b",
+      "source_trace": "results/challenge/runs/cubic_full/20260731-004610-imagenet-aimc-cdfcc81b",
       "validation_samples": 50000
     },
     {
@@ -2625,7 +2625,7 @@
       "mapped_operator_coverage": 1.0,
       "model": "DeiT-Small",
       "software_seed": 0,
-      "source_trace": "/home/wyj24/project/imc-challenge/results/challenge/runs/cubic_full/20260731-005327-imagenet-aimc-6284bb2f",
+      "source_trace": "results/challenge/runs/cubic_full/20260731-005327-imagenet-aimc-6284bb2f",
       "validation_samples": 50000
     }
   ],
@@ -2676,7 +2676,7 @@
       "family": "CNN",
       "git_commit": "9af0b4649b2d5f5f743f05b57d1efe963f67f81f",
       "model": "ResNet-18",
-      "source_trace": "/home/wyj24/.config/superpowers/worktrees/imc-challenge/dual-track-restructure/results/challenge/runs/ee4e732538e5be02/artifacts/20260725-214527-resnet-18-distributions-1af4c30c",
+      "source_trace": "results/challenge/runs/ee4e732538e5be02/artifacts/20260725-214527-resnet-18-distributions-1af4c30c",
       "source_training_samples": 1281167,
       "weight_kurtosis_median": 7.481686608843221,
       "weight_layer_count": 21,
@@ -2691,7 +2691,7 @@
       "family": "CNN",
       "git_commit": "9af0b4649b2d5f5f743f05b57d1efe963f67f81f",
       "model": "ResNet-50",
-      "source_trace": "/home/wyj24/.config/superpowers/worktrees/imc-challenge/dual-track-restructure/results/challenge/runs/cb6b34074389a0df/artifacts/20260725-214509-resnet-50-distributions-ede00fb0",
+      "source_trace": "results/challenge/runs/cb6b34074389a0df/artifacts/20260725-214509-resnet-50-distributions-ede00fb0",
       "source_training_samples": 1281167,
       "weight_kurtosis_median": 8.548601893358558,
       "weight_layer_count": 54,
@@ -2706,7 +2706,7 @@
       "family": "ViT",
       "git_commit": "9af0b4649b2d5f5f743f05b57d1efe963f67f81f",
       "model": "DeiT-Small",
-      "source_trace": "/home/wyj24/.config/superpowers/worktrees/imc-challenge/dual-track-restructure/results/challenge/runs/c7e602206eb515ba/artifacts/20260725-221725-deit-small-patch16-224-distributions-addab066",
+      "source_trace": "results/challenge/runs/c7e602206eb515ba/artifacts/20260725-221725-deit-small-patch16-224-distributions-addab066",
       "source_training_samples": 1281167,
       "weight_kurtosis_median": 3.427899324864822,
       "weight_layer_count": 74,
@@ -2721,7 +2721,7 @@
       "family": "ViT",
       "git_commit": "9af0b4649b2d5f5f743f05b57d1efe963f67f81f",
       "model": "Swin-Tiny",
-      "source_trace": "/home/wyj24/.config/superpowers/worktrees/imc-challenge/dual-track-restructure/results/challenge/runs/7e2ccf2296354483/artifacts/20260725-215829-swin-tiny-patch4-window7-224-distributions-dd03c1f6",
+      "source_trace": "results/challenge/runs/7e2ccf2296354483/artifacts/20260725-215829-swin-tiny-patch4-window7-224-distributions-dd03c1f6",
       "source_training_samples": 1281167,
       "weight_kurtosis_median": 3.462456187860436,
       "weight_layer_count": 77,
@@ -2760,7 +2760,7 @@
       "mode": "aware",
       "model": "ResNet-18",
       "software_seed": 0,
-      "source_trace": "/home/wyj24/project/imc-challenge/results/challenge/runs/nonlinearity_aware_full/20260731-012739-imagenet-finetune-aware-cbe750ae",
+      "source_trace": "results/challenge/runs/nonlinearity_aware_full/20260731-012739-imagenet-finetune-aware-cbe750ae",
       "train_loss": 0.8391409780430108,
       "training_module_mode": "eval",
       "training_samples": 1281167,
@@ -2780,7 +2780,7 @@
       "mode": "aware",
       "model": "ResNet-18",
       "software_seed": 0,
-      "source_trace": "/home/wyj24/project/imc-challenge/results/challenge/runs/nonlinearity_aware_full/20260731-022052-imagenet-finetune-aware-d65abd1b",
+      "source_trace": "results/challenge/runs/nonlinearity_aware_full/20260731-022052-imagenet-finetune-aware-d65abd1b",
       "train_loss": 6.373507627339887,
       "training_module_mode": "train",
       "training_samples": 1281167,
@@ -2800,7 +2800,7 @@
       "mode": "aware",
       "model": "DeiT-Small",
       "software_seed": 0,
-      "source_trace": "/home/wyj24/project/imc-challenge/results/challenge/runs/nonlinearity_aware_full/20260731-014402-imagenet-finetune-aware-ca1b5b5a",
+      "source_trace": "results/challenge/runs/nonlinearity_aware_full/20260731-014402-imagenet-finetune-aware-ca1b5b5a",
       "train_loss": 0.6104946015930741,
       "training_module_mode": "eval",
       "training_samples": 1281167,
@@ -2820,7 +2820,7 @@
       "mode": "aware",
       "model": "DeiT-Small",
       "software_seed": 0,
-      "source_trace": "/home/wyj24/project/imc-challenge/results/challenge/runs/nonlinearity_aware_full/20260731-023458-imagenet-finetune-aware-7ee70c08",
+      "source_trace": "results/challenge/runs/nonlinearity_aware_full/20260731-023458-imagenet-finetune-aware-7ee70c08",
       "train_loss": 6.338594796484462,
       "training_module_mode": "train",
       "training_samples": 1281167,
@@ -2843,7 +2843,7 @@
   "schema_version": 2,
   "sources": {
     "accuracy_summary": {
-      "path": "/home/wyj24/.config/superpowers/worktrees/imc-challenge/dual-track-restructure/results/paper/formal/vision_summary.json",
+      "path": "results/paper/formal/vision_summary.json",
       "sha256": "3301ef5f0d1dae7da5b28bcb015b7e233a48c35c100e7413ba8a1e54c39ec0b0"
     },
     "cubic_sensitivity": [
@@ -2853,7 +2853,7 @@
         "layer_drift_sha256": "f58519e860b174cdda02cb193a51e69a4d2639865c99382f9d1617c090cef043",
         "metrics_sha256": "280a5eb7e3130eeaf519ddca7d754b7b839a7bb5785b12c334a7e32a764956c2",
         "model": "ResNet-18",
-        "trace": "/home/wyj24/project/imc-challenge/results/challenge/runs/cubic_full/20260731-004610-imagenet-aimc-cdfcc81b"
+        "trace": "results/challenge/runs/cubic_full/20260731-004610-imagenet-aimc-cdfcc81b"
       },
       {
         "config_sha256": "56022b4f9b43ca0aab0b557c9455279676658bab91791622e4222e772dca4009",
@@ -2861,34 +2861,34 @@
         "layer_drift_sha256": "9d0630cad130f940d8ac7e3c0161921af30f5b31579e63e5d425849ee086495b",
         "metrics_sha256": "6c2164fa3430898d462c79d06e6eb87793b3676f2f05828950fb045e01baf9fe",
         "model": "DeiT-Small",
-        "trace": "/home/wyj24/project/imc-challenge/results/challenge/runs/cubic_full/20260731-005327-imagenet-aimc-6284bb2f"
+        "trace": "results/challenge/runs/cubic_full/20260731-005327-imagenet-aimc-6284bb2f"
       }
     ],
     "distribution_profiles": [
       {
         "activation_csv_sha256": "97745a4f436a32ca8a8ededf630fa3dd4e61fb5a48d9ffd73f9dbc1442869960",
-        "manifest": "/home/wyj24/.config/superpowers/worktrees/imc-challenge/dual-track-restructure/results/challenge/runs/ee4e732538e5be02/artifacts/20260725-214527-resnet-18-distributions-1af4c30c/distribution_manifest.json",
+        "manifest": "results/challenge/runs/ee4e732538e5be02/artifacts/20260725-214527-resnet-18-distributions-1af4c30c/distribution_manifest.json",
         "manifest_sha256": "e66e516ab0ea1dbc98e7930cb2d59c11bde60fd0d23d7b5ae6993e3d28e49e02",
         "model": "ResNet-18",
         "weight_csv_sha256": "0a1fbe10aa12d84567dc1cdf4534e0eaaa05f27cf40caaeb7e9da4483ce757aa"
       },
       {
         "activation_csv_sha256": "a4f5d372f64fa1085809f807fdfe45dd2cfbefb8b998ca447e3fc4e0cedf2396",
-        "manifest": "/home/wyj24/.config/superpowers/worktrees/imc-challenge/dual-track-restructure/results/challenge/runs/cb6b34074389a0df/artifacts/20260725-214509-resnet-50-distributions-ede00fb0/distribution_manifest.json",
+        "manifest": "results/challenge/runs/cb6b34074389a0df/artifacts/20260725-214509-resnet-50-distributions-ede00fb0/distribution_manifest.json",
         "manifest_sha256": "a0c66ca66c8b3ff96307675c298328246fba3b1eddd0ac1f301b1eabe5c931c1",
         "model": "ResNet-50",
         "weight_csv_sha256": "4a3f308196c209880ed25b9d626dd33ec1a290eae736ef579d5590f54c831a2b"
       },
       {
         "activation_csv_sha256": "b07197824be2085440e0eb19ff76cdb94fcec2e9e765eb5f9625905449cdf755",
-        "manifest": "/home/wyj24/.config/superpowers/worktrees/imc-challenge/dual-track-restructure/results/challenge/runs/c7e602206eb515ba/artifacts/20260725-221725-deit-small-patch16-224-distributions-addab066/distribution_manifest.json",
+        "manifest": "results/challenge/runs/c7e602206eb515ba/artifacts/20260725-221725-deit-small-patch16-224-distributions-addab066/distribution_manifest.json",
         "manifest_sha256": "7ab88eb42213055eda43af86adf88104e5fc07c18c345749637be2419ceed47c",
         "model": "DeiT-Small",
         "weight_csv_sha256": "326f27cbd6cfa662da980edc1b5ea13087ff8249e89dedba93f615bc4f888327"
       },
       {
         "activation_csv_sha256": "004820bb686ecaec81e6539183ed8e55e205bdab1785546a7c1423c0065376a8",
-        "manifest": "/home/wyj24/.config/superpowers/worktrees/imc-challenge/dual-track-restructure/results/challenge/runs/7e2ccf2296354483/artifacts/20260725-215829-swin-tiny-patch4-window7-224-distributions-dd03c1f6/distribution_manifest.json",
+        "manifest": "results/challenge/runs/7e2ccf2296354483/artifacts/20260725-215829-swin-tiny-patch4-window7-224-distributions-dd03c1f6/distribution_manifest.json",
         "manifest_sha256": "9a1694af949d931b07f13f90474bd011cd0697a1f36ddd0c18b0c017bbb471f7",
         "model": "Swin-Tiny",
         "weight_csv_sha256": "c861033e58a3f94598a0601a24ba06a98ebd3f97f956d1c72287ad66a264c9eb"
@@ -2900,7 +2900,7 @@
         "init": "pretrained",
         "metrics_sha256": "9accd0d769d7828d66108265dabba63fd2935cfe3bd04e07b9ed0973b694a848",
         "model": "ResNet-18",
-        "trace": "/home/wyj24/project/imc-challenge/results/challenge/runs/nonlinearity_aware_full/20260731-012739-imagenet-finetune-aware-cbe750ae",
+        "trace": "results/challenge/runs/nonlinearity_aware_full/20260731-012739-imagenet-finetune-aware-cbe750ae",
         "train_manifest_sha256": "dfce7a0751636bb68acff8acd8f9466fc952a252377f140b9e0874b073735c5a",
         "training_curve_sha256": "ce5ec1050fb85872748521059978519ff406c52612d7f8d66aacc10a35f5f31d",
         "validation_manifest_sha256": "4ce3c8135b5a82dfa8367e95ecd889061f253d6cffffbf3a9031aa468f88fa11"
@@ -2910,7 +2910,7 @@
         "init": "random",
         "metrics_sha256": "c60f2267c2e1d5f3aea3aba14e59fee8bd414b688a3edbc470d9a18d58fb2a11",
         "model": "ResNet-18",
-        "trace": "/home/wyj24/project/imc-challenge/results/challenge/runs/nonlinearity_aware_full/20260731-022052-imagenet-finetune-aware-d65abd1b",
+        "trace": "results/challenge/runs/nonlinearity_aware_full/20260731-022052-imagenet-finetune-aware-d65abd1b",
         "train_manifest_sha256": "dfce7a0751636bb68acff8acd8f9466fc952a252377f140b9e0874b073735c5a",
         "training_curve_sha256": "94c6ff7803aaa2799e111a6f9c352c6183b823df9c206b5f9c24054b6beb0713",
         "validation_manifest_sha256": "4ce3c8135b5a82dfa8367e95ecd889061f253d6cffffbf3a9031aa468f88fa11"
@@ -2920,7 +2920,7 @@
         "init": "pretrained",
         "metrics_sha256": "6739a616ec9b5377c2f3fd2555e4e22ad4a69331144d80f99e2ebb2611f52475",
         "model": "DeiT-Small",
-        "trace": "/home/wyj24/project/imc-challenge/results/challenge/runs/nonlinearity_aware_full/20260731-014402-imagenet-finetune-aware-ca1b5b5a",
+        "trace": "results/challenge/runs/nonlinearity_aware_full/20260731-014402-imagenet-finetune-aware-ca1b5b5a",
         "train_manifest_sha256": "dfce7a0751636bb68acff8acd8f9466fc952a252377f140b9e0874b073735c5a",
         "training_curve_sha256": "bc61da4191d559b7766bf88c8975b0ef0bc789f3e6a3b9f53af5a9b3f430c118",
         "validation_manifest_sha256": "4ce3c8135b5a82dfa8367e95ecd889061f253d6cffffbf3a9031aa468f88fa11"
@@ -2930,7 +2930,7 @@
         "init": "random",
         "metrics_sha256": "f81ae1b070b6ca38690f24cc110de9fa6155cecf64d78ac889a2457130c66a88",
         "model": "DeiT-Small",
-        "trace": "/home/wyj24/project/imc-challenge/results/challenge/runs/nonlinearity_aware_full/20260731-023458-imagenet-finetune-aware-7ee70c08",
+        "trace": "results/challenge/runs/nonlinearity_aware_full/20260731-023458-imagenet-finetune-aware-7ee70c08",
         "train_manifest_sha256": "dfce7a0751636bb68acff8acd8f9466fc952a252377f140b9e0874b073735c5a",
         "training_curve_sha256": "e7e8e4448f7825dcc02cf2049fea6f029a9f71c3ad78c9a01775f6a22531ef3e",
         "validation_manifest_sha256": "4ce3c8135b5a82dfa8367e95ecd889061f253d6cffffbf3a9031aa468f88fa11"
