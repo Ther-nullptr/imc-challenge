@@ -2,9 +2,9 @@
 
 > **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 
-**Goal:** Build a concise Chinese competition report whose tables and figures are generated from audited full-ImageNet evidence.
+**Goal:** Build a concise Chinese competition report that directly answers the three nonlinear-error tasks and uses audited full-ImageNet CNN/ViT evidence.
 
-**Architecture:** A deterministic report-artifact builder reads the existing formal vision summary plus four complete distribution profiles, validates their data and mapping contracts, and emits one committed evidence snapshot and one generated TeX fragment. `report/main.tex` becomes the single competition report and consumes that fragment; challenge-facing documentation records the focused single-seed protocol and explicitly retires the unexecuted 84-run plan.
+**Architecture:** Two focused full-data runs per model provide cubic sensitivity and nonlinearity-aware training evidence. A deterministic report-artifact builder joins those runs with the existing low-bit ADC summary and four complete distribution profiles, validates their data and mapping contracts, and emits one committed evidence snapshot plus generated TeX. `report/main.tex` becomes the single competition report; challenge documentation explicitly retires the unexecuted 84-run plan.
 
 **Tech Stack:** Python standard library, pytest, Ruff, XeLaTeX, TikZ/PGFPlots.
 
@@ -80,7 +80,79 @@ git add scripts/build_challenge_report_artifacts.py \
 git commit -m "feat: generate audited challenge report evidence"
 ```
 
-### Task 2: Replace the obsolete challenge protocol
+### Task 2: Add auditable full-data cubic sensitivity
+
+**Files:**
+- Modify: `scripts/run_imagenet_sensitivity.py`
+- Modify: `tests/test_run_imagenet_sensitivity.py`
+- Create: `configs/challenge/cubic_full.json`
+
+**Step 1: Add formal-protocol tests**
+
+Require `--formal-full-data` to reject a subset limit, record all 50,000
+validation examples, require 100% wrapped eligible operators, and label the
+manifest as full validation. Keep one deterministic software seed.
+
+**Step 2: Run a bounded pilot**
+
+Run ResNet-18 and DeiT-Small on 2,048 examples with `alpha=0,0.1,0.2`. Use the
+pilot only to confirm runtime, coverage, monotonicity, and drift capture.
+
+**Step 3: Run the final pair**
+
+On one prechecked GPU, run both models on all 50,000 validation images. Capture
+all eligible layers on one fixed drift batch. Do not add seeds or perturbation
+combinations.
+
+**Step 4: Validate and commit metadata**
+
+Verify exact sample counts, 100% coverage, three alpha rows, finite metrics,
+complete drift layer sets, and reproducible source commit.
+
+### Task 3: Add focused nonlinearity-aware training
+
+**Files:**
+- Modify: `scripts/run_imagenet_aware_finetune.py`
+- Create: `tests/test_run_imagenet_aware_finetune.py`
+- Create: `configs/challenge/nonlinearity_aware_full.json`
+
+**Step 1: Make the runner formal and efficient**
+
+Add full-data guards, workers, AMP, explicit coverage, clean/hardware
+post-training evaluation, checkpointing, and a step-wise progressive-alpha
+schedule. Keep the method to clean-teacher consistency plus cross entropy.
+
+**Step 2: Select one setup on a bounded pilot**
+
+Compare only fixed-alpha versus progressive-alpha on the same 2,048-example
+subset. Lock one learning rate and consistency weight before full execution.
+
+**Step 3: Run full-data comparisons**
+
+For ResNet-18 and DeiT-Small, train one full ImageNet epoch from pretrained
+weights and from random initialization under the same target alpha and data
+budget. Report scratch as a fixed-budget convergence control, not an
+asymptotic verdict.
+
+**Step 4: Validate**
+
+Require 1,281,167 training examples seen, 50,000 validation examples evaluated,
+100% operator coverage, one seed, finite losses, and both clean/hardware
+post-training scores.
+
+### Task 4: Extend the report-artifact builder
+
+**Files:**
+- Modify: `scripts/build_challenge_report_artifacts.py`
+- Modify: `tests/test_build_challenge_report_artifacts.py`
+- Regenerate: `challenge/report_evidence.json`
+- Regenerate: `report/challenge_results.tex`
+
+Add the two-model alpha curves, drift summaries, and nonlinearity-aware
+training table. Preserve the existing low-bit ADC and four-model distribution
+evidence. Fail closed on subsets or incomplete model/method cells.
+
+### Task 5: Replace the obsolete challenge protocol
 
 **Files:**
 - Modify: `challenge/README.md`
@@ -121,7 +193,7 @@ git add README.md challenge tests/test_track_boundaries.py
 git commit -m "docs: focus challenge protocol on completed evidence"
 ```
 
-### Task 3: Rewrite the competition report
+### Task 6: Rewrite the competition report
 
 **Files:**
 - Replace: `report/main.tex`
@@ -129,18 +201,20 @@ git commit -m "docs: focus challenge protocol on completed evidence"
 
 **Step 1: Write the report outline**
 
-Use seven short sections: abstract, modeling, method, setup, results,
-CNN/Transformer comparison, conclusion/limitations. Remove all LLM, AAAI,
+Use seven short sections: abstract, modeling, sensitivity, method,
+setup/results, extensions, conclusion/limitations. Remove all LLM, AAAI,
 subset-accuracy, pending-run, protected-layer, and inverse-compensation prose.
 
 **Step 2: Write concise full-paragraph prose**
 
 Include:
 
-- the generic tile equation and fixed-range ADC error decomposition;
-- `Q(sum p_t) != sum Q(p_t)` as the graph-placement motivation;
+- the challenge cubic equation and its bounded single-layer error;
+- whole-network alpha trends plus per-layer and cumulative drift;
+- full-layer progressive nonlinearity-aware training and clean-teacher loss;
+- pretrained versus scratch fixed-budget convergence;
 - AIMC continuous versus AIMC code-level versus DIMC bit-level taxonomy;
-- graph-exact QAT as the main method;
+- `Q(sum p_t) != sum Q(p_t)` and graph-exact QAT as the low-bit ADC extension;
 - GEC-QAT as a mixed-result ablation and RAOQ-G as a scoped transferred baseline;
 - exact full-data accuracy and telemetry;
 - a scoped explanation of CNN sparsity/heavier weight tails versus Transformer
@@ -167,7 +241,7 @@ git add report/main.tex
 git commit -m "docs: rewrite concise competition experiment report"
 ```
 
-### Task 4: Verify the complete submission
+### Task 7: Verify the complete submission
 
 **Files:**
 - Modify if required: `challenge/report_evidence.json`
@@ -198,12 +272,12 @@ tiny labels, awkward page breaks, or excessive whitespace.
 
 Verify:
 
-- all three competition tasks are answered;
+- all three competition tasks are answered before any extension;
 - low-bit ADCs are named generically, with the evaluated six-bit instance only
   in the setup;
 - full-data CNN and ViT results are clearly identified;
 - no unsupported baseline-recovery or architecture-family claim remains;
-- no GPU job was launched and one card remains unassigned.
+- only the selected GPU was used and one clean card remained unassigned.
 
 **Step 5: Commit final corrections**
 
