@@ -1,0 +1,323 @@
+{
+  "accuracy_results": [
+    {
+      "adapted_full_precision_top1": 66.482,
+      "adc_saturation_ratio": 0.004238749301985902,
+      "clean_quant_top1": 66.778,
+      "conversion_weighted_layer_sqnr_db": 22.726906022088457,
+      "family": "CNN",
+      "full_precision_top1": 69.604,
+      "gap_to_full_precision_top1": 3.397999999999996,
+      "hardware_seed": 101,
+      "hardware_top1": 66.206,
+      "mapped_mac_coverage": 1.0,
+      "mapped_module_coverage": 1.0,
+      "mapped_parameter_coverage": 1.0,
+      "method_id": "layer_output_qat",
+      "model": "ResNet-18",
+      "software_seed": 0,
+      "source_runs": [
+        "29f0612404ccf2f5/artifacts/reevaluation/20260726-035538-imagenet-qat-reeval-0ebfd8f1"
+      ],
+      "top_saturated_layers": "resnet.embedder.embedder.convolution:0.0314909;resnet.encoder.stages.1.layers.1.layer.0.convolution:0.0097097;resnet.encoder.stages.0.layers.1.layer.0.convolution:0.00234785"
+    },
+    {
+      "adapted_full_precision_top1": 68.968,
+      "adc_saturation_ratio": 0.003671173283562497,
+      "clean_quant_top1": 68.992,
+      "conversion_weighted_layer_sqnr_db": 21.43132390761163,
+      "family": "CNN",
+      "full_precision_top1": 69.604,
+      "gap_to_full_precision_top1": 0.3919999999999959,
+      "hardware_seed": 101,
+      "hardware_top1": 69.212,
+      "mapped_mac_coverage": 1.0,
+      "mapped_module_coverage": 1.0,
+      "mapped_parameter_coverage": 1.0,
+      "method_id": "vanilla_graph_qat",
+      "model": "ResNet-18",
+      "software_seed": 0,
+      "source_runs": [
+        "f8a625e01c892120/artifacts/reevaluation/20260726-095829-imagenet-qat-reeval-2ed65310"
+      ],
+      "top_saturated_layers": "resnet.embedder.embedder.convolution:0.0313417;resnet.encoder.stages.1.layers.1.layer.0.convolution:0.00315441;resnet.encoder.stages.0.layers.1.layer.0.convolution:0.00199324"
+    },
+    {
+      "adapted_full_precision_top1": 9.45,
+      "adc_saturation_ratio": 0.2638647035797184,
+      "clean_quant_top1": 68.348,
+      "conversion_weighted_layer_sqnr_db": 13.392405782431402,
+      "family": "CNN",
+      "full_precision_top1": 69.604,
+      "gap_to_full_precision_top1": 69.504,
+      "hardware_seed": 101,
+      "hardware_top1": 0.1,
+      "mapped_mac_coverage": 1.0,
+      "mapped_module_coverage": 1.0,
+      "mapped_parameter_coverage": 1.0,
+      "method_id": "raoq_g",
+      "model": "ResNet-18",
+      "software_seed": 0,
+      "source_runs": [
+        "69f3ab77e45fe214/artifacts/reevaluation/20260727-010245-imagenet-qat-reeval-685480ec"
+      ],
+      "top_saturated_layers": "resnet.encoder.stages.3.layers.1.layer.0.convolution:0.639284;resnet.encoder.stages.2.layers.0.layer.0.convolution:0.599519;resnet.encoder.stages.3.layers.0.layer.0.convolution:0.599483"
+    },
+    {
+      "adapted_full_precision_top1": 69.634,
+      "adc_saturation_ratio": 0.0036610325490745582,
+      "clean_quant_top1": 69.458,
+      "conversion_weighted_layer_sqnr_db": 21.839735260853995,
+      "family": "CNN",
+      "full_precision_top1": 69.604,
+      "gap_to_full_precision_top1": 0.5999999999999943,
+      "hardware_seed": 101,
+      "hardware_top1": 69.004,
+      "mapped_mac_coverage": 1.0,
+      "mapped_module_coverage": 1.0,
+      "mapped_parameter_coverage": 1.0,
+      "method_id": "gec_qat",
+      "model": "ResNet-18",
+      "software_seed": 0,
+      "source_runs": [
+        "59b9c21694a30617/artifacts/reevaluation/20260727-162645-imagenet-qat-reeval-400ef9d3"
+      ],
+      "top_saturated_layers": "resnet.embedder.embedder.convolution:0.0304157;resnet.encoder.stages.1.layers.1.layer.0.convolution:0.00395432;resnet.encoder.stages.0.layers.1.layer.0.convolution:0.00192023"
+    },
+    {
+      "adapted_full_precision_top1": 72.388,
+      "adc_saturation_ratio": 0.0003301233867277993,
+      "clean_quant_top1": 73.922,
+      "conversion_weighted_layer_sqnr_db": 21.836734150305926,
+      "family": "ViT",
+      "full_precision_top1": 77.14,
+      "gap_to_full_precision_top1": 7.227999999999994,
+      "hardware_seed": 101,
+      "hardware_top1": 69.912,
+      "mapped_mac_coverage": 1.0,
+      "mapped_module_coverage": 1.0,
+      "mapped_parameter_coverage": 1.0,
+      "method_id": "layer_output_qat",
+      "model": "DeiT-Small",
+      "software_seed": 0,
+      "source_runs": [
+        "2be96add67d40ff3/artifacts/reevaluation/20260726-045639-imagenet-qat-reeval-1ac00d84"
+      ],
+      "top_saturated_layers": "vit.embeddings.patch_embeddings.projection:0.00568505;vit.layers.3.mlp.fc2:0.00446364;vit.layers.1.attention.k_proj:0.00261367"
+    },
+    {
+      "adapted_full_precision_top1": 73.314,
+      "adc_saturation_ratio": 0.00021559498009930428,
+      "clean_quant_top1": 75.782,
+      "conversion_weighted_layer_sqnr_db": 21.618298792090968,
+      "family": "ViT",
+      "full_precision_top1": 77.14,
+      "gap_to_full_precision_top1": 3.5079999999999956,
+      "hardware_seed": 101,
+      "hardware_top1": 73.632,
+      "mapped_mac_coverage": 1.0,
+      "mapped_module_coverage": 1.0,
+      "mapped_parameter_coverage": 1.0,
+      "method_id": "vanilla_graph_qat",
+      "model": "DeiT-Small",
+      "software_seed": 0,
+      "source_runs": [
+        "842d6cc4b489caef/artifacts/reevaluation/20260726-130637-imagenet-qat-reeval-27a23559"
+      ],
+      "top_saturated_layers": "vit.embeddings.patch_embeddings.projection:0.00574585;vit.layers.3.mlp.fc2:0.00242771;vit.layers.1.attention.k_proj:0.00223828"
+    },
+    {
+      "adapted_full_precision_top1": 0.1,
+      "adc_saturation_ratio": 0.06741586602612623,
+      "clean_quant_top1": 0.104,
+      "conversion_weighted_layer_sqnr_db": 19.626552141162964,
+      "family": "ViT",
+      "full_precision_top1": 77.14,
+      "gap_to_full_precision_top1": 61.696,
+      "hardware_seed": 101,
+      "hardware_top1": 15.444,
+      "mapped_mac_coverage": 1.0,
+      "mapped_module_coverage": 1.0,
+      "mapped_parameter_coverage": 1.0,
+      "method_id": "raoq_g",
+      "model": "DeiT-Small",
+      "software_seed": 0,
+      "source_runs": [
+        "0d88e6432fb3061c/artifacts/reevaluation/20260727-043853-imagenet-qat-reeval-2d65fb8f"
+      ],
+      "top_saturated_layers": "vit.layers.5.attention.o_proj:0.440843;vit.layers.4.attention.o_proj:0.423763;vit.layers.3.attention.o_proj:0.412277"
+    },
+    {
+      "adapted_full_precision_top1": 77.192,
+      "adc_saturation_ratio": 0.00021924931159407167,
+      "clean_quant_top1": 78.064,
+      "conversion_weighted_layer_sqnr_db": 21.57786650044842,
+      "family": "ViT",
+      "full_precision_top1": 77.14,
+      "gap_to_full_precision_top1": 3.0180000000000007,
+      "hardware_seed": 101,
+      "hardware_top1": 74.122,
+      "mapped_mac_coverage": 1.0,
+      "mapped_module_coverage": 1.0,
+      "mapped_parameter_coverage": 1.0,
+      "method_id": "gec_qat",
+      "model": "DeiT-Small",
+      "software_seed": 0,
+      "source_runs": [
+        "7f2af66469d23718/artifacts/reevaluation/20260727-212308-imagenet-qat-reeval-859543f2"
+      ],
+      "top_saturated_layers": "vit.embeddings.patch_embeddings.projection:0.00584673;vit.layers.3.mlp.fc2:0.0025806;vit.layers.1.attention.k_proj:0.00230772"
+    }
+  ],
+  "data_contract": {
+    "hardware_graph_is_deterministic": true,
+    "hardware_replay_seeds": [
+      101
+    ],
+    "software_seeds": [
+      0
+    ],
+    "training_samples": 1281167,
+    "validation_samples": 50000
+  },
+  "derived_results": {
+    "gec_gain_over_graph_top1": {
+      "DeiT-Small": 0.4899999999999949,
+      "ResNet-18": -0.2079999999999984
+    },
+    "graph_gain_over_output_top1": {
+      "DeiT-Small": 3.719999999999999,
+      "ResNet-18": 3.0060000000000002
+    },
+    "graph_gap_to_full_precision_top1": {
+      "DeiT-Small": 3.5079999999999956,
+      "ResNet-18": 0.3919999999999959
+    }
+  },
+  "distribution_profiles": [
+    {
+      "activation_channel_range_cv_median": 0.33473020792007446,
+      "activation_layer_count": 21,
+      "activation_token_range_cv_median": null,
+      "activation_top_1pct_energy_share_median": 0.19070240134697125,
+      "activation_zero_fraction_median": 0.5361563563346863,
+      "family": "CNN",
+      "git_commit": "9af0b4649b2d5f5f743f05b57d1efe963f67f81f",
+      "model": "ResNet-18",
+      "source_trace": "results/challenge/runs/ee4e732538e5be02/artifacts/20260725-214527-resnet-18-distributions-1af4c30c",
+      "source_training_samples": 1281167,
+      "weight_kurtosis_median": 7.481686608843221,
+      "weight_layer_count": 21,
+      "weight_tail_mass_3sigma_median": 0.0146484375
+    },
+    {
+      "activation_channel_range_cv_median": 0.392305463552475,
+      "activation_layer_count": 54,
+      "activation_token_range_cv_median": null,
+      "activation_top_1pct_energy_share_median": 0.26614820324828165,
+      "activation_zero_fraction_median": 0.570065051317215,
+      "family": "CNN",
+      "git_commit": "9af0b4649b2d5f5f743f05b57d1efe963f67f81f",
+      "model": "ResNet-50",
+      "source_trace": "results/challenge/runs/cb6b34074389a0df/artifacts/20260725-214509-resnet-50-distributions-ede00fb0",
+      "source_training_samples": 1281167,
+      "weight_kurtosis_median": 8.548601893358558,
+      "weight_layer_count": 54,
+      "weight_tail_mass_3sigma_median": 0.012956619262695312
+    },
+    {
+      "activation_channel_range_cv_median": 0.2743053734302521,
+      "activation_layer_count": 74,
+      "activation_token_range_cv_median": 0.11943748965859413,
+      "activation_top_1pct_energy_share_median": 0.22069018333678186,
+      "activation_zero_fraction_median": 0.0,
+      "family": "ViT",
+      "git_commit": "9af0b4649b2d5f5f743f05b57d1efe963f67f81f",
+      "model": "DeiT-Small",
+      "source_trace": "results/challenge/runs/c7e602206eb515ba/artifacts/20260725-221725-deit-small-patch16-224-distributions-addab066",
+      "source_training_samples": 1281167,
+      "weight_kurtosis_median": 3.427899324864822,
+      "weight_layer_count": 74,
+      "weight_tail_mass_3sigma_median": 0.004218207465277778
+    },
+    {
+      "activation_channel_range_cv_median": 0.25969648361206055,
+      "activation_layer_count": 77,
+      "activation_token_range_cv_median": 0.07990892231464386,
+      "activation_top_1pct_energy_share_median": 0.16876178479489667,
+      "activation_zero_fraction_median": 0.0,
+      "family": "ViT",
+      "git_commit": "9af0b4649b2d5f5f743f05b57d1efe963f67f81f",
+      "model": "Swin-Tiny",
+      "source_trace": "results/challenge/runs/7e2ccf2296354483/artifacts/20260725-215829-swin-tiny-patch4-window7-224-distributions-dd03c1f6",
+      "source_training_samples": 1281167,
+      "weight_kurtosis_median": 3.462456187860436,
+      "weight_layer_count": 77,
+      "weight_tail_mass_3sigma_median": 0.004340277777777778
+    }
+  ],
+  "evidence_scope": "competition_report_full_data_single_seed",
+  "hardware_contract": {
+    "adc_precision_label": "low-bit ADCs",
+    "adc_range": "training-calibrated mapped range",
+    "adc_rounding": "nearest",
+    "backend": "AIMC",
+    "datapath": "generic_tile",
+    "evaluated_adc_bits": 6,
+    "input_bits": 8,
+    "inverse_compensation": false,
+    "mapped_mac_coverage": 1.0,
+    "mapped_operator_coverage": 1.0,
+    "mixed_adc_precision": false,
+    "physical_tile_rows": 128,
+    "protected_layers": false,
+    "weight_bits": 8
+  },
+  "schema_version": 1,
+  "sources": {
+    "accuracy_summary": {
+      "path": "results/paper/formal/vision_summary.json",
+      "sha256": "3301ef5f0d1dae7da5b28bcb015b7e233a48c35c100e7413ba8a1e54c39ec0b0"
+    },
+    "distribution_profiles": [
+      {
+        "activation_csv_sha256": "97745a4f436a32ca8a8ededf630fa3dd4e61fb5a48d9ffd73f9dbc1442869960",
+        "manifest": "results/challenge/runs/ee4e732538e5be02/artifacts/20260725-214527-resnet-18-distributions-1af4c30c/distribution_manifest.json",
+        "manifest_sha256": "e66e516ab0ea1dbc98e7930cb2d59c11bde60fd0d23d7b5ae6993e3d28e49e02",
+        "model": "ResNet-18",
+        "weight_csv_sha256": "0a1fbe10aa12d84567dc1cdf4534e0eaaa05f27cf40caaeb7e9da4483ce757aa"
+      },
+      {
+        "activation_csv_sha256": "a4f5d372f64fa1085809f807fdfe45dd2cfbefb8b998ca447e3fc4e0cedf2396",
+        "manifest": "results/challenge/runs/cb6b34074389a0df/artifacts/20260725-214509-resnet-50-distributions-ede00fb0/distribution_manifest.json",
+        "manifest_sha256": "a0c66ca66c8b3ff96307675c298328246fba3b1eddd0ac1f301b1eabe5c931c1",
+        "model": "ResNet-50",
+        "weight_csv_sha256": "4a3f308196c209880ed25b9d626dd33ec1a290eae736ef579d5590f54c831a2b"
+      },
+      {
+        "activation_csv_sha256": "b07197824be2085440e0eb19ff76cdb94fcec2e9e765eb5f9625905449cdf755",
+        "manifest": "results/challenge/runs/c7e602206eb515ba/artifacts/20260725-221725-deit-small-patch16-224-distributions-addab066/distribution_manifest.json",
+        "manifest_sha256": "7ab88eb42213055eda43af86adf88104e5fc07c18c345749637be2419ceed47c",
+        "model": "DeiT-Small",
+        "weight_csv_sha256": "326f27cbd6cfa662da980edc1b5ea13087ff8249e89dedba93f615bc4f888327"
+      },
+      {
+        "activation_csv_sha256": "004820bb686ecaec81e6539183ed8e55e205bdab1785546a7c1423c0065376a8",
+        "manifest": "results/challenge/runs/7e2ccf2296354483/artifacts/20260725-215829-swin-tiny-patch4-window7-224-distributions-dd03c1f6/distribution_manifest.json",
+        "manifest_sha256": "9a1694af949d931b07f13f90474bd011cd0697a1f36ddd0c18b0c017bbb471f7",
+        "model": "Swin-Tiny",
+        "weight_csv_sha256": "c861033e58a3f94598a0601a24ba06a98ebd3f97f956d1c72287ad66a264c9eb"
+      }
+    ]
+  },
+  "validation": {
+    "accuracy_cell_count": 8,
+    "aggregate_adc_pseudo_layer_excluded": true,
+    "all_full_training": true,
+    "all_full_validation": true,
+    "all_mapped_mac_coverage": true,
+    "all_mapped_operator_coverage": true,
+    "distribution_profile_count": 4,
+    "single_software_seed_no_significance_claim": true
+  }
+}
