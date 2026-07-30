@@ -81,6 +81,7 @@ def _summarize_adc_telemetry(path: Path) -> dict[str, object]:
                 "sqnr_db": float(row["sqnr_db"]),
             }
             for row in rows
+            if str(row.get("layer_name", "")) != "__aggregate__"
         ]
     except (KeyError, TypeError, ValueError):
         return missing

@@ -95,6 +95,13 @@ def _write_run(
             "saturation_ratio": 0.2,
             "sqnr_db": 10.0,
         },
+        {
+            "layer_name": "__aggregate__",
+            "num_values": 400,
+            "num_saturated": 70,
+            "saturation_ratio": 0.175,
+            "sqnr_db": 99.0,
+        },
     ]
     with (run_dir / "adc_layer_metrics_seed_101.csv").open(
         "w", newline="", encoding="utf-8"
@@ -142,6 +149,7 @@ def test_collect_reports_exact_count_weighted_adc_telemetry(tmp_path):
     assert row["adc_saturation_ratio"] == 0.175
     assert row["conversion_weighted_layer_sqnr_db"] == 12.5
     assert row["adc_top_saturated_layers"].startswith("layer.high:0.2")
+    assert "__aggregate__" not in row["adc_top_saturated_layers"]
 
 
 def test_aggregate_selects_latest_rerun_independently_of_score(tmp_path):
