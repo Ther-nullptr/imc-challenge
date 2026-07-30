@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "protocol_id": "challenge-cubic-full-v1",
+  "track": "challenge",
+  "task": "cubic_nonlinearity_sensitivity",
+  "script": "scripts/run_imagenet_sensitivity.py",
+  "data": {
+    "image_root": "/data/ImageNet/ILSVRC2012_img_val",
+    "label_file": "/data/ImageNet/val.txt",
+    "validation_samples": 50000,
+    "formal_full_data": true,
+    "limit": null
+  },
+  "nonlinearity": {
+    "backend": "aimc",
+    "alphas": [
+      0.0,
+      0.1,
+      0.2
+    ],
+    "granularity": "tensor",
+    "compensate": false,
+    "adc_bits": null
+  },
+  "measurement": {
+    "software_seed": 0,
+    "drift_batches": 1,
+    "drift_batch_size": 4,
+    "max_drift_layers": null,
+    "required_wrapped_operator_ratio": 1.0
+  },
+  "models": [
+    {
+      "model_id": "resnet18",
+      "architecture_family": "cnn",
+      "model_source": "hf",
+      "model_path": "/home/wyj24/models/resnet-18",
+      "batch_size": 256
+    },
+    {
+      "model_id": "deit_small",
+      "architecture_family": "vit",
+      "model_source": "hf",
+      "model_path": "/home/wyj24/models/deit-small-patch16-224",
+      "batch_size": 128
+    }
+  ]
+}
