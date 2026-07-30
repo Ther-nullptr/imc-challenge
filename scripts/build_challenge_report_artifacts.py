@@ -693,7 +693,7 @@ def _collect_nonlinearity_training(root: Path) -> tuple[list[dict], list[dict]]:
             f"{model}/{init} is not formal full-data training",
         )
         _require(
-            config.get("mode") == "progressive"
+            config.get("mode") == "aware"
             and math.isclose(
                 float(config.get("alpha", math.nan)),
                 0.1,
@@ -704,14 +704,10 @@ def _collect_nonlinearity_training(root: Path) -> tuple[list[dict], list[dict]]:
             and int(config.get("seed", -1)) == SOFTWARE_SEED,
             f"{model}/{init} has a mismatched training contract",
         )
+        expected_module_mode = "eval" if init == "pretrained" else "train"
         _require(
-            math.isclose(
-                float(config.get("progressive_ramp_fraction", math.nan)),
-                0.2,
-                rel_tol=0.0,
-                abs_tol=1.0e-12,
-            ),
-            f"{model}/{init} has a mismatched progressive ramp",
+            config.get("training_module_mode") == expected_module_mode,
+            f"{model}/{init} has a mismatched training module mode",
         )
         _require(
             _as_bool(config.get("clean_teacher")) == (init == "pretrained"),
@@ -785,21 +781,24 @@ def _collect_nonlinearity_training(root: Path) -> tuple[list[dict], list[dict]]:
         _require(curve, f"{model}/{init} has no training curve")
         final_curve = curve[-1]
         _require(
-            math.isclose(
-                float(final_curve.get("alpha", math.nan)),
-                0.1,
-                rel_tol=0.0,
-                abs_tol=1.0e-12,
+            all(
+                math.isclose(
+                    float(row.get("alpha", math.nan)),
+                    0.1,
+                    rel_tol=0.0,
+                    abs_tol=1.0e-12,
+                )
+                for row in curve
             )
             and int(final_curve.get("samples_seen", -1)) == FORMAL_TRAIN_SAMPLES,
-            f"{model}/{init} did not finish the progressive schedule",
+            f"{model}/{init} did not finish target-alpha training",
         )
         result = {
             "model": model,
             "family": family,
             "init": init,
-            "mode": "progressive",
-            "progressive_ramp_fraction": 0.2,
+            "mode": "aware",
+            "training_module_mode": expected_module_mode,
             "software_seed": SOFTWARE_SEED,
             "epochs": 1,
             "training_samples": FORMAL_TRAIN_SAMPLES,

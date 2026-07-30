@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "protocol_id": "challenge-nonlinearity-aware-full-v1",
+  "protocol_id": "challenge-nonlinearity-aware-full-v2",
   "track": "challenge",
   "task": "nonlinearity_aware_training",
   "script": "scripts/run_imagenet_aware_finetune.py",
@@ -16,16 +16,18 @@
     "validation_limit": null
   },
   "method": {
-    "mode": "progressive",
+    "mode": "aware",
     "target_alpha": 0.1,
-    "progressive_ramp_fraction": 0.2,
     "epochs": 1,
     "learning_rate": 1e-05,
     "weight_decay": 0.01,
     "learning_rate_schedule": "cosine",
     "consistency_weight": 0.5,
     "distillation_temperature": 2.0,
-    "training_module_mode": "eval",
+    "training_module_mode_by_initialization": {
+      "pretrained": "eval",
+      "random": "train"
+    },
     "training_amp_dtype": "bfloat16",
     "compensate": false,
     "classifier_only": false

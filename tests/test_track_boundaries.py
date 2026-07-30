@@ -116,9 +116,13 @@ def test_challenge_protocol_is_focused_single_seed_full_data():
     assert training["data"]["formal_full_data"] is True
     assert training["data"]["training_samples"] == 1_281_167
     assert training["data"]["validation_samples"] == 50_000
-    assert training["method"]["mode"] == "progressive"
+    assert training["method"]["mode"] == "aware"
     assert training["method"]["target_alpha"] == 0.1
-    assert training["method"]["progressive_ramp_fraction"] == 0.2
+    assert "progressive_ramp_fraction" not in training["method"]
+    assert training["method"]["training_module_mode_by_initialization"] == {
+        "pretrained": "eval",
+        "random": "train",
+    }
     assert training["method"]["compensate"] is False
     assert training["measurement"]["software_seed"] == 0
     assert training["measurement"]["required_wrapped_operator_ratio"] == 1.0

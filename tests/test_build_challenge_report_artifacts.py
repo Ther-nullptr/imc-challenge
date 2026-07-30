@@ -275,10 +275,10 @@ def _write_training_run(
                 "formal_full_data": True,
                 "train_limit": None,
                 "val_limit": None,
-                "mode": "progressive",
+                "mode": "aware",
                 "init": init,
                 "alpha": 0.1,
-                "progressive_ramp_fraction": 0.2,
+                "training_module_mode": "eval" if teacher else "train",
                 "epochs": 1,
                 "seed": 0,
                 "clean_teacher": teacher,
@@ -320,7 +320,7 @@ def _write_training_run(
             {
                 "evaluation_path": path,
                 "backend": backend,
-                "mode": "progressive",
+                "mode": "aware",
                 "init": init,
                 "alpha": alpha,
                 "seed": 0,
@@ -351,7 +351,7 @@ def _write_training_run(
             {
                 "epoch": 0,
                 "global_step": 0,
-                "alpha": 0.001,
+                "alpha": 0.1,
                 "samples_seen": 128,
                 "batch_loss": 2.0,
                 "batch_ce_loss": 1.5,
@@ -544,7 +544,7 @@ def test_build_evidence_rejects_incomplete_training_matrix(tmp_path):
         )
 
 
-def test_build_evidence_rejects_mismatched_progressive_ramp(tmp_path):
+def test_build_evidence_rejects_progressive_candidate_as_formal_winner(tmp_path):
     summary = tmp_path / "vision_summary.json"
     distributions = tmp_path / "distributions"
     sensitivity = tmp_path / "sensitivity"
@@ -554,10 +554,32 @@ def test_build_evidence_rejects_mismatched_progressive_ramp(tmp_path):
     _write_all_nonlinearity_runs(sensitivity, training)
     config_path = training / "ResNet-18-pretrained" / "config.json"
     config = json.loads(config_path.read_text(encoding="utf-8"))
-    config["progressive_ramp_fraction"] = 1.0
+    config["mode"] = "progressive"
     config_path.write_text(json.dumps(config), encoding="utf-8")
 
-    with pytest.raises(ValueError, match="progressive ramp"):
+    with pytest.raises(ValueError, match="training contract"):
+        report_builder.build_evidence(
+            summary,
+            distributions,
+            sensitivity,
+            training,
+        )
+
+
+def test_build_evidence_rejects_unfair_scratch_module_mode(tmp_path):
+    summary = tmp_path / "vision_summary.json"
+    distributions = tmp_path / "distributions"
+    sensitivity = tmp_path / "sensitivity"
+    training = tmp_path / "training"
+    _write_accuracy_summary(summary)
+    _write_all_distributions(distributions)
+    _write_all_nonlinearity_runs(sensitivity, training)
+    config_path = training / "ResNet-18-random" / "config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["training_module_mode"] = "eval"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="training module mode"):
         report_builder.build_evidence(
             summary,
             distributions,

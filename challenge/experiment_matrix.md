@@ -5,7 +5,7 @@
 | 模块 | 模型 | 单元 | 数据 |
 |---|---|---:|---|
 | 三次非线性敏感性 | ResNet-18、DeiT-Small | 每模型一次 `alpha=0,0.1,0.2` 联合运行 | 50,000 validation |
-| 非线性感知训练 | ResNet-18、DeiT-Small | 每模型 `pretrained/random` 各一次；20% ramp + 80% hold | 1,281,167 train + 50,000 validation |
+| 非线性感知训练 | ResNet-18、DeiT-Small | 每模型 `pretrained/random` 各一次；固定目标强度 | 1,281,167 train + 50,000 validation |
 | 分布解释 | ResNet-18/50、DeiT-Small、Swin-Tiny | 每模型一次流式统计 | 1,281,167 train |
 | low-bit ADCs 扩展 | ResNet-18、DeiT-Small | 四个既有全量方法单元 | 完整 train/validation |
 

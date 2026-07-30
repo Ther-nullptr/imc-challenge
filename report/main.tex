@@ -55,7 +55,7 @@
 输入，构建了整网精度、逐层输出漂移和累计漂移三种观测。最终实验使用
 完整 ImageNet-1k：ResNet-18 与 DeiT-Small 均评估 50,000 张验证图像，
 学习方法各遍历 1,281,167 张训练图像；所有可映射算子均进入非线性
-路径。鲁棒方法采用逐步增加非线性强度的全层感知训练，并以干净教师约束
+路径。鲁棒方法从第一个 step 起在全层使用目标非线性，并以干净教师约束
 输出分布，不依赖层绕过或响应逆函数。报告只使用一个预声明软件种子，
 不作统计显著性结论。扩展部分用四模型分布统计解释 CNN 与 Transformer
 的差异，并用既有完整数据结果说明 low-bit ADCs 必须在物理 partial-sum
@@ -79,8 +79,8 @@ $\alpha$ 网格和 100\% 可映射算子覆盖率。小数据仅用于检查
 \begin{enumerate}
     \item 给出与赛题代码一致、可审计的全层非线性执行图，并同时输出整网
     精度和全部层的漂移；
-    \item 提出简洁的 progressive nonlinearity-aware training（NAT）：
-    在一次完整训练遍历内逐步增加 $\alpha$，并用干净教师保持决策分布；
+    \item 提出全路径教师锚定 nonlinearity-aware training（NAT）：
+    所有可映射算子在目标 $\alpha$ 下训练，并用干净教师保持决策分布；
     \item 用完整训练集分布解释两个具体 CNN 与两个具体 Transformer 的
     误差差异，再把 graph-exact low-bit ADC QAT 作为独立扩展。
 \end{enumerate}
@@ -158,18 +158,11 @@ $\alpha=0,0.1,0.2$。每个点输出 loss、top-1、top-5；固定首批四张�
 cosine 和按网络顺序累计的 MSE。累计 MSE 是定位误差增长阶段的诊断量，
 不同模型层数和特征尺度不同，不能直接把其绝对值当作架构排名。
 
-\subsection{全层非线性感知训练}
+\subsection{全路径教师锚定训练}
 
-主方法在第 $k$ 个训练 step 使用
-\begin{equation}
-    \alpha_k=\alpha_\star
-    \min\left(\frac{k+1}{\rho K},1\right),
-    \qquad \alpha_\star=0.1,\quad \rho=0.2,
-    \label{eq:progressive}
-\end{equation}
-即前 20\% step 从理想响应平滑过渡到目标硬件响应，后 80\% step 固定
-目标强度。对预训练初始化，冻结一份干净教师 $z_t$，学生在当前
-$\alpha_k$ 下产生 $z_s$，优化
+主方法从第一个训练 step 起就在所有可映射算子上固定
+$\alpha_\star=0.1$。对预训练初始化，冻结一份干净教师；教师在理想路径
+产生 $z_t$，学生在目标硬件路径产生 $z_s$，优化
 \begin{equation}
     \mathcal L =
     \mathcal L_{\mathrm{CE}}(z_s,y)
@@ -182,16 +175,19 @@ $\alpha_k$ 下产生 $z_s$，优化
 \end{equation}
 教师项约束硬件路径决策分布，而不是修改推理响应。当 teacher 的分类
 margin 大于学生 logits 扰动的两倍无穷范数时，top-1 类别保持不变。
-随机初始化没有可用的预训练锚点，仅使用同一 progressive 硬件路径和
+随机初始化没有可用的预训练锚点，仅使用同一目标硬件路径和
 交叉熵；它用于比较一轮完整数据预算内的收敛速度，不代表长期从头训练上限。
+小数据筛选只用于在 constant-aware 与 progressive 两个候选中锁定前者，
+筛选精度不进入正式结果表。
 
 \subsection{工程实现}
 
 训练和评估均可使用 CUDA。三次映射由 PyTorch 张量算子执行，训练使用
-bfloat16 autocast，正式评估保持 FP32。数据、模型、参数、覆盖率和源码
-状态写入独立 trace；正式模式只接受 1,281,167 张训练图像和 50,000 张
-验证图像。报告生成器校验四个训练单元、两个敏感性运行、全部漂移层和文件
-哈希后，才生成本报告引用的数值宏。
+bfloat16 autocast，正式评估保持 FP32。预训练微调保留 checkpoint 中的
+归一化统计；随机初始化使用训练模式学习归一化统计，避免人为压低从头训练
+对照。数据、模型、参数、覆盖率和源码状态写入独立 trace；正式模式只接受
+1,281,167 张训练图像和 50,000 张验证图像。报告生成器校验四个训练单元、
+两个敏感性运行、全部漂移层和文件哈希后，才生成本报告引用的数值宏。
 
 \section{程序运行数据、精度与工程模型}
 
@@ -259,6 +255,14 @@ DeiT-Small & \DSCubicAlphaZeroTopOne & \DSCubicAlphaOneTopOne &
 误差并非只在分类头出现。图~\ref{fig:drift} 按原网络执行顺序画出累计 MSE；
 曲线陡增处对应需要重点训练的阶段。该图只做同一模型内部的
 $\alpha=0.1/0.2$ 比较。
+
+在 $\alpha=0.1$ 时，ResNet-18 与 DeiT-Small 分别下降
+\RNCubicAlphaOneDrop 和 \DSCubicAlphaOneDrop 个百分点，差距很小，不能
+据此给 CNN 与 Transformer 作普遍抗噪排名。两者的漂移位置却明显不同：
+ResNet-18 的最大直接 MSE 出现在分类头，首段与末段卷积也较突出；
+DeiT-Small 的最大值集中在第 7--9 个 block 的 MLP \texttt{fc1}。前者更像
+局部卷积误差经残差网络传到输出，后者则在中后段 token 表示的通道扩张处
+集中放大。
 
 \begin{figure}[htbp]
 \centering
@@ -394,9 +398,9 @@ Graph-QAT 相对 Output-QAT 在 ResNet-18 和 DeiT-Small 上分别提高
 \midrule
 任务一 & 三点 $\alpha$ 扫描；全部层分布、MSE、cosine 和累计漂移 &
 两模型完整 50,000 张验证集 \\
-任务二 & 全层 progressive NAT；pretrained 与 random 初始化 &
+任务二 & 全路径目标强度 NAT；pretrained 与 random 初始化 &
 每单元一轮完整 1,281,167 张训练及完整验证 \\
-任务三 & 20\% progressive ramp、干净教师一致性、100\% 算子覆盖 &
+任务三 & 干净教师一致性、100\% 算子覆盖 &
 训练前后 clean/hardware 成对结果 \\
 拓展 & 四模型分布；graph-exact low-bit ADC QAT &
 完整训练集 profiling 与既有完整任务精度 \\
@@ -413,7 +417,7 @@ low-bit ADC 结果和 CUDA 仿真吞吐不能冒充该芯片的硅后精度、�
 \section{总结}
 
 本项目用一个精简、可审计的实验闭环回答赛题：先按给定三次函数做全层
-敏感性分析，再用 progressive 全层感知训练恢复精度，最后从分布和误差传播
+敏感性分析，再用全路径教师锚定训练恢复精度，最后从分布和误差传播
 解释 CNN/Transformer 的差异。方法不靠减少映射层数或推理逆函数，所有
 最终精度来自完整 ImageNet。low-bit ADCs 被保留为独立扩展，其最清晰结论
 是 QAT 必须训练真实 partial-sum 转换图。未达到全精度 baseline 的单元按
