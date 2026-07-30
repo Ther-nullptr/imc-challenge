@@ -59,6 +59,18 @@ def test_formal_full_data_requires_complete_imagenet():
     )
 
 
+def test_data_protocol_rejects_invalid_progressive_ramp_fraction():
+    parser = run_imagenet_aware_finetune.build_argparser()
+    args = parser.parse_args(["--progressive-ramp-fraction", "0"])
+
+    with pytest.raises(ValueError, match="optimizer and loss"):
+        run_imagenet_aware_finetune.validate_data_protocol(
+            args,
+            train_size=1_281_167,
+            val_size=50_000,
+        )
+
+
 def test_formal_protocol_rejects_compensation_and_clean_mode():
     parser = run_imagenet_aware_finetune.build_argparser()
     common = [
@@ -86,23 +98,26 @@ def test_formal_protocol_rejects_compensation_and_clean_mode():
         )
 
 
-def test_progressive_alpha_is_stepwise_and_reaches_target():
+def test_progressive_alpha_ramps_early_then_holds_target():
     values = [
         run_imagenet_aware_finetune.scheduled_alpha(
             mode="progressive",
             target_alpha=0.2,
             global_step=step,
-            total_steps=4,
+            total_steps=10,
+            ramp_fraction=0.2,
         )
-        for step in range(4)
+        for step in range(10)
     ]
 
-    assert values == pytest.approx([0.05, 0.1, 0.15, 0.2])
+    assert values[:3] == pytest.approx([0.1, 0.2, 0.2])
+    assert values[-1] == pytest.approx(0.2)
     assert run_imagenet_aware_finetune.scheduled_alpha(
         mode="aware",
         target_alpha=0.2,
         global_step=0,
         total_steps=4,
+        ramp_fraction=0.2,
     ) == pytest.approx(0.2)
 
 

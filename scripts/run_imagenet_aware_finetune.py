@@ -65,6 +65,7 @@ def build_argparser() -> argparse.ArgumentParser:
         default="progressive",
     )
     parser.add_argument("--alpha", type=float, default=0.1)
+    parser.add_argument("--progressive-ramp-fraction", type=float, default=0.2)
     parser.add_argument("--epochs", type=int, default=1)
     parser.add_argument("--train-limit", type=parse_optional_positive_int, default=128)
     parser.add_argument("--val-limit", type=parse_optional_positive_int, default=128)
@@ -117,6 +118,7 @@ def validate_data_protocol(
         or args.consistency_weight < 0
         or args.distill_temperature <= 0
         or args.max_grad_norm < 0
+        or not 0 < args.progressive_ramp_fraction <= 1
     ):
         raise ValueError("optimizer and loss controls are invalid")
     if not args.formal_full_data:
@@ -148,13 +150,16 @@ def scheduled_alpha(
     target_alpha: float,
     global_step: int,
     total_steps: int,
+    ramp_fraction: float = 1.0,
 ) -> float:
     if total_steps <= 0 or not 0 <= global_step < total_steps:
         raise ValueError("global step must lie inside a positive training schedule")
     if mode == "clean":
         return 0.0
     if mode == "progressive":
-        return target_alpha * float(global_step + 1) / float(total_steps)
+        ramp_steps = max(1, math.ceil(total_steps * ramp_fraction))
+        progress = min(float(global_step + 1) / float(ramp_steps), 1.0)
+        return target_alpha * progress
     return target_alpha
 
 
@@ -403,6 +408,7 @@ def main() -> None:
                 target_alpha=args.alpha,
                 global_step=global_step,
                 total_steps=total_steps,
+                ramp_fraction=args.progressive_ramp_fraction,
             )
             if args.mode != "clean":
                 set_backend(

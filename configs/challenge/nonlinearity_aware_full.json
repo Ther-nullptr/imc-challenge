@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "protocol_id": "challenge-nonlinearity-aware-full-v1",
+  "track": "challenge",
+  "task": "nonlinearity_aware_training",
+  "script": "scripts/run_imagenet_aware_finetune.py",
+  "data": {
+    "train_root": "/data/ImageNet/train",
+    "train_label_file": "/data/ImageNet/train.txt",
+    "validation_root": "/data/ImageNet/ILSVRC2012_img_val",
+    "validation_label_file": "/data/ImageNet/val.txt",
+    "training_samples": 1281167,
+    "validation_samples": 50000,
+    "formal_full_data": true,
+    "train_limit": null,
+    "validation_limit": null
+  },
+  "method": {
+    "mode": "progressive",
+    "target_alpha": 0.1,
+    "progressive_ramp_fraction": 0.2,
+    "epochs": 1,
+    "learning_rate": 1e-05,
+    "weight_decay": 0.01,
+    "learning_rate_schedule": "cosine",
+    "consistency_weight": 0.5,
+    "distillation_temperature": 2.0,
+    "training_module_mode": "eval",
+    "training_amp_dtype": "bfloat16",
+    "compensate": false,
+    "classifier_only": false
+  },
+  "measurement": {
+    "software_seed": 0,
+    "required_wrapped_operator_ratio": 1.0,
+    "evaluate_clean_path": true,
+    "evaluate_hardware_path": true,
+    "save_checkpoint": true
+  },
+  "initializations": [
+    "pretrained",
+    "random"
+  ],
+  "models": [
+    {
+      "model_id": "resnet18",
+      "architecture_family": "cnn",
+      "model_path": "/home/wyj24/models/resnet-18",
+      "batch_size": 256,
+      "evaluation_batch_size": 256
+    },
+    {
+      "model_id": "deit_small",
+      "architecture_family": "vit",
+      "model_path": "/home/wyj24/models/deit-small-patch16-224",
+      "batch_size": 128,
+      "evaluation_batch_size": 128
+    }
+  ]
+}

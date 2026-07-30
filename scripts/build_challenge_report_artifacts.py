@@ -705,6 +705,15 @@ def _collect_nonlinearity_training(root: Path) -> tuple[list[dict], list[dict]]:
             f"{model}/{init} has a mismatched training contract",
         )
         _require(
+            math.isclose(
+                float(config.get("progressive_ramp_fraction", math.nan)),
+                0.2,
+                rel_tol=0.0,
+                abs_tol=1.0e-12,
+            ),
+            f"{model}/{init} has a mismatched progressive ramp",
+        )
+        _require(
             _as_bool(config.get("clean_teacher")) == (init == "pretrained"),
             f"{model}/{init} has the wrong clean-teacher contract",
         )
@@ -790,6 +799,7 @@ def _collect_nonlinearity_training(root: Path) -> tuple[list[dict], list[dict]]:
             "family": family,
             "init": init,
             "mode": "progressive",
+            "progressive_ramp_fraction": 0.2,
             "software_seed": SOFTWARE_SEED,
             "epochs": 1,
             "training_samples": FORMAL_TRAIN_SAMPLES,

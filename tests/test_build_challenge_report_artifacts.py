@@ -278,6 +278,7 @@ def _write_training_run(
                 "mode": "progressive",
                 "init": init,
                 "alpha": 0.1,
+                "progressive_ramp_fraction": 0.2,
                 "epochs": 1,
                 "seed": 0,
                 "clean_teacher": teacher,
@@ -535,6 +536,28 @@ def test_build_evidence_rejects_incomplete_training_matrix(tmp_path):
     missing.rmdir()
 
     with pytest.raises(ValueError, match="missing nonlinearity-aware training"):
+        report_builder.build_evidence(
+            summary,
+            distributions,
+            sensitivity,
+            training,
+        )
+
+
+def test_build_evidence_rejects_mismatched_progressive_ramp(tmp_path):
+    summary = tmp_path / "vision_summary.json"
+    distributions = tmp_path / "distributions"
+    sensitivity = tmp_path / "sensitivity"
+    training = tmp_path / "training"
+    _write_accuracy_summary(summary)
+    _write_all_distributions(distributions)
+    _write_all_nonlinearity_runs(sensitivity, training)
+    config_path = training / "ResNet-18-pretrained" / "config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["progressive_ramp_fraction"] = 1.0
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="progressive ramp"):
         report_builder.build_evidence(
             summary,
             distributions,
