@@ -59,9 +59,10 @@
 学习方法各遍历 1,281,167 张训练图像；所有可映射算子均进入非线性
 路径。鲁棒方法从第一个 step 起在全层使用目标非线性，并以干净教师约束
 输出分布，不依赖层绕过或响应逆函数。报告只使用一个预声明软件种子，
-不作统计显著性结论。扩展部分用四模型分布统计解释 CNN 与 Transformer
-的差异，并用既有完整数据结果说明 low-bit ADCs 必须在物理 partial-sum
-节点建模。
+不作统计显著性结论。两个模型的目标硬件路径均达到并超过原始全精度
+baseline，但 clean 路径下降，表明所得模型是硬件专用解。扩展部分用四模型
+分布统计解释 CNN 与 Transformer 的差异，并用既有完整数据结果说明
+low-bit ADCs 必须在物理 partial-sum 节点建模。
 \end{abstract}
 
 \section{引言}
@@ -293,7 +294,7 @@ DeiT-Small 的最大值集中在第 7--9 个 block 的 MLP \texttt{fc1}。前者
 \addlegendentry{$\alpha=0.1$}
 \addplot+[thick,dashed] coordinates {\RNDriftAlphaTwoCoordinates};
 \addlegendentry{$\alpha=0.2$}
-\nextgroupplot[title={DeiT-Small}]
+\nextgroupplot[title={DeiT-Small},ylabel={}]
 \addplot+[thick] coordinates {\DSDriftAlphaOneCoordinates};
 \addlegendentry{$\alpha=0.1$}
 \addplot+[thick,dashed] coordinates {\DSDriftAlphaTwoCoordinates};
@@ -327,11 +328,14 @@ DeiT-Small & random & \DSScratchNATClean &
 \end{tabular}
 \end{table}
 
-主比较看 pretrained 行的硬件路径与任务一裸推理之差；clean 列用于检查
-鲁棒训练是否破坏原模型；FP$-$NAT 以任务一的 $\alpha=0$ 为基准，越接近
-零越好。random 行只说明相同一轮预算下从头训练尚未充分收敛。因为本报告
-按要求取消多轮种子验证，以上数字是确定性单次实验，不能解释为均值、方差
-或显著性检验。
+pretrained 行是本报告的核心结果。ResNet-18 与 DeiT-Small 相对裸
+$\alpha=0.1$ 推理分别恢复 \RNNATGain 和 \DSNATGain 个百分点；
+FP$-$NAT 分别为 \RNNATGapToFP 和 \DSNATGapToFP，负数表示硬件路径已经
+达到并超过原始全精度 baseline。与此同时，训练后 clean 精度明显下降，
+说明权重学到的是目标非线性数据流上的硬件专用解，而非同时兼容两条路径的
+双模模型；部署时必须保持训练与推理数据流一致。random 行只说明相同一轮
+预算下从头训练尚未充分收敛。因为本报告按要求取消多轮种子验证，以上数字
+是确定性单次实验，不能解释为均值、方差或显著性检验。
 
 \section{扩展研究：架构分布与 low-bit ADCs}
 
@@ -431,11 +435,11 @@ low-bit ADC 结果和 CUDA 仿真吞吐不能冒充该芯片的硅后精度、�
 \section{总结}
 
 本项目用一个精简、可审计的实验闭环回答赛题：先按给定三次函数做全层
-敏感性分析，再用全路径教师锚定训练恢复精度，最后从分布和误差传播
-解释 CNN/Transformer 的差异。方法不靠减少映射层数或推理逆函数，所有
-最终精度来自完整 ImageNet。low-bit ADCs 被保留为独立扩展，其最清晰结论
-是 QAT 必须训练真实 partial-sum 转换图。未达到全精度 baseline 的单元按
-实际差距报告，不以诊断上界替代。
+敏感性分析，再用全路径教师锚定训练把两个模型的目标硬件路径恢复到全精度
+baseline 以上，最后从分布和误差传播解释 CNN/Transformer 的差异。方法
+不靠减少映射层数或推理逆函数，所有最终精度来自完整 ImageNet；clean
+路径下降也作为硬件专用化代价完整报告。low-bit ADCs 被保留为独立扩展，
+其最清晰结论是 QAT 必须训练真实 partial-sum 转换图。
 
 \begin{thebibliography}{9}
 \bibitem{jia2022}
