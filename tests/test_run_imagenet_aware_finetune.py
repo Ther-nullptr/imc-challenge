@@ -3,11 +3,44 @@ import sys
 from pathlib import Path
 
 import pytest
+import torch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import run_imagenet_aware_finetune
+
+
+class _FakeImageProcessor:
+    def __call__(self, *, images, return_tensors):
+        assert return_tensors == "pt"
+        return {"pixel_values": torch.tensor(images, dtype=torch.float32).unsqueeze(1)}
+
+
+def test_data_loaders_preprocess_batches_before_the_training_loop():
+    collator = run_imagenet_aware_finetune.ImageProcessorCollator(_FakeImageProcessor())
+    dataset = [(1.0, 4, Path("one.jpg")), (2.0, 7, Path("two.jpg"))]
+
+    train_loader, val_loader = run_imagenet_aware_finetune.make_data_loaders(
+        train_dataset=dataset,
+        val_dataset=dataset,
+        batch_size=2,
+        eval_batch_size=2,
+        num_workers=0,
+        prefetch_factor=4,
+        pin_memory=False,
+        seed=0,
+        collate_fn=collator,
+    )
+
+    train_inputs, train_labels, train_paths = next(iter(train_loader))
+    val_inputs, val_labels, val_paths = next(iter(val_loader))
+    assert train_inputs["pixel_values"].shape == (2, 1)
+    assert sorted(train_labels.tolist()) == [4, 7]
+    assert sorted(train_paths) == ["one.jpg", "two.jpg"]
+    assert val_inputs["pixel_values"].tolist() == [[1.0], [2.0]]
+    assert val_labels.tolist() == [4, 7]
+    assert val_paths == ["one.jpg", "two.jpg"]
 
 
 def test_formal_full_data_rejects_subset_limits():

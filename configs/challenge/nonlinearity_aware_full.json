@@ -39,6 +39,10 @@
     "evaluate_hardware_path": true,
     "save_checkpoint": true
   },
+  "runtime": {
+    "num_workers": 16,
+    "prefetch_factor": 4
+  },
   "initializations": [
     "pretrained",
     "random"

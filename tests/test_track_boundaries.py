@@ -126,6 +126,7 @@ def test_challenge_protocol_is_focused_single_seed_full_data():
     assert training["method"]["compensate"] is False
     assert training["measurement"]["software_seed"] == 0
     assert training["measurement"]["required_wrapped_operator_ratio"] == 1.0
+    assert training["runtime"] == {"num_workers": 16, "prefetch_factor": 4}
     assert set(training["initializations"]) == {"pretrained", "random"}
     assert {model["model_id"] for model in training["models"]} == {
         "resnet18",

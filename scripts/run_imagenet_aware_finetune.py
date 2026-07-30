@@ -74,6 +74,7 @@ def build_argparser() -> argparse.ArgumentParser:
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--eval-batch-size", type=int, default=None)
     parser.add_argument("--num-workers", type=int, default=2)
+    parser.add_argument("--prefetch-factor", type=int, default=4)
     parser.add_argument("--lr", type=float, default=1e-4)
     parser.add_argument("--weight-decay", type=float, default=0.01)
     parser.add_argument(
@@ -108,6 +109,7 @@ def validate_data_protocol(
         or args.batch_size <= 0
         or eval_batch_size <= 0
         or args.num_workers < 0
+        or args.prefetch_factor <= 0
         or args.manifest_limit <= 0
         or args.log_interval <= 0
     ):
@@ -169,6 +171,60 @@ def use_clean_teacher(*, init: str, mode: str, consistency_weight: float) -> boo
         and mode in {"aware", "progressive"}
         and consistency_weight > 0
     )
+
+
+class ImageProcessorCollator:
+    def __init__(self, processor) -> None:
+        self.processor = processor
+
+    def __call__(self, raw_batch):
+        images, labels, paths = zip(*raw_batch)
+        inputs = self.processor(images=list(images), return_tensors="pt")
+        return (
+            inputs,
+            torch.tensor(labels, dtype=torch.long),
+            [str(path) for path in paths],
+        )
+
+
+def identity_collate(batch):
+    return batch
+
+
+def make_data_loaders(
+    *,
+    train_dataset,
+    val_dataset,
+    batch_size: int,
+    eval_batch_size: int,
+    num_workers: int,
+    prefetch_factor: int,
+    pin_memory: bool,
+    seed: int,
+    collate_fn,
+) -> tuple[DataLoader, DataLoader]:
+    common_loader_options = {
+        "num_workers": num_workers,
+        "collate_fn": collate_fn,
+        "pin_memory": pin_memory,
+        "persistent_workers": num_workers > 0,
+    }
+    if num_workers > 0:
+        common_loader_options["prefetch_factor"] = prefetch_factor
+    train_loader = DataLoader(
+        train_dataset,
+        batch_size=batch_size,
+        shuffle=True,
+        generator=torch.Generator().manual_seed(seed),
+        **common_loader_options,
+    )
+    val_loader = DataLoader(
+        val_dataset,
+        batch_size=eval_batch_size,
+        shuffle=False,
+        **common_loader_options,
+    )
+    return train_loader, val_loader
 
 
 def validate_formal_coverage(
@@ -268,15 +324,7 @@ def main() -> None:
     device = resolve_device(args.device)
     model_path = resolve_path(args.model_path)
     processor = AutoImageProcessor.from_pretrained(model_path, local_files_only=True)
-
-    def collate(raw_batch):
-        images, labels, paths = zip(*raw_batch)
-        inputs = processor(images=list(images), return_tensors="pt")
-        return (
-            inputs,
-            torch.tensor(labels, dtype=torch.long),
-            [str(path) for path in paths],
-        )
+    collate = ImageProcessorCollator(processor)
 
     full_train_dataset = ImageNetTxtDataset(args.train_root, args.train_label_file)
     full_val_dataset = ImageNetTxtDataset(args.val_root, args.val_label_file)
@@ -295,25 +343,16 @@ def main() -> None:
         args.val_limit,
         args.seed,
     )
-    loader_generator = torch.Generator().manual_seed(args.seed)
-    common_loader_options = {
-        "num_workers": args.num_workers,
-        "collate_fn": lambda batch: batch,
-        "pin_memory": device.type == "cuda",
-        "persistent_workers": args.num_workers > 0,
-    }
-    train_loader = DataLoader(
-        train_dataset,
+    train_loader, val_loader = make_data_loaders(
+        train_dataset=train_dataset,
+        val_dataset=val_dataset,
         batch_size=args.batch_size,
-        shuffle=True,
-        generator=loader_generator,
-        **common_loader_options,
-    )
-    val_loader = DataLoader(
-        val_dataset,
-        batch_size=args.eval_batch_size or args.batch_size,
-        shuffle=False,
-        **common_loader_options,
+        eval_batch_size=args.eval_batch_size or args.batch_size,
+        num_workers=args.num_workers,
+        prefetch_factor=args.prefetch_factor,
+        pin_memory=device.type == "cuda",
+        seed=args.seed,
+        collate_fn=collate,
     )
 
     model = make_model(model_path, args.init).to(device)
@@ -401,7 +440,7 @@ def main() -> None:
             model.eval()
         epoch_loss_sum = 0.0
         epoch_samples = 0
-        for step, raw_batch in enumerate(train_loader):
+        for step, (inputs, labels, _) in enumerate(train_loader):
             global_step = epoch * len(train_loader) + step
             alpha = scheduled_alpha(
                 mode=args.mode,
@@ -421,7 +460,6 @@ def main() -> None:
                         )
                     ),
                 )
-            inputs, labels, _ = collate(raw_batch)
             inputs = {
                 key: value.to(device, non_blocking=True)
                 for key, value in inputs.items()
@@ -490,7 +528,7 @@ def main() -> None:
                     )
                 ),
             )
-        metrics = evaluate_classifier(model, val_loader, device, collate)
+        metrics = evaluate_classifier(model, val_loader, device, identity_collate)
         row = {
             "evaluation_path": evaluation_path,
             "backend": "clean" if evaluation_path == "clean" else "aimc",
