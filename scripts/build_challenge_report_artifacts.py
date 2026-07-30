@@ -25,6 +25,8 @@ METHODS = (
     "raoq_g",
     "gec_qat",
 )
+CUBIC_ALPHAS = (0.0, 0.1, 0.2)
+TRAINING_INITS = ("pretrained", "random")
 DISTRIBUTION_MODELS = (
     ("ResNet-18", "CNN", ("resnet-18", "resnet18")),
     ("ResNet-50", "CNN", ("resnet-50", "resnet50")),
@@ -46,6 +48,16 @@ def build_argparser() -> argparse.ArgumentParser:
         "--distribution-runs",
         type=Path,
         default=ROOT / "results/challenge/runs",
+    )
+    parser.add_argument(
+        "--sensitivity-runs",
+        type=Path,
+        default=ROOT / "results/challenge/runs/cubic_full",
+    )
+    parser.add_argument(
+        "--training-runs",
+        type=Path,
+        default=ROOT / "results/challenge/runs/nonlinearity_aware_full",
     )
     parser.add_argument(
         "--evidence-output",
@@ -95,6 +107,18 @@ def _require(condition: bool, message: str) -> None:
 
 def _accuracy_cell_key(row: dict) -> tuple[str, str]:
     return str(row.get("model", "")), str(row.get("method_id", ""))
+
+
+def _accuracy_model(model_id: str) -> tuple[str, str] | None:
+    lower = model_id.lower()
+    patterns = (
+        ("ResNet-18", "CNN", ("resnet-18", "resnet18")),
+        ("DeiT-Small", "ViT", ("deit-small",)),
+    )
+    for model, family, candidates in patterns:
+        if any(candidate in lower for candidate in candidates):
+            return model, family
+    return None
 
 
 def _validate_accuracy_rows(payload: dict) -> list[dict]:
@@ -361,14 +385,487 @@ def _collect_distribution_profiles(root: Path) -> tuple[list[dict], list[dict]]:
     return profiles, source_records
 
 
-def build_evidence(summary_path: Path, distribution_root: Path) -> dict:
+def _parse_alphas(value: object) -> tuple[float, ...]:
+    if isinstance(value, list):
+        return tuple(float(item) for item in value)
+    return tuple(float(item.strip()) for item in str(value).split(",") if item.strip())
+
+
+def _alpha_key(value: object) -> float:
+    alpha = float(value)
+    for expected in CUBIC_ALPHAS:
+        if math.isclose(alpha, expected, rel_tol=0.0, abs_tol=1.0e-12):
+            return expected
+    raise ValueError(f"unexpected cubic alpha: {alpha}")
+
+
+def _require_complete_operator_coverage(row: dict, *, context: str) -> int:
+    quantizable = int(row.get("quantizable_modules", -1))
+    wrapped = int(row.get("wrapped_modules", -1))
+    unwrapped = int(row.get("unwrapped_modules", -1))
+    ratio = float(row.get("wrapped_module_ratio", -1.0))
+    _require(
+        quantizable > 0
+        and wrapped == quantizable
+        and unwrapped == 0
+        and math.isclose(ratio, 1.0, rel_tol=0.0, abs_tol=1.0e-12),
+        f"{context} does not have 100% eligible operator coverage",
+    )
+    return quantizable
+
+
+def _collect_cubic_sensitivity(root: Path) -> tuple[list[dict], list[dict]]:
+    _require(root.is_dir(), f"missing cubic sensitivity root: {root}")
+    by_model: dict[str, dict] = {}
+    source_records = []
+    for trace_dir in sorted(path for path in root.iterdir() if path.is_dir()):
+        required_paths = {
+            "config": trace_dir / "config.json",
+            "dataset": trace_dir / "dataset_manifest.json",
+            "metrics": trace_dir / "metrics.csv",
+            "drift": trace_dir / "layer_drift.csv",
+            "environment": trace_dir / "env.json",
+            "artifact_manifest": trace_dir / "artifact_manifest.json",
+        }
+        if not required_paths["config"].is_file():
+            continue
+        _require(
+            all(path.is_file() for path in required_paths.values()),
+            f"incomplete cubic sensitivity trace: {trace_dir}",
+        )
+        config = _read_json(required_paths["config"])
+        resolved_model = _accuracy_model(str(config.get("model_path_resolved", "")))
+        _require(
+            resolved_model is not None,
+            f"unknown cubic sensitivity model: {trace_dir}",
+        )
+        model, family = resolved_model
+        _require(model not in by_model, f"duplicate cubic sensitivity run: {model}")
+        environment = _read_json(required_paths["environment"])
+        dataset = _read_json(required_paths["dataset"])
+        _require(
+            config.get("formal_full_data") is True
+            and config.get("data_protocol") == "formal_full"
+            and config.get("limit") is None
+            and int(config.get("dataset_size", -1)) == FORMAL_VALIDATION_SAMPLES,
+            f"{model} is not a formal full-data sensitivity run",
+        )
+        _require(
+            _parse_alphas(config.get("alphas")) == CUBIC_ALPHAS
+            and config.get("backend") == "aimc"
+            and config.get("adc_bits") is None
+            and config.get("compensate") is False
+            and int(config.get("seed", -1)) == SOFTWARE_SEED,
+            f"{model} has a mismatched cubic sensitivity contract",
+        )
+        _require(
+            int(config.get("drift_batches", -1)) == 1
+            and config.get("max_drift_layers") is None,
+            f"{model} did not capture all layers on one drift batch",
+        )
+        _require(
+            dataset.get("name") == "imagenet-val-full"
+            and int(dataset.get("num_samples", -1)) == FORMAL_VALIDATION_SAMPLES,
+            f"{model} sensitivity manifest is not complete validation",
+        )
+        _require(
+            bool(environment.get("git_commit"))
+            and environment.get("git_dirty") is False,
+            f"{model} sensitivity run has dirty or missing Git provenance",
+        )
+
+        metric_rows = _read_csv(required_paths["metrics"])
+        _require(
+            len(metric_rows) == len(CUBIC_ALPHAS),
+            f"{model} sensitivity run must have three alpha rows",
+        )
+        by_alpha: dict[float, dict[str, str]] = {}
+        layer_count = -1
+        for row in metric_rows:
+            alpha = _alpha_key(row.get("alpha"))
+            _require(
+                alpha not in by_alpha,
+                f"{model} has a duplicate alpha={alpha:g} metric",
+            )
+            _require(
+                row.get("data_protocol") == "formal_full"
+                and int(row.get("seed", -1)) == SOFTWARE_SEED
+                and int(row.get("num_samples", -1)) == FORMAL_VALIDATION_SAMPLES,
+                f"{model} alpha={alpha:g} is not complete validation",
+            )
+            current_layer_count = _require_complete_operator_coverage(
+                row,
+                context=f"{model} alpha={alpha:g}",
+            )
+            if layer_count < 0:
+                layer_count = current_layer_count
+            _require(
+                current_layer_count == layer_count,
+                f"{model} sensitivity coverage changes across alpha",
+            )
+            for field in ("loss", "top1", "top5"):
+                _require(
+                    math.isfinite(float(row[field])),
+                    f"{model} alpha={alpha:g} has non-finite {field}",
+                )
+            by_alpha[alpha] = row
+        _require(
+            set(by_alpha) == set(CUBIC_ALPHAS),
+            f"{model} sensitivity alpha grid is incomplete",
+        )
+
+        drift_rows = _read_csv(required_paths["drift"])
+        drift_by_alpha: dict[float, list[dict[str, str]]] = {
+            alpha: [] for alpha in CUBIC_ALPHAS
+        }
+        for row in drift_rows:
+            drift_by_alpha[_alpha_key(row.get("alpha"))].append(row)
+        reference_layers = [
+            row.get("layer", "") for row in drift_by_alpha[CUBIC_ALPHAS[0]]
+        ]
+        _require(
+            len(reference_layers) == layer_count
+            and len(set(reference_layers)) == layer_count,
+            f"{model} drift layer set does not match operator coverage",
+        )
+
+        alpha_results = []
+        drift_curves: dict[str, list[dict]] = {}
+        baseline_top1 = float(by_alpha[0.0]["top1"])
+        for alpha in CUBIC_ALPHAS:
+            rows = drift_by_alpha[alpha]
+            _require(
+                [row.get("layer", "") for row in rows] == reference_layers,
+                f"{model} drift layer order changes at alpha={alpha:g}",
+            )
+            cumulative_values = [float(row["cumulative_mse"]) for row in rows]
+            _require(
+                all(
+                    math.isfinite(value) and value >= 0.0 for value in cumulative_values
+                )
+                and all(
+                    current >= previous
+                    for previous, current in zip(
+                        cumulative_values, cumulative_values[1:]
+                    )
+                ),
+                f"{model} alpha={alpha:g} has invalid cumulative drift",
+            )
+            curve = []
+            for index, row in enumerate(rows, start=1):
+                values = {
+                    field: float(row[field])
+                    for field in ("mae", "mse", "cosine", "cumulative_mse")
+                }
+                _require(
+                    all(math.isfinite(value) for value in values.values()),
+                    f"{model} alpha={alpha:g} has non-finite layer drift",
+                )
+                curve.append(
+                    {
+                        "layer_index": index,
+                        "layer": str(row["layer"]),
+                        **values,
+                    }
+                )
+            drift_curves[f"{alpha:.1f}"] = curve
+            metric = by_alpha[alpha]
+            top1 = float(metric["top1"])
+            ranked = sorted(
+                curve,
+                key=lambda item: float(item["mse"]),
+                reverse=True,
+            )
+            alpha_results.append(
+                {
+                    "alpha": alpha,
+                    "top1": top1,
+                    "top5": float(metric["top5"]),
+                    "loss": float(metric["loss"]),
+                    "top1_drop_from_alpha_0": baseline_top1 - top1,
+                    "final_cumulative_mse": cumulative_values[-1],
+                    "final_layer_cosine": float(curve[-1]["cosine"]),
+                    "most_drifted_layers": [
+                        {
+                            "layer": str(item["layer"]),
+                            "mse": float(item["mse"]),
+                        }
+                        for item in ranked[:3]
+                    ],
+                }
+            )
+        profile = {
+            "model": model,
+            "family": family,
+            "software_seed": SOFTWARE_SEED,
+            "validation_samples": FORMAL_VALIDATION_SAMPLES,
+            "mapped_operator_coverage": 1.0,
+            "layer_count": layer_count,
+            "alpha_results": alpha_results,
+            "drift_curves": drift_curves,
+            "source_trace": _display_path(trace_dir),
+            "git_commit": str(environment["git_commit"]),
+        }
+        by_model[model] = profile
+        source_records.append(
+            {
+                "model": model,
+                "trace": _display_path(trace_dir),
+                "config_sha256": _sha256(required_paths["config"]),
+                "metrics_sha256": _sha256(required_paths["metrics"]),
+                "layer_drift_sha256": _sha256(required_paths["drift"]),
+                "dataset_manifest_sha256": _sha256(required_paths["dataset"]),
+            }
+        )
+
+    missing = [model for model, _family in ACCURACY_MODELS if model not in by_model]
+    _require(
+        not missing,
+        "missing cubic sensitivity runs: " + ", ".join(missing),
+    )
+    profiles = [by_model[model] for model, _family in ACCURACY_MODELS]
+    source_records.sort(
+        key=lambda record: next(
+            index
+            for index, (model, _family) in enumerate(ACCURACY_MODELS)
+            if model == record["model"]
+        )
+    )
+    return profiles, source_records
+
+
+def _as_bool(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    normalized = str(value).strip().lower()
+    if normalized in {"true", "1"}:
+        return True
+    if normalized in {"false", "0"}:
+        return False
+    raise ValueError(f"invalid boolean value: {value!r}")
+
+
+def _collect_nonlinearity_training(root: Path) -> tuple[list[dict], list[dict]]:
+    _require(root.is_dir(), f"missing nonlinearity-aware training root: {root}")
+    by_cell: dict[tuple[str, str], dict] = {}
+    source_records = []
+    for trace_dir in sorted(path for path in root.iterdir() if path.is_dir()):
+        required_paths = {
+            "config": trace_dir / "config.json",
+            "train_manifest": trace_dir / "train_dataset_manifest.json",
+            "validation_manifest": trace_dir / "validation_dataset_manifest.json",
+            "metrics": trace_dir / "metrics.csv",
+            "curve": trace_dir / "training_curve.csv",
+            "environment": trace_dir / "env.json",
+            "artifact_manifest": trace_dir / "artifact_manifest.json",
+        }
+        if not required_paths["config"].is_file():
+            continue
+        _require(
+            all(path.is_file() for path in required_paths.values()),
+            f"incomplete nonlinearity-aware training trace: {trace_dir}",
+        )
+        config = _read_json(required_paths["config"])
+        resolved_model = _accuracy_model(str(config.get("model_path_resolved", "")))
+        _require(
+            resolved_model is not None,
+            f"unknown nonlinearity-aware model: {trace_dir}",
+        )
+        model, family = resolved_model
+        init = str(config.get("init", ""))
+        key = (model, init)
+        _require(init in TRAINING_INITS, f"{model} has unsupported init={init}")
+        _require(
+            key not in by_cell,
+            f"duplicate nonlinearity-aware training run: {model}/{init}",
+        )
+        environment = _read_json(required_paths["environment"])
+        train_manifest = _read_json(required_paths["train_manifest"])
+        validation_manifest = _read_json(required_paths["validation_manifest"])
+        _require(
+            config.get("formal_full_data") is True
+            and config.get("data_protocol") == "formal_full"
+            and config.get("train_limit") is None
+            and config.get("val_limit") is None
+            and int(config.get("train_dataset_size", -1)) == FORMAL_TRAIN_SAMPLES
+            and int(config.get("validation_dataset_size", -1))
+            == FORMAL_VALIDATION_SAMPLES,
+            f"{model}/{init} is not formal full-data training",
+        )
+        _require(
+            config.get("mode") == "progressive"
+            and math.isclose(
+                float(config.get("alpha", math.nan)),
+                0.1,
+                rel_tol=0.0,
+                abs_tol=1.0e-12,
+            )
+            and int(config.get("epochs", -1)) == 1
+            and int(config.get("seed", -1)) == SOFTWARE_SEED,
+            f"{model}/{init} has a mismatched training contract",
+        )
+        _require(
+            _as_bool(config.get("clean_teacher")) == (init == "pretrained"),
+            f"{model}/{init} has the wrong clean-teacher contract",
+        )
+        layer_count = _require_complete_operator_coverage(
+            config,
+            context=f"{model}/{init} config",
+        )
+        _require(
+            train_manifest.get("name") == "imagenet-train-full"
+            and int(train_manifest.get("num_samples", -1)) == FORMAL_TRAIN_SAMPLES
+            and validation_manifest.get("name") == "imagenet-validation-full"
+            and int(validation_manifest.get("num_samples", -1))
+            == FORMAL_VALIDATION_SAMPLES,
+            f"{model}/{init} has incomplete dataset manifests",
+        )
+        _require(
+            bool(environment.get("git_commit"))
+            and environment.get("git_dirty") is False,
+            f"{model}/{init} has dirty or missing Git provenance",
+        )
+
+        metrics = _read_csv(required_paths["metrics"])
+        _require(
+            len(metrics) == 2,
+            f"{model}/{init} must report clean and hardware evaluation",
+        )
+        by_path: dict[str, dict[str, str]] = {}
+        for row in metrics:
+            path = str(row.get("evaluation_path", ""))
+            _require(
+                path in {"clean", "hardware"} and path not in by_path,
+                f"{model}/{init} has invalid evaluation paths",
+            )
+            expected_alpha = 0.0 if path == "clean" else 0.1
+            _require(
+                math.isclose(
+                    float(row.get("alpha", math.nan)),
+                    expected_alpha,
+                    rel_tol=0.0,
+                    abs_tol=1.0e-12,
+                )
+                and row.get("data_protocol") == "formal_full"
+                and int(row.get("num_samples", -1)) == FORMAL_VALIDATION_SAMPLES
+                and int(row.get("train_samples_per_epoch", -1)) == FORMAL_TRAIN_SAMPLES
+                and int(row.get("train_samples_seen", -1)) == FORMAL_TRAIN_SAMPLES
+                and int(row.get("epochs", -1)) == 1,
+                f"{model}/{init} {path} row is not full-data evidence",
+            )
+            _require(
+                _require_complete_operator_coverage(
+                    row,
+                    context=f"{model}/{init} {path}",
+                )
+                == layer_count,
+                f"{model}/{init} coverage changes at evaluation",
+            )
+            for field in ("loss", "top1", "top5", "train_loss"):
+                _require(
+                    math.isfinite(float(row[field])),
+                    f"{model}/{init} has non-finite {field}",
+                )
+            by_path[path] = row
+        _require(
+            set(by_path) == {"clean", "hardware"},
+            f"{model}/{init} evaluation pair is incomplete",
+        )
+
+        curve = _read_csv(required_paths["curve"])
+        _require(curve, f"{model}/{init} has no training curve")
+        final_curve = curve[-1]
+        _require(
+            math.isclose(
+                float(final_curve.get("alpha", math.nan)),
+                0.1,
+                rel_tol=0.0,
+                abs_tol=1.0e-12,
+            )
+            and int(final_curve.get("samples_seen", -1)) == FORMAL_TRAIN_SAMPLES,
+            f"{model}/{init} did not finish the progressive schedule",
+        )
+        result = {
+            "model": model,
+            "family": family,
+            "init": init,
+            "mode": "progressive",
+            "software_seed": SOFTWARE_SEED,
+            "epochs": 1,
+            "training_samples": FORMAL_TRAIN_SAMPLES,
+            "validation_samples": FORMAL_VALIDATION_SAMPLES,
+            "clean_teacher": init == "pretrained",
+            "mapped_operator_coverage": 1.0,
+            "clean_top1": float(by_path["clean"]["top1"]),
+            "clean_top5": float(by_path["clean"]["top5"]),
+            "hardware_top1": float(by_path["hardware"]["top1"]),
+            "hardware_top5": float(by_path["hardware"]["top5"]),
+            "train_loss": float(by_path["hardware"]["train_loss"]),
+            "source_trace": _display_path(trace_dir),
+            "git_commit": str(environment["git_commit"]),
+        }
+        by_cell[key] = result
+        source_records.append(
+            {
+                "model": model,
+                "init": init,
+                "trace": _display_path(trace_dir),
+                "config_sha256": _sha256(required_paths["config"]),
+                "metrics_sha256": _sha256(required_paths["metrics"]),
+                "training_curve_sha256": _sha256(required_paths["curve"]),
+                "train_manifest_sha256": _sha256(required_paths["train_manifest"]),
+                "validation_manifest_sha256": _sha256(
+                    required_paths["validation_manifest"]
+                ),
+            }
+        )
+
+    expected = {
+        (model, init) for model, _family in ACCURACY_MODELS for init in TRAINING_INITS
+    }
+    missing = expected - set(by_cell)
+    _require(
+        not missing,
+        "missing nonlinearity-aware training: "
+        + ", ".join(f"{model}/{init}" for model, init in sorted(missing)),
+    )
+    results = [
+        by_cell[(model, init)]
+        for model, _family in ACCURACY_MODELS
+        for init in TRAINING_INITS
+    ]
+    source_records.sort(
+        key=lambda record: (
+            next(
+                index
+                for index, (model, _family) in enumerate(ACCURACY_MODELS)
+                if model == record["model"]
+            ),
+            TRAINING_INITS.index(str(record["init"])),
+        )
+    )
+    return results, source_records
+
+
+def build_evidence(
+    summary_path: Path,
+    distribution_root: Path,
+    sensitivity_root: Path,
+    training_root: Path,
+) -> dict:
     summary_path = summary_path.resolve()
     distribution_root = distribution_root.resolve()
+    sensitivity_root = sensitivity_root.resolve()
+    training_root = training_root.resolve()
     accuracy = _validate_accuracy_rows(_read_json(summary_path))
     distributions, distribution_sources = _collect_distribution_profiles(
         distribution_root
     )
+    sensitivity, sensitivity_sources = _collect_cubic_sensitivity(sensitivity_root)
+    training, training_sources = _collect_nonlinearity_training(training_root)
     indexed = {(row["model"], row["method_id"]): row for row in accuracy}
+    sensitivity_index = {row["model"]: row for row in sensitivity}
+    training_index = {(row["model"], row["init"]): row for row in training}
     graph_gain = {
         model: (
             indexed[(model, "vanilla_graph_qat")]["hardware_top1"]
@@ -387,8 +884,24 @@ def build_evidence(summary_path: Path, distribution_root: Path) -> dict:
         model: indexed[(model, "vanilla_graph_qat")]["gap_to_full_precision_top1"]
         for model, _family in ACCURACY_MODELS
     }
+    nat_gain = {}
+    scratch_gap = {}
+    for model, _family in ACCURACY_MODELS:
+        raw_alpha_point = next(
+            row
+            for row in sensitivity_index[model]["alpha_results"]
+            if math.isclose(float(row["alpha"]), 0.1)
+        )
+        nat_gain[model] = (
+            training_index[(model, "pretrained")]["hardware_top1"]
+            - raw_alpha_point["top1"]
+        )
+        scratch_gap[model] = (
+            training_index[(model, "pretrained")]["hardware_top1"]
+            - training_index[(model, "random")]["hardware_top1"]
+        )
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "evidence_scope": "competition_report_full_data_single_seed",
         "sources": {
             "accuracy_summary": {
@@ -396,6 +909,17 @@ def build_evidence(summary_path: Path, distribution_root: Path) -> dict:
                 "sha256": _sha256(summary_path),
             },
             "distribution_profiles": distribution_sources,
+            "cubic_sensitivity": sensitivity_sources,
+            "nonlinearity_aware_training": training_sources,
+        },
+        "nonlinearity_contract": {
+            "placement": "eligible Conv2d/Linear activation input",
+            "response": "s * (alpha * (x/s)^3 + (1-alpha) * x/s)",
+            "alphas": list(CUBIC_ALPHAS),
+            "granularity": "tensor",
+            "mapped_operator_coverage": 1.0,
+            "protected_layers": False,
+            "inverse_compensation": False,
         },
         "hardware_contract": {
             "backend": "AIMC",
@@ -421,19 +945,23 @@ def build_evidence(summary_path: Path, distribution_root: Path) -> dict:
             "hardware_graph_is_deterministic": True,
         },
         "accuracy_results": accuracy,
+        "cubic_sensitivity": sensitivity,
+        "nonlinearity_aware_training": training,
         "distribution_profiles": distributions,
         "derived_results": {
             "graph_gain_over_output_top1": graph_gain,
             "gec_gain_over_graph_top1": gec_gain,
             "graph_gap_to_full_precision_top1": graph_gap,
+            "nat_gain_over_raw_alpha_0_1_top1": nat_gain,
+            "scratch_gap_to_pretrained_hardware_top1": scratch_gap,
         },
         "validation": {
             "accuracy_cell_count": len(accuracy),
             "distribution_profile_count": len(distributions),
+            "cubic_sensitivity_model_count": len(sensitivity),
+            "nonlinearity_training_cell_count": len(training),
             "all_full_training": True,
-            "all_full_validation": all(
-                row["mapped_module_coverage"] == 1.0 for row in accuracy
-            ),
+            "all_full_validation": True,
             "all_mapped_operator_coverage": all(
                 row["mapped_module_coverage"] == 1.0 for row in accuracy
             ),
@@ -453,6 +981,11 @@ def _format(value: float | None, digits: int = 3) -> str:
 def render_tex(evidence: dict) -> str:
     accuracy = {
         (row["model"], row["method_id"]): row for row in evidence["accuracy_results"]
+    }
+    sensitivity = {row["model"]: row for row in evidence["cubic_sensitivity"]}
+    training = {
+        (row["model"], row["init"]): row
+        for row in evidence["nonlinearity_aware_training"]
     }
     distributions = {row["model"]: row for row in evidence["distribution_profiles"]}
     lines = [
@@ -500,6 +1033,57 @@ def render_tex(evidence: dict) -> str:
             f"(GEC-QAT,{_format(100.0 * accuracy[(model, 'gec_qat')]['adc_saturation_ratio'], 5)}) "
             f"(RAOQ-G,{_format(100.0 * accuracy[(model, 'raoq_g')]['adc_saturation_ratio'], 5)})}}"
         )
+        cubic_points = {
+            float(row["alpha"]): row for row in sensitivity[model]["alpha_results"]
+        }
+        lines.extend(
+            (
+                f"\\def\\{prefix}CubicCoordinates"
+                "{"
+                + " ".join(
+                    f"({alpha:.1f},{_format(cubic_points[alpha]['top1'])})"
+                    for alpha in CUBIC_ALPHAS
+                )
+                + "}",
+                f"\\def\\{prefix}CubicAlphaZeroTopOne"
+                f"{{{_format(cubic_points[0.0]['top1'])}}}",
+                f"\\def\\{prefix}CubicAlphaOneTopOne"
+                f"{{{_format(cubic_points[0.1]['top1'])}}}",
+                f"\\def\\{prefix}CubicAlphaTwoTopOne"
+                f"{{{_format(cubic_points[0.2]['top1'])}}}",
+                f"\\def\\{prefix}CubicAlphaOneDrop"
+                f"{{{_format(cubic_points[0.1]['top1_drop_from_alpha_0'])}}}",
+                f"\\def\\{prefix}CubicAlphaTwoDrop"
+                f"{{{_format(cubic_points[0.2]['top1_drop_from_alpha_0'])}}}",
+            )
+        )
+        for alpha, alpha_name in ((0.1, "One"), (0.2, "Two")):
+            curve = sensitivity[model]["drift_curves"][f"{alpha:.1f}"]
+            lines.append(
+                f"\\def\\{prefix}DriftAlpha{alpha_name}Coordinates"
+                "{"
+                + " ".join(
+                    f"({int(row['layer_index'])},"
+                    f"{_format(float(row['cumulative_mse']), 8)})"
+                    for row in curve
+                )
+                + "}"
+            )
+        pretrained = training[(model, "pretrained")]
+        scratch = training[(model, "random")]
+        lines.extend(
+            (
+                f"\\def\\{prefix}PretrainedNATClean"
+                f"{{{_format(pretrained['clean_top1'])}}}",
+                f"\\def\\{prefix}PretrainedNATHardware"
+                f"{{{_format(pretrained['hardware_top1'])}}}",
+                f"\\def\\{prefix}ScratchNATClean{{{_format(scratch['clean_top1'])}}}",
+                f"\\def\\{prefix}ScratchNATHardware"
+                f"{{{_format(scratch['hardware_top1'])}}}",
+                f"\\def\\{prefix}NATGain"
+                f"{{{_format(evidence['derived_results']['nat_gain_over_raw_alpha_0_1_top1'][model])}}}",
+            )
+        )
 
     distribution_prefixes = {
         "ResNet-18": "DistRN",
@@ -540,12 +1124,19 @@ def write_artifacts(evidence: dict, evidence_path: Path, tex_path: Path) -> None
 
 def main() -> None:
     args = build_argparser().parse_args()
-    evidence = build_evidence(args.summary, args.distribution_runs)
+    evidence = build_evidence(
+        args.summary,
+        args.distribution_runs,
+        args.sensitivity_runs,
+        args.training_runs,
+    )
     write_artifacts(evidence, args.evidence_output, args.tex_output)
     print(
         {
             "accuracy_cells": len(evidence["accuracy_results"]),
             "distribution_profiles": len(evidence["distribution_profiles"]),
+            "cubic_sensitivity_models": len(evidence["cubic_sensitivity"]),
+            "nonlinearity_training_cells": len(evidence["nonlinearity_aware_training"]),
             "evidence_output": str(args.evidence_output),
             "tex_output": str(args.tex_output),
         }

@@ -157,69 +157,387 @@ def _write_all_distributions(root: Path) -> None:
         _write_distribution_profile(root, model_id)
 
 
+def _write_sensitivity_run(
+    root: Path,
+    *,
+    model_id: str,
+    family: str,
+    layer_count: int = 2,
+) -> None:
+    trace = root / model_id
+    trace.mkdir(parents=True)
+    model_path = {
+        "ResNet-18": "/home/wyj24/models/resnet-18",
+        "DeiT-Small": "/home/wyj24/models/deit-small-patch16-224",
+    }[model_id]
+    (trace / "config.json").write_text(
+        json.dumps(
+            {
+                "model_path_resolved": model_path,
+                "data_protocol": "formal_full",
+                "dataset_size": 50_000,
+                "formal_full_data": True,
+                "limit": None,
+                "alphas": "0,0.1,0.2",
+                "backend": "aimc",
+                "adc_bits": None,
+                "compensate": False,
+                "seed": 0,
+                "drift_batches": 1,
+                "max_drift_layers": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (trace / "dataset_manifest.json").write_text(
+        json.dumps(
+            {
+                "name": "imagenet-val-full",
+                "num_samples": 50_000,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (trace / "env.json").write_text(
+        json.dumps({"git_commit": "abc123", "git_dirty": False}),
+        encoding="utf-8",
+    )
+    (trace / "artifact_manifest.json").write_text("{}", encoding="utf-8")
+    top1 = {
+        "ResNet-18": (69.6, 63.0, 35.0),
+        "DeiT-Small": (77.1, 70.5, 43.0),
+    }[model_id]
+    _write_csv(
+        trace / "metrics.csv",
+        [
+            {
+                "backend": "aimc",
+                "alpha": alpha,
+                "seed": 0,
+                "data_protocol": "formal_full",
+                "quantizable_modules": layer_count,
+                "wrapped_modules": layer_count,
+                "unwrapped_modules": 0,
+                "wrapped_module_ratio": 1.0,
+                "num_samples": 50_000,
+                "loss": 1.0 + alpha,
+                "top1": score,
+                "top5": score + 15.0,
+            }
+            for alpha, score in zip((0.0, 0.1, 0.2), top1, strict=True)
+        ],
+    )
+    drift_rows = []
+    cumulative = {0.0: 0.0, 0.1: 0.0, 0.2: 0.0}
+    for alpha in (0.0, 0.1, 0.2):
+        for layer_index in range(layer_count):
+            mse = (alpha**2) * (layer_index + 1)
+            cumulative[alpha] += mse
+            drift_rows.append(
+                {
+                    "backend": "aimc",
+                    "alpha": alpha,
+                    "layer": f"layer.{layer_index}",
+                    "clean_mean": 0.0,
+                    "clean_std": 1.0,
+                    "noisy_mean": alpha,
+                    "noisy_std": 1.0 - alpha,
+                    "mae": alpha * (layer_index + 1),
+                    "mse": mse,
+                    "cosine": 1.0 - alpha * (layer_index + 1) / 10.0,
+                    "cumulative_mse": cumulative[alpha],
+                }
+            )
+    _write_csv(trace / "layer_drift.csv", drift_rows)
+
+
+def _write_training_run(
+    root: Path,
+    *,
+    model_id: str,
+    init: str,
+    layer_count: int = 2,
+) -> None:
+    trace = root / f"{model_id}-{init}"
+    trace.mkdir(parents=True)
+    model_path = {
+        "ResNet-18": "/home/wyj24/models/resnet-18",
+        "DeiT-Small": "/home/wyj24/models/deit-small-patch16-224",
+    }[model_id]
+    teacher = init == "pretrained"
+    (trace / "config.json").write_text(
+        json.dumps(
+            {
+                "model_path_resolved": model_path,
+                "data_protocol": "formal_full",
+                "train_dataset_size": 1_281_167,
+                "validation_dataset_size": 50_000,
+                "formal_full_data": True,
+                "train_limit": None,
+                "val_limit": None,
+                "mode": "progressive",
+                "init": init,
+                "alpha": 0.1,
+                "epochs": 1,
+                "seed": 0,
+                "clean_teacher": teacher,
+                "quantizable_modules": layer_count,
+                "wrapped_modules": layer_count,
+                "unwrapped_modules": 0,
+                "wrapped_module_ratio": 1.0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    for filename, name, count in (
+        ("train_dataset_manifest.json", "imagenet-train-full", 1_281_167),
+        (
+            "validation_dataset_manifest.json",
+            "imagenet-validation-full",
+            50_000,
+        ),
+    ):
+        (trace / filename).write_text(
+            json.dumps({"name": name, "num_samples": count}),
+            encoding="utf-8",
+        )
+    (trace / "env.json").write_text(
+        json.dumps({"git_commit": "abc123", "git_dirty": False}),
+        encoding="utf-8",
+    )
+    (trace / "artifact_manifest.json").write_text("{}", encoding="utf-8")
+    hardware = {
+        ("ResNet-18", "pretrained"): 68.0,
+        ("ResNet-18", "random"): 0.2,
+        ("DeiT-Small", "pretrained"): 74.0,
+        ("DeiT-Small", "random"): 0.1,
+    }[(model_id, init)]
+    clean = hardware + (0.5 if init == "pretrained" else 0.0)
+    _write_csv(
+        trace / "metrics.csv",
+        [
+            {
+                "evaluation_path": path,
+                "backend": backend,
+                "mode": "progressive",
+                "init": init,
+                "alpha": alpha,
+                "seed": 0,
+                "data_protocol": "formal_full",
+                "train_samples_per_epoch": 1_281_167,
+                "train_samples_seen": 1_281_167,
+                "epochs": 1,
+                "train_loss": 1.0,
+                "clean_teacher": teacher,
+                "quantizable_modules": layer_count,
+                "wrapped_modules": layer_count,
+                "unwrapped_modules": 0,
+                "wrapped_module_ratio": 1.0,
+                "num_samples": 50_000,
+                "loss": 1.0,
+                "top1": score,
+                "top5": score + 15.0,
+            }
+            for path, backend, alpha, score in (
+                ("clean", "clean", 0.0, clean),
+                ("hardware", "aimc", 0.1, hardware),
+            )
+        ],
+    )
+    _write_csv(
+        trace / "training_curve.csv",
+        [
+            {
+                "epoch": 0,
+                "global_step": 0,
+                "alpha": 0.001,
+                "samples_seen": 128,
+                "batch_loss": 2.0,
+                "batch_ce_loss": 1.5,
+                "batch_consistency_loss": 1.0 if teacher else 0.0,
+                "running_train_loss": 2.0,
+                "learning_rate": 1e-5,
+            },
+            {
+                "epoch": 0,
+                "global_step": 10009,
+                "alpha": 0.1,
+                "samples_seen": 1_281_167,
+                "batch_loss": 1.0,
+                "batch_ce_loss": 0.8,
+                "batch_consistency_loss": 0.4 if teacher else 0.0,
+                "running_train_loss": 1.0,
+                "learning_rate": 0.0,
+            },
+        ],
+    )
+
+
+def _write_all_nonlinearity_runs(sensitivity_root: Path, training_root: Path) -> None:
+    for model_id, family in (("ResNet-18", "CNN"), ("DeiT-Small", "ViT")):
+        _write_sensitivity_run(
+            sensitivity_root,
+            model_id=model_id,
+            family=family,
+        )
+        for init in ("pretrained", "random"):
+            _write_training_run(training_root, model_id=model_id, init=init)
+
+
 def test_build_evidence_accepts_only_the_complete_focused_matrix(tmp_path):
     summary = tmp_path / "vision_summary.json"
     distributions = tmp_path / "distributions"
+    sensitivity = tmp_path / "sensitivity"
+    training = tmp_path / "training"
     _write_accuracy_summary(summary)
     _write_all_distributions(distributions)
+    _write_all_nonlinearity_runs(sensitivity, training)
 
-    evidence = report_builder.build_evidence(summary, distributions)
+    evidence = report_builder.build_evidence(
+        summary,
+        distributions,
+        sensitivity,
+        training,
+    )
     tex = report_builder.render_tex(evidence)
 
     assert len(evidence["accuracy_results"]) == 8
     assert len(evidence["distribution_profiles"]) == 4
+    assert len(evidence["cubic_sensitivity"]) == 2
+    assert len(evidence["nonlinearity_aware_training"]) == 4
     assert evidence["derived_results"]["graph_gain_over_output_top1"] == {
         "DeiT-Small": pytest.approx(3.72),
         "ResNet-18": pytest.approx(3.006),
+    }
+    assert evidence["derived_results"]["nat_gain_over_raw_alpha_0_1_top1"] == {
+        "DeiT-Small": pytest.approx(3.5),
+        "ResNet-18": pytest.approx(5.0),
     }
     assert evidence["validation"]["all_full_validation"] is True
     assert evidence["validation"]["all_mapped_mac_coverage"] is True
     assert evidence["distribution_profiles"][0]["weight_kurtosis_median"] == 6.0
     assert "\\RNGraphTopOne{69.212}" in tex
+    assert "\\RNCubicCoordinates{(0.0,69.600) (0.1,63.000) (0.2,35.000)}" in tex
+    assert "\\RNPretrainedNATHardware{68.000}" in tex
     assert "__aggregate__" not in tex
 
 
 def test_build_evidence_rejects_duplicate_accuracy_cell(tmp_path):
     summary = tmp_path / "vision_summary.json"
     distributions = tmp_path / "distributions"
+    sensitivity = tmp_path / "sensitivity"
+    training = tmp_path / "training"
     _write_accuracy_summary(summary)
     _write_all_distributions(distributions)
+    _write_all_nonlinearity_runs(sensitivity, training)
     payload = json.loads(summary.read_text(encoding="utf-8"))
     payload["aggregates"].append(payload["aggregates"][0])
     summary.write_text(json.dumps(payload), encoding="utf-8")
 
     with pytest.raises(ValueError, match="duplicate accuracy cell"):
-        report_builder.build_evidence(summary, distributions)
+        report_builder.build_evidence(
+            summary,
+            distributions,
+            sensitivity,
+            training,
+        )
 
 
 def test_build_evidence_rejects_subset_or_aggregate_telemetry(tmp_path):
     summary = tmp_path / "vision_summary.json"
     distributions = tmp_path / "distributions"
+    sensitivity = tmp_path / "sensitivity"
+    training = tmp_path / "training"
     _write_accuracy_summary(summary)
     _write_all_distributions(distributions)
+    _write_all_nonlinearity_runs(sensitivity, training)
     payload = json.loads(summary.read_text(encoding="utf-8"))
     payload["aggregates"][0]["all_runs_full_validation"] = False
     payload["aggregates"][1]["adc_top_saturated_layers"] = "__aggregate__:0.1"
     summary.write_text(json.dumps(payload), encoding="utf-8")
 
     with pytest.raises(ValueError, match="full validation"):
-        report_builder.build_evidence(summary, distributions)
+        report_builder.build_evidence(
+            summary,
+            distributions,
+            sensitivity,
+            training,
+        )
 
     payload["aggregates"][0]["all_runs_full_validation"] = True
     summary.write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(ValueError, match="aggregate ADC pseudo-layer"):
-        report_builder.build_evidence(summary, distributions)
+        report_builder.build_evidence(
+            summary,
+            distributions,
+            sensitivity,
+            training,
+        )
 
 
 def test_build_evidence_rejects_incomplete_distribution_profile(tmp_path):
     summary = tmp_path / "vision_summary.json"
     distributions = tmp_path / "distributions"
+    sensitivity = tmp_path / "sensitivity"
+    training = tmp_path / "training"
     _write_accuracy_summary(summary)
     _write_all_distributions(distributions)
+    _write_all_nonlinearity_runs(sensitivity, training)
     manifest = distributions / "resnet-18" / "distribution_manifest.json"
     payload = json.loads(manifest.read_text(encoding="utf-8"))
     payload["num_calibration_samples"] = 2048
     manifest.write_text(json.dumps(payload), encoding="utf-8")
 
     with pytest.raises(ValueError, match="complete training split"):
-        report_builder.build_evidence(summary, distributions)
+        report_builder.build_evidence(
+            summary,
+            distributions,
+            sensitivity,
+            training,
+        )
+
+
+def test_build_evidence_rejects_subset_sensitivity_run(tmp_path):
+    summary = tmp_path / "vision_summary.json"
+    distributions = tmp_path / "distributions"
+    sensitivity = tmp_path / "sensitivity"
+    training = tmp_path / "training"
+    _write_accuracy_summary(summary)
+    _write_all_distributions(distributions)
+    _write_all_nonlinearity_runs(sensitivity, training)
+    config_path = sensitivity / "ResNet-18" / "config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["data_protocol"] = "pilot_or_diagnostic"
+    config["formal_full_data"] = False
+    config["dataset_size"] = 2048
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="formal full-data sensitivity"):
+        report_builder.build_evidence(
+            summary,
+            distributions,
+            sensitivity,
+            training,
+        )
+
+
+def test_build_evidence_rejects_incomplete_training_matrix(tmp_path):
+    summary = tmp_path / "vision_summary.json"
+    distributions = tmp_path / "distributions"
+    sensitivity = tmp_path / "sensitivity"
+    training = tmp_path / "training"
+    _write_accuracy_summary(summary)
+    _write_all_distributions(distributions)
+    _write_all_nonlinearity_runs(sensitivity, training)
+    missing = training / "DeiT-Small-random"
+    for path in missing.iterdir():
+        path.unlink()
+    missing.rmdir()
+
+    with pytest.raises(ValueError, match="missing nonlinearity-aware training"):
+        report_builder.build_evidence(
+            summary,
+            distributions,
+            sensitivity,
+            training,
+        )
