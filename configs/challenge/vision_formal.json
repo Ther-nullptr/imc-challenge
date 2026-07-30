@@ -1,10 +1,16 @@
 {
   "schema_version": 3,
-  "matrix_id": "challenge-vision-formal-v4",
+  "matrix_id": "challenge-vision-formal-v4-superseded",
   "track": "challenge",
   "results_root": "results/challenge",
-  "evidence_stage": "formal",
-  "evidence_scope": "formal_candidate",
+  "evidence_stage": "historical",
+  "evidence_scope": "superseded_unexecuted",
+  "status": "superseded",
+  "superseded_by": [
+    "configs/challenge/cubic_full.json",
+    "configs/challenge/nonlinearity_aware_full.json",
+    "configs/challenge/distribution_formal.json"
+  ],
   "script": "scripts/run_formal_challenge_case.py",
   "base": {
     "task": "imagenet_noise_sensitivity",

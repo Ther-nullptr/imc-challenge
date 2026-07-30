@@ -1,50 +1,41 @@
-# CNN/ViT 存算噪声赛题
+# 三次非线性存算赛题
 
-赛题部分回答两个问题：在相同、可审计的存算扰动下，CNN 与 ViT 的敏感层为何
-不同；在不绕过主要计算的前提下，哪些方法能够减小精度损失。
+当前赛题报告只围绕三项必答任务组织，low-bit ADCs 与 CNN/Transformer
+分布差异作为扩展，不再执行大而散的组合矩阵。
 
-## 研究范围
+## 三项任务
 
-- 连续 AIMC 非理想：三次非线性、IR-drop 代理和编程波动分别测试。
-- ADC/code 误差：低比特 ADC、固定量程、饱和、舍入、静态增益/偏置/INL 和
-  动态读噪声分别测试。
-- 数字存算误差：按声明的 code bit 注入 bit flip 与 stuck-at fault。
-- 模型主对比为 ResNet-50 与 DeiT-Small，ResNet-18 与 Swin-Tiny 构成迁移
-  对。四个模型使用各自锁定的本地 checkpoint 和预处理；完整验证集 baseline
-  与映射覆盖率审计是正式结果入表前的硬门槛。
+1. **敏感性分析**：ResNet-18 与 DeiT-Small 在同一赛题三次映射下扫描
+   `alpha=0,0.1,0.2`，报告完整 ImageNet top-1/top-5、全部 eligible
+   算子的输出漂移和按网络顺序累计的漂移诊断。
+2. **非线性感知训练**：在所有 eligible `Conv2d/Linear` 输入上加入三次
+   映射，前 20% step 把 `alpha` 逐步增加到 0.1，随后固定目标强度训练；
+   同时比较预训练微调与随机初始化在相同一轮预算下的收敛。
+3. **鲁棒增强**：主方法使用交叉熵、干净教师一致性和逐步 `alpha`，不改变
+   推理硬件，不绕过矩阵算子，也不调用响应逆函数。
 
-## 解释链
+## 精简协议
 
-每个映射算子记录 weight distribution 与 activation distribution，包括标准差、
-绝对最大值、峰度、三倍标准差外尾部质量、`q99.9/q50`、top-1% energy share
-以及 channel/token range heterogeneity。分布统计与三类观测联合分析：
+- 两个任务模型：ResNet-18（CNN）与 DeiT-Small（ViT）。
+- 单一软件种子（single software seed）：`0`。
+- 每个最终训练单元遍历全部 `1,281,167` 张训练图像。
+- 每个最终精度单元评估全部 `50,000` 张验证图像。
+- 所有 eligible 算子覆盖率为 100%。
+- 确定性三次映射只回放一次，不报告跨种子 statistical significance。
 
-1. 单层扰动造成的输出和任务损失；
-2. ADC 节点的饱和率、SQNR/NMSE 与 signed-LSB error；
-3. clean margin 变化和 Jacobian-weighted error proxy。
+小数据仅用于检查批大小、数值稳定性和选择 fixed/progressive 训练形式，
+不会进入最终精度表。
 
-层不是 architecture family 的独立重复样本。只有一个 CNN/ViT 时，结论必须
-写成 ResNet-50/DeiT-Small pair comparison，而不能写成普遍的 CNN/ViT 排序。
+## 扩展亮点
 
-## 抗噪方法
+四模型 full-training-set distribution profiling 用于解释 CNN 的激活稀疏度、
+权重长尾与 Transformer 的 token/channel range heterogeneity。既有
+graph-exact QAT 结果用于说明 low-bit ADCs 必须放在物理 tile partial-sum
+节点，而不能只量化整层输出。该扩展与赛题输入非线性分别建模、分别报告。
 
-方法按硬件可部署性逐级比较：固定全局量程、支持的逐层量程或 row partition、
-distribution-aware clipping/初始化、以及真实执行图上的 noise-aware QAT。
-保护 clean layer 和非线性逆补偿只作为诊断上界，不作为高覆盖率推荐方案。
-
-## 数据与证据
-
-- V0：不超过 8 张图，只检查路由、数值有限性和 telemetry。
-- V1：2,048 个训练样本与 2,048 个独立验证样本，用于淘汰不稳定设置。
-- V2：更大训练子集和完整验证集，用于冻结最终方法。
-- Final：所有报告结果使用完整 ImageNet 验证集；学习方法使用完整声明训练集。
-
-正式矩阵对四个模型逐一执行七种协议：无附加非理想性的 low-bit ADC control、
-四个单因素噪声、combined-noise PTQ，以及同一 combined-noise contract 下的
-noise-aware QAT。三个软件种子形成 84 个正式单元；确定性图执行一次完整
-50,000-image 复评，含 ADC 码噪声、编程波动或组合噪声的图执行五个预声明
-硬件状态。PTQ 不虚构训练过程，只有学习方法必须遍历全部 1,281,167 张训练图。
-
-Pilot 与正式实验分别由 `configs/challenge/vision_pilot.json` 和
-`configs/challenge/vision_formal.json` 定义，结果只写入
-`results/challenge`。当前主张及证据缺口见 `claim_evidence_matrix.csv`。
+当前协议由
+[`configs/challenge/cubic_full.json`](../configs/challenge/cubic_full.json)、
+[`configs/challenge/nonlinearity_aware_full.json`](../configs/challenge/nonlinearity_aware_full.json)
+和
+[`configs/challenge/distribution_formal.json`](../configs/challenge/distribution_formal.json)
+锁定。旧 `vision_formal.json` 已标记为未执行的历史方案。

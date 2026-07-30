@@ -53,30 +53,19 @@ def test_paper_scope_excludes_noncore_instances():
     assert all("llm" not in str(row["task"]).lower() for row in rows)
 
 
-def test_formal_matrices_declare_full_data_and_valid_hardware_seed_protocols():
-    expected_software_seeds = {
-        "challenge": {0, 1, 2},
-        "paper": {0},
-    }
-    for track in ("challenge", "paper"):
-        matrix = _load_json(f"configs/{track}/vision_formal.json")
-        base = matrix["base"]
-        axes = matrix["axes"]
+def test_paper_formal_matrix_declares_full_data_and_one_seed():
+    matrix = _load_json("configs/paper/vision_formal.json")
+    base = matrix["base"]
+    axes = matrix["axes"]
 
-        assert isinstance(base, dict)
-        assert isinstance(axes, dict)
-        assert matrix["evidence_stage"] == "formal"
-        assert base["train_limit"] is None
-        assert base["val_limit"] is None
-        assert base["formal_full_data"] is True
-        assert set(axes["software_seed"]) == expected_software_seeds[track]
-        assert "hardware_seed" not in axes
-        rows = expand_matrix(matrix)
-        assert all(
-            int(row["hardware_seed_count"])
-            == (1 if row["seed_invariant_hardware"] else 5)
-            for row in rows
-        )
+    assert isinstance(base, dict)
+    assert isinstance(axes, dict)
+    assert matrix["evidence_stage"] == "formal"
+    assert base["train_limit"] is None
+    assert base["val_limit"] is None
+    assert base["formal_full_data"] is True
+    assert set(axes["software_seed"]) == {0}
+    assert "hardware_seed" not in axes
 
 
 def test_paper_formal_matrix_focuses_one_seed_on_one_cnn_vit_pair():
@@ -107,42 +96,37 @@ def test_paper_formal_matrix_focuses_one_seed_on_one_cnn_vit_pair():
     assert all(row["val_limit"] is None for row in rows)
 
 
-def test_challenge_formal_matrix_covers_two_cnns_and_two_vits_on_full_data():
-    matrix = _load_json("configs/challenge/vision_formal.json")
-    rows = expand_matrix(matrix)
+def test_challenge_protocol_is_focused_single_seed_full_data():
+    cubic = _load_json("configs/challenge/cubic_full.json")
+    training = _load_json("configs/challenge/nonlinearity_aware_full.json")
 
-    assert matrix["script"] == "scripts/run_formal_challenge_case.py"
-    assert len(rows) == 84
-    assert {str(row["model_id"]) for row in rows} == {
-        "resnet50",
-        "deit_small",
+    assert cubic["script"] == "scripts/run_imagenet_sensitivity.py"
+    assert cubic["data"]["formal_full_data"] is True
+    assert cubic["data"]["validation_samples"] == 50_000
+    assert cubic["measurement"]["software_seed"] == 0
+    assert cubic["measurement"]["max_drift_layers"] is None
+    assert cubic["nonlinearity"]["alphas"] == [0.0, 0.1, 0.2]
+    assert cubic["nonlinearity"]["compensate"] is False
+    assert {model["model_id"] for model in cubic["models"]} == {
         "resnet18",
-        "swin_tiny",
+        "deit_small",
     }
-    families = {str(row["model_id"]): str(row["architecture_family"]) for row in rows}
-    assert list(families.values()).count("cnn") == 2
-    assert list(families.values()).count("vit") == 2
-    assert {(str(row["method_id"]), str(row["noise_profile"])) for row in rows} == {
-        ("calibrated_ptq", "ideal_adc"),
-        ("calibrated_ptq", "adc_code_noise"),
-        ("calibrated_ptq", "cubic_response"),
-        ("calibrated_ptq", "ir_drop"),
-        ("calibrated_ptq", "programming_variation"),
-        ("calibrated_ptq", "combined_aimc"),
-        ("noise_aware_qat", "combined_aimc"),
+
+    assert training["script"] == "scripts/run_imagenet_aware_finetune.py"
+    assert training["data"]["formal_full_data"] is True
+    assert training["data"]["training_samples"] == 1_281_167
+    assert training["data"]["validation_samples"] == 50_000
+    assert training["method"]["mode"] == "progressive"
+    assert training["method"]["target_alpha"] == 0.1
+    assert training["method"]["progressive_ramp_fraction"] == 0.2
+    assert training["method"]["compensate"] is False
+    assert training["measurement"]["software_seed"] == 0
+    assert training["measurement"]["required_wrapped_operator_ratio"] == 1.0
+    assert set(training["initializations"]) == {"pretrained", "random"}
+    assert {model["model_id"] for model in training["models"]} == {
+        "resnet18",
+        "deit_small",
     }
-    protocols_by_model = {
-        model_id: {
-            (str(row["method_id"]), str(row["noise_profile"]))
-            for row in rows
-            if str(row["model_id"]) == model_id
-        }
-        for model_id in {str(row["model_id"]) for row in rows}
-    }
-    assert all(len(protocols) == 7 for protocols in protocols_by_model.values())
-    assert all(row["train_limit"] is None for row in rows)
-    assert all(row["val_limit"] is None for row in rows)
-    assert all(row["formal_full_data"] is True for row in rows)
 
 
 def test_challenge_distribution_matrix_profiles_all_four_full_training_sets():
@@ -187,11 +171,28 @@ def test_root_front_door_declares_evidence_isolation():
     assert "results/challenge" in root_readme
     assert "results/paper" in root_readme
     assert "historical" in root_readme
+    assert "competition report" in root_readme
+    assert "aaai" not in root_readme
     assert "generic tiled" in paper_readme
     assert "raoq" in paper_readme
     assert "cnn" in challenge_readme
     assert "vit" in challenge_readme
     assert "distribution" in challenge_readme
+    assert "single software seed" in challenge_readme
+    assert "1,281,167" in challenge_readme
+    assert "50,000" in challenge_readme
+    assert "statistical significance" in challenge_readme
+    assert not any(
+        token in challenge_readme
+        for token in (
+            "84 source runs",
+            "three software seeds",
+            "protected layer",
+            "inverse compensation",
+            "llm",
+            "aaai",
+        )
+    )
 
 
 def _paper_section_text() -> dict[str, str]:

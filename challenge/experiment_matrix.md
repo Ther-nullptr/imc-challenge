@@ -1,76 +1,28 @@
-# Challenge Experiment Matrix
+# 精简实验矩阵
 
-## Research Questions
+## 正式单元
 
-| ID | Question | Primary evidence |
-|---|---|---|
-| C-RQ1 | Where do CNN and ViT models lose accuracy under matched IMC perturbations? | One-layer perturbation and full-model sweeps |
-| C-RQ2 | Which weight and activation distribution statistics explain sensitivity? | Within-model correlations and scoped family interactions |
-| C-RQ3 | Which deployable mitigation reduces error without hiding mapped computation? | Matched-coverage mitigation ladder |
+| 模块 | 模型 | 单元 | 数据 |
+|---|---|---:|---|
+| 三次非线性敏感性 | ResNet-18、DeiT-Small | 每模型一次 `alpha=0,0.1,0.2` 联合运行 | 50,000 validation |
+| 非线性感知训练 | ResNet-18、DeiT-Small | 每模型 `pretrained/random` 各一次；20% ramp + 80% hold | 1,281,167 train + 50,000 validation |
+| 分布解释 | ResNet-18/50、DeiT-Small、Swin-Tiny | 每模型一次流式统计 | 1,281,167 train |
+| low-bit ADCs 扩展 | ResNet-18、DeiT-Small | 四个既有全量方法单元 | 完整 train/validation |
 
-## Locked Comparison Rules
+所有单元使用软件种子 0。三次响应和锁定 ADC 图是确定性的，因此不重复制造
+硬件种子方差，也不作统计显著性结论。
 
-1. Change one native noise factor at a time before combined-noise tests.
-2. Use the same ImageNet sample manifest, preprocessing, mapped operator set,
-   perturbation unit, and profile-specific seed schedule for every direct
-   model comparison.
-3. Calibrate activation ranges on training data only.
-4. Report clean accuracy, mapped operator/MAC coverage, conversion telemetry,
-   task degradation, and cost together.
-5. Treat model and seed as replication units. Layers support within-model
-   mechanism analysis but cannot create a universal family claim.
+## 公平比较
 
-## Models
+1. CNN 与 ViT 使用各自 checkpoint 的官方预处理和同一 ImageNet split。
+2. 三次映射严格位于 eligible `Conv2d/Linear` 激活输入，归一化按赛题给定
+   的张量绝对最大值执行。
+3. 敏感性与训练均要求 100% eligible operator coverage。
+4. 随机初始化只回答“一轮完整数据预算内的收敛速度”，不外推长期从头训练。
+5. 四模型分布只用于机制解释，不把层当作独立模型样本。
 
-ResNet-50 and DeiT-Small form the primary pair. ResNet-18 and Swin-Tiny form
-the transfer pair. All four local checkpoints, preprocessing contracts,
-complete ImageNet validation anchors, and eligible-MAC coverage must pass the
-same audit before their formal rows can support a claim.
+## 入表门槛
 
-## Noise Factors
-
-| Family | Factor | Unit | Required controls |
-|---|---|---|---|
-| Continuous AIMC | cubic response, IR drop, programming variation | normalized model parameter | zero-factor control |
-| ADC/code | precision, fixed range, clipping, rounding | bit or LSB | codebook and range hash |
-| ADC transfer | gain, offset, INL, read noise | relative gain or LSB | static/dynamic state lifetime |
-| DIMC | bit flip, stuck-at | probability per declared code bit | activation and weight bit width |
-
-The locked formal AIMC protocol is evaluated on every model:
-
-| Protocol | Purpose |
-|---|---|
-| `ideal_adc` calibrated PTQ | low-bit ADC control without added transfer or continuous error |
-| four one-factor calibrated PTQ rows | isolate ADC/code, cubic response, IR drop, and programming variation |
-| `combined_aimc` calibrated PTQ | untrained matched baseline for combined noise |
-| `combined_aimc` noise-aware QAT | learned mitigation on the same physical graph |
-
-## Mitigation Ladder
-
-`M0` fixed global range; `M1` supported training-calibrated layer range or row
-partition; `M2` distribution-aware clipping/scale initialization; `M3`
-graph-exact mean noise-aware QAT. Protected layers and inverse compensation are
-diagnostic upper bounds and use `evidence_scope=diagnostic`.
-
-## Evidence Stages
-
-The pilot matrix is capped at 2,048 validation samples and cannot support
-accuracy or architecture-family claims. The formal matrix uses complete
-declared training and validation data and three software seeds. A deterministic
-hardware graph receives one complete replay; profiles with sampled ADC or
-programming error receive five predeclared hardware-noise replays per
-checkpoint. A family-level interaction requires at least two audited models in
-each family.
-
-Every CNN and ViT number in the final comparison tables must come from complete
-ImageNet validation. Every learned mitigation or QAT row must also use the
-complete declared ImageNet training schedule. Pilot rows may appear only in an
-engineering appendix labeled diagnostic; they cannot fill a missing formal
-cell, select the reported winner, or be averaged with full-data results.
-
-With four models, seven protocols, and three software seeds, the formal matrix
-contains 84 source runs. Every replay uses all 50,000 validation images:
-`ideal_adc`, cubic response, and IR drop are seed invariant and execute once;
-ADC code noise, programming variation, and combined AIMC execute five sampled
-states. Calibration-only PTQ rows do not claim a training epoch; learned rows
-must cover all 1,281,167 training images.
+正式结果必须同时具有：完整样本计数、有限指标、干净 Git provenance、
+完整层集合，以及可追溯的配置和 CSV 哈希。2,048 张筛选结果只留在运行目录，
+不出现在主表。

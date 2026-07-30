@@ -1,42 +1,28 @@
-# IMC Noise and Low-Bit ADC QAT
+# IMC Competition Report
 
-This repository now has two evidence-isolated research tracks over one shared
-simulator.
+The active deliverable is the concise competition report under
+[`report/`](report/). It answers the three required cubic-nonlinearity tasks on
+full ImageNet and then presents low-bit ADCs as one focused extension.
 
-## Challenge Track
+## Active Evidence
 
-[`challenge/`](challenge/) studies how CNNs and ViTs respond to continuous
-AIMC nonidealities, ADC/code errors, and digital bit faults. It connects
-layerwise sensitivity to weight and activation distributions, then evaluates
-deployable mitigation under matched perturbation units and mapped coverage.
-Pilot experiments write only to `results/challenge`.
+- [`configs/challenge/cubic_full.json`](configs/challenge/cubic_full.json):
+  ResNet-18 and DeiT-Small sensitivity at `alpha=0,0.1,0.2`, including every
+  eligible layer's output drift.
+- [`configs/challenge/nonlinearity_aware_full.json`](configs/challenge/nonlinearity_aware_full.json):
+  one full-data nonlinearity-aware training pass from pretrained and random
+  initialization.
+- [`configs/challenge/distribution_formal.json`](configs/challenge/distribution_formal.json):
+  full-training-set distributions for two CNNs and two vision transformers.
+- [`challenge/report_evidence.json`](challenge/report_evidence.json):
+  the audited snapshot consumed by the report.
 
-## AAAI Track
+Active runs write to `results/challenge`. Small-data runs are diagnostics and
+cannot fill a report cell.
 
-[`paper/`](paper/) studies one narrow question: low-bit ADC QAT on a generic
-tiled AIMC accelerator must train the physical partial-sum conversion graph,
-not a completed-layer output surrogate. The main comparison uses one uniform
-ADC width per run, near-full mapped coverage, and RAOQ-G as a strong baseline.
-Paper experiments write only to `results/paper`.
+## Historical Material
 
-## Shared Core
-
-[`src/imc_challenge/`](src/imc_challenge/) contains the common quantizers,
-simulators, QAT wrappers, CUDA/vectorized paths, telemetry, and provenance
-logic. Track-specific configurations, claims, and reports do not change the
-meaning of this shared implementation.
-
-## Evidence Boundary
-
-- Small datasets are for routing, debugging, and method rejection only.
-- Formal accuracy claims require complete declared training and complete
-  ImageNet validation.
-- Challenge and paper result roots are never pooled.
-- `report/`, flat files under `configs/`, and legacy `results/runs*` are
-  historical archives. They remain useful for audit but are not current
-  challenge or paper evidence unless explicitly re-run under a locked matrix.
-
-The project split and implementation order are specified in
-[`docs/plans/2026-07-25-dual-track-challenge-aaai-design.md`](docs/plans/2026-07-25-dual-track-challenge-aaai-design.md)
-and
-[`docs/plans/2026-07-25-dual-track-challenge-aaai-implementation.md`](docs/plans/2026-07-25-dual-track-challenge-aaai-implementation.md).
+`paper/`, `results/paper`, and the broad challenge matrix remain historical
+research artifacts. They are not current competition-report evidence. Shared
+simulators, CUDA operators, tests, and provenance utilities remain under
+[`src/imc_challenge/`](src/imc_challenge/).
