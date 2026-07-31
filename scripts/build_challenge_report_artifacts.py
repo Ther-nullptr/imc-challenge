@@ -268,6 +268,18 @@ def _median(rows: list[dict[str, str]], field: str) -> float | None:
     return statistics.median(values) if values else None
 
 
+def _median_derived(rows: list[dict[str, str]], derive) -> float | None:
+    values = []
+    for row in rows:
+        try:
+            value = float(derive(row))
+        except (KeyError, TypeError, ValueError, ZeroDivisionError):
+            continue
+        if math.isfinite(value):
+            values.append(value)
+    return statistics.median(values) if values else None
+
+
 def _collect_distribution_profiles(root: Path) -> tuple[list[dict], list[dict]]:
     by_model: dict[str, dict] = {}
     source_records = []
@@ -339,8 +351,26 @@ def _collect_distribution_profiles(root: Path) -> tuple[list[dict], list[dict]]:
             "activation_layer_count": len(activation_layers),
             "weight_kurtosis_median": _median(weight_rows, "kurtosis"),
             "weight_tail_mass_3sigma_median": _median(weight_rows, "tail_mass_3sigma"),
+            "activation_kurtosis_median": _median(activation_rows, "kurtosis"),
+            "activation_absmax_median": _median(activation_rows, "absmax"),
+            "activation_q99_9_abs_median": _median(activation_rows, "q99_9_abs"),
             "activation_zero_fraction_median": _median(
                 activation_rows, "zero_fraction"
+            ),
+            "activation_active_fraction_median": _median_derived(
+                activation_rows,
+                lambda row: 1.0 - float(row["zero_fraction"]),
+            ),
+            "activation_q99_9_compression_median": _median_derived(
+                activation_rows,
+                lambda row: 1.0 - (float(row["q99_9_abs"]) / float(row["absmax"])) ** 2,
+            ),
+            "activation_exposure_compression_median": _median_derived(
+                activation_rows,
+                lambda row: (
+                    (1.0 - float(row["zero_fraction"]))
+                    * (1.0 - (float(row["q99_9_abs"]) / float(row["absmax"])) ** 2)
+                ),
             ),
             "activation_top_1pct_energy_share_median": _median(
                 activation_rows, "top_1pct_energy_share"
@@ -793,6 +823,36 @@ def _collect_nonlinearity_training(root: Path) -> tuple[list[dict], list[dict]]:
             and int(final_curve.get("samples_seen", -1)) == FORMAL_TRAIN_SAMPLES,
             f"{model}/{init} did not finish target-alpha training",
         )
+        training_curve = []
+        previous_samples = -1
+        for row in curve:
+            samples_seen = int(row["samples_seen"])
+            _require(
+                previous_samples < samples_seen <= FORMAL_TRAIN_SAMPLES,
+                f"{model}/{init} has a non-monotonic training curve",
+            )
+            values = {
+                field: float(row[field])
+                for field in (
+                    "batch_loss",
+                    "batch_ce_loss",
+                    "batch_consistency_loss",
+                    "running_train_loss",
+                    "learning_rate",
+                )
+            }
+            _require(
+                all(math.isfinite(value) for value in values.values()),
+                f"{model}/{init} has non-finite training-curve values",
+            )
+            training_curve.append(
+                {
+                    "global_step": int(row["global_step"]),
+                    "samples_seen": samples_seen,
+                    **values,
+                }
+            )
+            previous_samples = samples_seen
         result = {
             "model": model,
             "family": family,
@@ -810,6 +870,7 @@ def _collect_nonlinearity_training(root: Path) -> tuple[list[dict], list[dict]]:
             "hardware_top1": float(by_path["hardware"]["top1"]),
             "hardware_top5": float(by_path["hardware"]["top5"]),
             "train_loss": float(by_path["hardware"]["train_loss"]),
+            "training_curve": training_curve,
             "source_trace": _display_path(trace_dir),
             "git_commit": str(environment["git_commit"]),
         }
@@ -1071,6 +1132,26 @@ def render_tex(evidence: dict) -> str:
                 f"{{{_format(cubic_points[0.1]['top1'])}}}",
                 f"\\def\\{prefix}CubicAlphaTwoTopOne"
                 f"{{{_format(cubic_points[0.2]['top1'])}}}",
+                f"\\def\\{prefix}CubicAlphaZeroTopFive"
+                f"{{{_format(cubic_points[0.0]['top5'])}}}",
+                f"\\def\\{prefix}CubicAlphaOneTopFive"
+                f"{{{_format(cubic_points[0.1]['top5'])}}}",
+                f"\\def\\{prefix}CubicAlphaTwoTopFive"
+                f"{{{_format(cubic_points[0.2]['top5'])}}}",
+                f"\\def\\{prefix}CubicAlphaZeroLoss"
+                f"{{{_format(cubic_points[0.0]['loss'])}}}",
+                f"\\def\\{prefix}CubicAlphaOneLoss"
+                f"{{{_format(cubic_points[0.1]['loss'])}}}",
+                f"\\def\\{prefix}CubicAlphaTwoLoss"
+                f"{{{_format(cubic_points[0.2]['loss'])}}}",
+                f"\\def\\{prefix}CubicAlphaOneFinalMSE"
+                f"{{{_format(cubic_points[0.1]['final_cumulative_mse'], 4)}}}",
+                f"\\def\\{prefix}CubicAlphaOneFinalCosine"
+                f"{{{_format(cubic_points[0.1]['final_layer_cosine'], 4)}}}",
+                f"\\def\\{prefix}CubicAlphaTwoFinalMSE"
+                f"{{{_format(cubic_points[0.2]['final_cumulative_mse'], 4)}}}",
+                f"\\def\\{prefix}CubicAlphaTwoFinalCosine"
+                f"{{{_format(cubic_points[0.2]['final_layer_cosine'], 4)}}}",
                 f"\\def\\{prefix}CubicAlphaOneDrop"
                 f"{{{_format(cubic_points[0.1]['top1_drop_from_alpha_0'])}}}",
                 f"\\def\\{prefix}CubicAlphaTwoDrop"
@@ -1097,9 +1178,37 @@ def render_tex(evidence: dict) -> str:
                 f"{{{_format(pretrained['clean_top1'])}}}",
                 f"\\def\\{prefix}PretrainedNATHardware"
                 f"{{{_format(pretrained['hardware_top1'])}}}",
+                f"\\def\\{prefix}PretrainedNATCleanTopFive"
+                f"{{{_format(pretrained['clean_top5'])}}}",
+                f"\\def\\{prefix}PretrainedNATHardwareTopFive"
+                f"{{{_format(pretrained['hardware_top5'])}}}",
+                f"\\def\\{prefix}PretrainedNATTrainLoss"
+                f"{{{_format(pretrained['train_loss'])}}}",
                 f"\\def\\{prefix}ScratchNATClean{{{_format(scratch['clean_top1'])}}}",
                 f"\\def\\{prefix}ScratchNATHardware"
                 f"{{{_format(scratch['hardware_top1'])}}}",
+                f"\\def\\{prefix}ScratchNATCleanTopFive"
+                f"{{{_format(scratch['clean_top5'])}}}",
+                f"\\def\\{prefix}ScratchNATHardwareTopFive"
+                f"{{{_format(scratch['hardware_top5'])}}}",
+                f"\\def\\{prefix}ScratchNATTrainLoss"
+                f"{{{_format(scratch['train_loss'])}}}",
+                f"\\def\\{prefix}PretrainedNATTrainCoordinates"
+                "{"
+                + " ".join(
+                    f"({_format(float(row['samples_seen']) / 1_000_000.0, 6)},"
+                    f"{_format(float(row['running_train_loss']), 6)})"
+                    for row in pretrained["training_curve"]
+                )
+                + "}",
+                f"\\def\\{prefix}ScratchNATTrainCoordinates"
+                "{"
+                + " ".join(
+                    f"({_format(float(row['samples_seen']) / 1_000_000.0, 6)},"
+                    f"{_format(float(row['running_train_loss']), 6)})"
+                    for row in scratch["training_curve"]
+                )
+                + "}",
                 f"\\def\\{prefix}NATGain"
                 f"{{{_format(evidence['derived_results']['nat_gain_over_raw_alpha_0_1_top1'][model])}}}",
                 f"\\def\\{prefix}NATGapToFP"
@@ -1120,8 +1229,20 @@ def render_tex(evidence: dict) -> str:
                 f"\\def\\{prefix}Layers{{{row['weight_layer_count']}}}",
                 f"\\def\\{prefix}WeightKurtosis"
                 f"{{{_format(row['weight_kurtosis_median'], 2)}}}",
+                f"\\def\\{prefix}ActivationKurtosis"
+                f"{{{_format(row['activation_kurtosis_median'], 2)}}}",
+                f"\\def\\{prefix}ActivationAbsmax"
+                f"{{{_format(row['activation_absmax_median'], 2)}}}",
+                f"\\def\\{prefix}ActivationQNineNineNine"
+                f"{{{_format(row['activation_q99_9_abs_median'], 2)}}}",
                 f"\\def\\{prefix}ActivationSparsityPct"
                 f"{{{_format(100.0 * row['activation_zero_fraction_median'], 1)}}}",
+                f"\\def\\{prefix}ActivationActivePct"
+                f"{{{_format(100.0 * row['activation_active_fraction_median'], 1)}}}",
+                f"\\def\\{prefix}ActivationCompressionPct"
+                f"{{{_format(100.0 * row['activation_q99_9_compression_median'], 1)}}}",
+                f"\\def\\{prefix}ActivationExposureCompressionPct"
+                f"{{{_format(100.0 * row['activation_exposure_compression_median'], 1)}}}",
                 f"\\def\\{prefix}ActivationTopEnergyPct"
                 f"{{{_format(100.0 * row['activation_top_1pct_energy_share_median'], 1)}}}",
                 f"\\def\\{prefix}ChannelCV"

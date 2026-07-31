@@ -29,6 +29,7 @@ venv/
 *.log
 *.out
 *.synctex.gz
+*.toc
 *.xdv
 /paper/main.pdf
 /paper/pdflatex*.fls

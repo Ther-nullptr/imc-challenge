@@ -134,14 +134,17 @@ def _write_distribution_profile(root: Path, model_id: str) -> None:
             {
                 "layer_name": layer,
                 "tensor_kind": "activation_input",
+                "absmax": absmax,
+                "kurtosis": kurtosis,
                 "zero_fraction": zero,
+                "q99_9_abs": q99_9,
                 "top_1pct_energy_share": energy,
                 "channel_range_cv": channel,
                 "token_range_cv": token,
             }
-            for layer, zero, energy, channel, token in (
-                ("layer.0", 0.0, 0.1, 0.2, ""),
-                ("layer.1", 0.5, 0.3, 0.4, 0.1),
+            for layer, absmax, kurtosis, zero, q99_9, energy, channel, token in (
+                ("layer.0", 10.0, 3.0, 0.0, 5.0, 0.1, 0.2, ""),
+                ("layer.1", 20.0, 5.0, 0.5, 2.0, 0.3, 0.4, 0.1),
             )
         ],
     )
@@ -421,9 +424,24 @@ def test_build_evidence_accepts_only_the_complete_focused_matrix(tmp_path):
     assert evidence["validation"]["all_full_validation"] is True
     assert evidence["validation"]["all_mapped_mac_coverage"] is True
     assert evidence["distribution_profiles"][0]["weight_kurtosis_median"] == 6.0
+    assert evidence["distribution_profiles"][0][
+        "activation_kurtosis_median"
+    ] == pytest.approx(4.0)
+    assert evidence["distribution_profiles"][0][
+        "activation_active_fraction_median"
+    ] == pytest.approx(0.75)
+    assert evidence["distribution_profiles"][0][
+        "activation_q99_9_compression_median"
+    ] == pytest.approx(0.87)
+    assert len(evidence["nonlinearity_aware_training"][0]["training_curve"]) == 2
     assert "\\RNGraphTopOne{69.212}" in tex
     assert "\\RNCubicCoordinates{(0.0,69.600) (0.1,63.000) (0.2,35.000)}" in tex
+    assert "\\RNCubicAlphaOneTopFive{78.000}" in tex
+    assert "\\RNCubicAlphaOneLoss{1.100}" in tex
     assert "\\RNPretrainedNATHardware{68.000}" in tex
+    assert "\\RNPretrainedNATHardwareTopFive{83.000}" in tex
+    assert "\\RNPretrainedNATTrainLoss{1.000}" in tex
+    assert "\\DistRNActivationCompressionPct{87.0}" in tex
     assert "\\RNNATGapToFP{1.600}" in tex
     assert "__aggregate__" not in tex
 
@@ -591,3 +609,31 @@ def test_build_evidence_rejects_unfair_scratch_module_mode(tmp_path):
             sensitivity,
             training,
         )
+
+
+def test_report_body_does_not_expose_person_named_config_labels():
+    source = (ROOT / "report/main.tex").read_text(encoding="utf-8")
+    body = source.split(r"\begin{thebibliography}", maxsplit=1)[0].lower()
+
+    for forbidden in ("jia_bpbs", "jia-style", "jia bpbs"):
+        assert forbidden not in body
+
+
+def test_report_avoids_evidence_boundary_boilerplate():
+    report_sources = (
+        (ROOT / "report/main.tex").read_text(encoding="utf-8"),
+        (ROOT / "report/report_docx_source.html").read_text(encoding="utf-8"),
+    )
+    forbidden_phrases = (
+        "证据等级",
+        "旧协议",
+        "不混入统一排名",
+        "不作统一排名",
+        "初期小数据",
+        "最终主表",
+        "证据边界与局限",
+    )
+
+    for source in report_sources:
+        for forbidden in forbidden_phrases:
+            assert forbidden not in source

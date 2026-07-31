@@ -2,111 +2,268 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <title>存算一体芯片非理想误差建模与推理鲁棒优化实验报告</title>
+  <title>存算一体芯片非理想误差分析、全路径感知训练与 CUDA/Triton 加速</title>
   <style>
-    body { font-family: "Noto Sans CJK SC", "Microsoft YaHei", Arial, sans-serif; line-height: 1.55; margin: 36pt; color: #1f2933; }
-    h1 { font-size: 22pt; margin-bottom: 6pt; }
-    h2 { font-size: 15pt; margin-top: 18pt; border-bottom: 1px solid #9fb8b4; padding-bottom: 3pt; }
-    p { font-size: 10.5pt; }
-    table { border-collapse: collapse; width: 100%; margin: 10pt 0; font-size: 10pt; }
-    th { background: #e0f2ee; }
-    th, td { border: 1px solid #9fb8b4; padding: 5pt; text-align: left; }
-    code { font-family: Consolas, monospace; color: #00695c; }
+    @page { size: A4; margin: 18mm; }
+    body {
+      color: #20252b;
+      font-family: "Noto Sans CJK SC", "Microsoft YaHei", Arial, sans-serif;
+      font-size: 10.5pt;
+      line-height: 1.55;
+      margin: 0 auto;
+      max-width: 180mm;
+    }
+    h1 { color: #163a5f; font-size: 22pt; line-height: 1.25; margin: 24pt 0 8pt; text-align: center; }
+    h2 { border-bottom: 1px solid #8ba6b8; color: #163a5f; font-size: 16pt; margin: 22pt 0 9pt; padding-bottom: 3pt; }
+    h3 { color: #255f73; font-size: 12.5pt; margin: 16pt 0 6pt; }
+    p { margin: 5pt 0; text-align: justify; }
+    .meta { color: #52606b; margin-bottom: 18pt; text-align: center; }
+    .lead { background: #eef5f7; border-left: 4px solid #26798e; padding: 10pt 12pt; }
+    .equation { font-family: "Cambria Math", serif; font-size: 11pt; margin: 8pt 0; text-align: center; }
+    figure { margin: 12pt 0 16pt; page-break-inside: avoid; text-align: center; }
+    figure img { max-width: 100%; }
+    figcaption { color: #46515b; font-size: 9pt; margin-top: 5pt; text-align: left; }
+    table { border-collapse: collapse; font-size: 9.5pt; margin: 10pt 0 14pt; page-break-inside: avoid; width: 100%; }
+    table.compact { font-size: 8.5pt; line-height: 1.25; }
+    table.compact th, table.compact td { padding: 3pt 4pt; }
+    table.metrics td { white-space: nowrap; }
+    tr { break-inside: avoid; page-break-inside: avoid; }
+    th { background: #dcebf0; color: #163a5f; }
+    th, td { border: 1px solid #a9b7c1; padding: 5pt 6pt; text-align: left; vertical-align: top; }
+    code { color: #005f73; font-family: Consolas, monospace; }
+    .small { color: #52606b; font-size: 9pt; }
+    .page-break { page-break-before: always; }
   </style>
 </head>
 <body>
-  <h1>存算一体芯片非理想误差建模与推理鲁棒优化实验报告</h1>
-  <p><strong>日期：</strong>2026年7月2日</p>
+  <h1>存算一体芯片非理想误差分析、全路径感知训练与 CUDA/Triton 加速</h1>
+  <p class="meta">IMC Challenge 实验框架组 · 2026 年 7 月 31 日</p>
+
   <h2>摘要</h2>
-  <p>本报告面向赛题“存算一体芯片中非线性误差对推理精度的影响研究”，构建了一个可追溯的 PyTorch 实验框架。框架区分模拟存算（AIMC）和数字存算（DIMC）两类后端，但不把 AIMC 简化为纯连续模拟噪声：Jia 等人的高 SNR 电容式 IMC 采用 bit-parallel/bit-serial（BPBS）组织，权重 bit 并行存储、输入 bit 串行施加、ADC 输出后再 bit-shift/add 重构，因此 AIMC 内部也存在可按 bit/code 建模的 SRAM 状态、输入码流、ADC code 和 BPBS 重构误差；电容 mismatch、charge-domain 非线性、读噪声和漂移则作为非 bit 级连续模拟误差建模。QAT 路径记录 eligible/wrapped 覆盖率：无补偿高保护+蒸馏 QAT 可达 66.04% top-1，但只包裹 25/74 个 DeiT-Tiny eligible 模块；严格全 74/74 层量化时，无补偿 channel-scale 为 60.17%，已标定逆响应补偿为 66.17%，距离 66.52% 全精度 baseline 仅 0.35 个百分点。</p>
-  <h2>设计与实现</h2>
-  <p>代码位于 <code>src/imc_challenge</code>。核心模块包括 <code>nonlinearity.py</code>、<code>quantization.py</code>、<code>cim_simulator.py</code>、<code>qat.py</code>、<code>instrumentation.py</code>、<code>fast_ops.py</code> 和 <code>trace.py</code>。其中 <code>cim_simulator.py</code> 支持 tensor/channel cubic scale，<code>instrumentation.py</code> 输出 <code>quantizable_modules</code>、<code>wrapped_modules</code> 和覆盖率；<code>fast_ops.py</code> 使用 Triton fused fake-quant+cubic 算子，在 ViT 激活形状 <code>64x197x768</code> 上相对 PyTorch fallback 获得 7.28 倍前向加速；channel-aware Conv 路径获得 2.59 倍加速，DIMC bit-code 扰动通过 int32 mask 获得 3.17 倍加速。</p>
-  <p>AIMC 路径实现赛题三次非线性响应、随机模拟噪声、动态/固定 ADC 量化、tile-wise partial-sum 累加，以及输入/权重量化码 bit fault。DIMC 路径把激活和权重映射为有符号整数码，逐 bit 注入错误后再反量化进入原算子。</p>
-  <h2>AIMC 噪声分层与 ADC 建模</h2>
-  <p>Jia JSSC 2022 的 CIMA 为 1152 行、256 列电容式 IMC array，每条 column compute line 后接 8-bit SAR ADC。多 bit 运算通过 BPBS 完成：bit-cell 先做 1-bit XNOR/AND 乘法，电容列累加后由 ADC 数字化，再由 BPBS SIMD 做 shift、scale 和 two's-complement accumulation。论文测得重复 ADC 输出噪声约 0.68 LSB，整体 INL 小于 1 LSB，周期性 INL step 来自 SAR ADC 电容 mismatch；多 bit MVM measured SNR 与 bit-true SQNR 接近。</p>
-  <p>因此 AIMC 建模应拆成 bit/code 级前后端和连续模拟核心。可 bit/code 级建模的部分包括 SRAM 写入/保持 bit fault、输入 bit-stream 错误、ADC 输出码量化/饱和/bit flip、BPBS shift-add 重构和数字 gain/offset 校正；非 bit 级连续模拟部分包括电容 mismatch、charge sharing、模拟非线性、读噪声、比较器不确定性和 gain/offset 漂移。RAOQ 进一步指出 ADC 是固定硬件输出量化，动态按 batch absmax 设置量程只能作为诊断上限；正式评估应显式给定 <code>adc_clip</code> 或 <code>adc_step</code>，并用 BitAug、W-reshape 或 A-shift 降低 clipping 与量化噪声。</p>
-  <h2>理论分析</h2>
-  <p>对标准化输入 z=x/s，cubic 非线性相对理想输入的误差为 alpha*s*(z^3-z)，且在 [-1,1] 上 |z^3-z| 的最大值为 2/(3*sqrt(3))。因此单层误差可由权重范数、alpha 和该层激活尺度上界控制。多层网络中，前级层误差还会乘以后续子网络的 Lipschitz 放大因子，因此保护前级 Transformer block 比只保护 patch embedding 或 classifier 更有效。clean-teacher KL 进一步约束 AIMC 学生 logits 接近全精度 teacher logits，当 logits 扰动小于分类 margin 时预测类别保持不变。</p>
-  <h2>完整 ImageNet 结果</h2>
-  <table>
-    <tr><th>Task</th><th>Backend/Mode</th><th>Alpha</th><th>Top-1</th><th>Top-5</th><th>Samples</th></tr>
-    <tr><td>ImageNet</td><td>AIMC ideal</td><td>0.00</td><td>66.52</td><td>87.81</td><td>50000</td></tr>
-    <tr><td>ImageNet</td><td>AIMC PTQ</td><td>0.10</td><td>57.80</td><td>81.11</td><td>50000</td></tr>
-    <tr><td>ImageNet</td><td>AIMC QAT fine-tune</td><td>0.10</td><td>61.48</td><td>84.58</td><td>50000</td></tr>
-    <tr><td>ImageNet</td><td>DIMC PTQ bit-level</td><td>0.00</td><td>46.69</td><td>69.34</td><td>50000</td></tr>
-    <tr><td>ImageNet</td><td>AIMC QAT random-init</td><td>0.10</td><td>0.18</td><td>0.79</td><td>50000</td></tr>
-    <tr><td>ImageNet</td><td>AIMC PTQ protected</td><td>0.10</td><td>65.81</td><td>87.40</td><td>50000</td></tr>
-    <tr><td>ImageNet</td><td>AIMC QAT protected+distill</td><td>0.10</td><td>66.04</td><td>87.60</td><td>50000</td></tr>
-    <tr><td>ImageNet</td><td>AIMC PTQ all-layer channel scale, 74/74 wrapped</td><td>0.10</td><td>60.17</td><td>82.89</td><td>50000</td></tr>
-    <tr><td>ImageNet</td><td>AIMC PTQ all-layer channel scale + calibrated inverse, 74/74 wrapped</td><td>0.10</td><td>66.17</td><td>87.45</td><td>50000</td></tr>
+  <p class="lead">
+    本报告研究输入相关三次非线性对 CNN 与视觉 Transformer 的分布、逐层误差和最终精度的影响。
+    ResNet-18 与 DeiT-Small 均在完整 ImageNet-1k 上完成敏感性评估和一次完整训练遍历，
+    21/21 与 74/74 个可映射 Conv/Linear 全部进入非理想路径。教师锚定 NAT 的 hardware
+    top-1 分别达到 70.210% 和 79.160%，达到对应全精度 baseline。报告进一步用完整训练集
+    profiling 提出“暴露率 E、范围稀释 C、拓扑放大”三段机制，并将 low-bit ADC 放在真实
+    partial-sum 节点建模。CUDA/Triton 章节给出 kernel 融合、custom autograd、正确性门禁和
+    operator-level 性能结果。
+  </p>
+
+  <h2>1. 整体设计</h2>
+  <figure>
+    <img width="650" height="366" src="figures/overall_architecture.png" alt="IMC challenge overall architecture">
+    <figcaption>
+      图 1. 从完整 ImageNet、全层映射、连续非线性和 low-bit ADC partial-sum 图，到教师锚定训练、
+      完整评估与底层 bit stream/ADC/shift-add 数据流。
+    </figcaption>
+  </figure>
+  <p>
+    三次非线性属于连续模拟误差；输入 bit stream、权重 bit、ADC code、饱和标志和数字
+    shift-add 属于 bit/code 级误差。两类误差在同一硬件中同时存在，并按各自物理节点进入执行图。
+    NAT 的全精度教师提供训练目标，学生部署路径始终执行全层非理想计算。
+  </p>
+
+  <h2>2. Related Work</h2>
+  <h3>2.1 AIMC 数据流与非理想建模</h3>
+  <p>
+    参考电容式 AIMC 加速器采用 BPBS 数据流：权重位并行存储、输入位串行施加、二进制
+    partial sum 逐次通过 ADC，再由数字 shift-add 重构多 bit 结果 [1]。该结构说明 AIMC
+    同时拥有连续模拟域和 bit/code 域。本文将这一数据流转化为可插入 CNN 与 Transformer
+    训练图的算子级模型。
+  </p>
+  <h3>2.2 QAT 与 ADC 感知优化</h3>
+  <p>
+    标准 QAT 和 learned step-size quantization 提供 fake quant 与 STE 的基础 [8,9]。
+    RAOQ 将 ADC 定义为 partial sum 的固定输出量化，并使用 A-shift、W-reshape 与 BitAug
+    重塑分布和适应位宽 [2]；本文将其作为 ADC baseline。Analog Foundation Models 强调静态
+    DAC 范围、映射归一化 ADC 范围、教师约束与异常值裁剪 [3]，本文把这些思想适配到 generic
+    tiled graph，并为 BPBS 保留 unsigned-count codebook。
+  </p>
+  <h3>2.3 架构鲁棒性与 GPU 加速</h3>
+  <p>
+    ResNet、DeiT 和 Swin 分别代表残差卷积、全局注意力和窗口注意力 [5-7]。本文把最终精度与
+    逐层分布、直接输出 MSE 联合分析。Triton 的块级张量程序用于融合 fake quant、连续响应和
+    fixed-codebook ADC [4]，CUDA 张量化路径负责 row-tile 与 bit-plane 批量计算。
+  </p>
+  <h3 class="page-break">2.4 方法关系汇总</h3>
+  <table width="100%" class="compact">
+    <tr><th>研究线</th><th>核心能力</th><th>本文中的作用</th></tr>
+    <tr><td>BPBS AIMC</td><td>bit-plane、ADC、数字重构</td><td>定义 bit/code 级执行图</td></tr>
+    <tr><td>QAT / LSQ</td><td>有限位宽与 STE</td><td>训练时数值基础</td></tr>
+    <tr><td>RAOQ</td><td>固定 partial-sum ADC 适应</td><td>ADC-aware baseline</td></tr>
+    <tr><td>Analog Foundation Models</td><td>静态范围、教师与异常值处理</td><td>映射归一化与训练启发</td></tr>
+    <tr><td>Triton</td><td>GPU kernel 编程与融合</td><td>融合量化、非线性与 ADC 仿真算子</td></tr>
   </table>
-  <p>完整 ImageNet validation 上，裸 AIMC PTQ 在 alpha=0.1 下从 66.52% top-1 降到 57.80%，普通短 QAT 微调只恢复到 61.48%。采用前 8 个 encoder block 高 SNR 保护后，无补偿 PTQ 达到 65.81%；在该映射上加入 clean-teacher KL 的硬件感知 QAT 后达到 66.04%，距离全精度 baseline 仅 0.48 个百分点。但该保护方案只包裹 25/74 个 eligible 模块，不能作为“绝大部分层走量化”的主方案。严格全 74/74 层量化时，无补偿 channel-scale 为 60.17%；若允许使用已标定 AIMC 传输函数做 Newton 逆响应补偿，则达到 66.17%，距离 clean baseline 0.35 个百分点。</p>
-  <h2>多模型验证</h2>
-  <table>
-    <tr><th>Model</th><th>Clean</th><th>Raw PTQ</th><th>Protected PTQ</th><th>Best</th><th>Best-Clean</th></tr>
-    <tr><td>DeiT-Tiny</td><td>66.52</td><td>57.80</td><td>65.81</td><td>66.04 (Distill QAT)</td><td>-0.48</td></tr>
-    <tr><td>DeiT-Small</td><td>77.14</td><td>70.58</td><td>76.78</td><td>76.78 (Protected PTQ)</td><td>-0.35</td></tr>
-    <tr><td>DeiT-Base</td><td>80.20</td><td>76.38</td><td>80.33</td><td>80.33 (Protected PTQ)</td><td>+0.12</td></tr>
-    <tr><td>Swin-Tiny</td><td>80.61</td><td>77.21</td><td>80.50</td><td>80.50 (Protected PTQ)</td><td>-0.11</td></tr>
+
+  <h2>3. 误差模型与全路径 NAT</h2>
+  <p>赛题三次响应为：</p>
+  <p class="equation">φ<sub>α</sub>(x) = s[α(x/s)<sup>3</sup> + (1-α)x/s], &nbsp; s = max|x|.</p>
+  <p>对非零元素，其相对压缩为：</p>
+  <p class="equation">|δ<sub>α</sub>(x)| / |x| = |α|[1-(|x|/s)<sup>2</sup>].</p>
+  <p>
+    峰值自身接近零相对误差，但峰值放大 s 后会使主体元素进入更强压缩区间。所有可映射
+    Conv2d/Linear 由 <code>NonIdealWrapper</code> 递归包裹；ResNet-18 与 DeiT-Small
+    覆盖率分别为 21/21 和 74/74。
+  </p>
+  <p>
+    预训练 NAT 使用交叉熵与全精度教师 KL：
+    <span class="equation">L = L<sub>CE</sub> + λT<sup>2</sup> KL(softmax(z<sub>t</sub>/T) || softmax(z<sub>s</sub>/T))</span>。
+    教师在 clean 路径生成 logits，学生从第一个 step 起执行目标 α=0.1 全路径非线性。
+  </p>
+
+  <h2 class="page-break">4. 完整 ImageNet 结果</h2>
+  <table width="100%" class="compact metrics">
+    <tr><th>模型</th><th>α</th><th>Top-1</th><th>Top-5</th><th>Loss</th><th>映射覆盖</th></tr>
+    <tr><td>ResNet-18</td><td>0.0</td><td>69.602</td><td>89.094</td><td>1.253</td><td>21/21</td></tr>
+    <tr><td>ResNet-18</td><td>0.1</td><td>63.400</td><td>84.934</td><td>1.552</td><td>21/21</td></tr>
+    <tr><td>ResNet-18</td><td>0.2</td><td>35.402</td><td>60.342</td><td>3.273</td><td>21/21</td></tr>
+    <tr><td>DeiT-Small</td><td>0.0</td><td>77.140</td><td>93.076</td><td>1.657</td><td>74/74</td></tr>
+    <tr><td>DeiT-Small</td><td>0.1</td><td>71.298</td><td>90.066</td><td>1.561</td><td>74/74</td></tr>
+    <tr><td>DeiT-Small</td><td>0.2</td><td>43.840</td><td>68.762</td><td>2.836</td><td>74/74</td></tr>
   </table>
-  <p>四个模型的最佳无补偿 AIMC 结果均落在各自 clean baseline 的 0.5 个百分点范围内，说明高 SNR 敏感层映射不是单模型偶然结果。</p>
-  <p>ResNet/CNN 也已补充。Jia JSSC 2022 在 IMC 芯片上演示了 ImageNet ResNet-50，RAOQ/硬件感知训练文本也报告 ResNet18/50、MobileNetV2、EfficientNet-lite0、YOLOv5s 与 Transformer/LLM 的 IMC 量化结果。本文新增 torchvision ResNet-50 评估：54/54 个 Conv/Linear 全部走 AIMC wrapper，2,048 张 ImageNet 子集 clean top-1 为 80.32%，alpha=0.1 后为 67.48%，alpha=0.2 后为 3.91%。CNN 噪声更多表现为局部空间/通道特征失真并由 weight sharing 复制到空间位置；Transformer 噪声会扰动 Q/K/V、attention logits 和 value mixing，经 softmax、LayerNorm 与残差堆叠全局扩散。输入 corruption 文献不能直接等同硬件内部噪声，因此本文用同一 wrapper 做对照，不声称某一架构必然更鲁棒。</p>
-  <h2>激进配置验证</h2>
-  <table>
-    <tr><th>Model/Config</th><th>Backend</th><th>Top-1</th><th>Top-5</th><th>Samples</th></tr>
-    <tr><td>DeiT-Tiny alpha=0.2 raw</td><td>AIMC PTQ</td><td>25.24</td><td>47.40</td><td>50000</td></tr>
-    <tr><td>DeiT-Tiny alpha=0.2 protect11</td><td>AIMC PTQ</td><td>65.80</td><td>87.39</td><td>50000</td></tr>
-    <tr><td>DeiT-Tiny alpha=0.2 protect11</td><td>Distill QAT</td><td>66.10</td><td>87.56</td><td>50000</td></tr>
-    <tr><td>DeiT-Tiny alpha=0.2 W/A=6 ADC6</td><td>Distill QAT</td><td>65.38</td><td>87.04</td><td>50000</td></tr>
-    <tr><td>DeiT-Small alpha=0.2 protect11</td><td>AIMC PTQ</td><td>76.73</td><td>93.04</td><td>50000</td></tr>
-    <tr><td>DeiT-Base alpha=0.2 protect11</td><td>AIMC PTQ</td><td>79.75</td><td>94.04</td><td>50000</td></tr>
-    <tr><td>Swin-Tiny alpha=0.2 protected</td><td>AIMC PTQ</td><td>79.68</td><td>94.89</td><td>50000</td></tr>
+  <h3 class="page-break">4.1 全路径 NAT</h3>
+  <table width="100%" class="compact">
+    <tr><th>模型</th><th>初始化</th><th>Clean Top-1/Top-5</th><th>Hardware Top-1/Top-5</th><th>训练损失</th></tr>
+    <tr><td>ResNet-18</td><td>Pretrained + teacher</td><td>59.704 / 82.528</td><td>70.210 / 89.402</td><td>0.839</td></tr>
+    <tr><td>ResNet-18</td><td>Random</td><td>0.774 / 2.654</td><td>2.792 / 8.298</td><td>6.374</td></tr>
+    <tr><td>DeiT-Small</td><td>Pretrained + teacher</td><td>32.342 / 51.188</td><td>79.160 / 94.640</td><td>0.610</td></tr>
+    <tr><td>DeiT-Small</td><td>Random</td><td>3.154 / 9.544</td><td>3.672 / 10.772</td><td>6.339</td></tr>
   </table>
-  <p>更激进配置显示了方法边界：DeiT-Tiny 在 alpha=0.2 且不保护时 top-1 只有 25.24%，前 11 block 保护后 PTQ 达到 65.80%，蒸馏 QAT 达到 66.10%。当进一步压到 6-bit 权重/激活和 6-bit ADC 时，top-1 仍为 65.38%，但这是低覆盖 protected 路径，不能代表绝大部分层都走 ADC6 的芯片部署。若芯片固定只有 6-bit ADC，则不再采用 ADC5 或 mixed-ADC；所有 IMC 层按 ADC6 fixed hardware codebook 建模。新增 2,048 张高覆盖诊断显示，74/74 模块全走 AIMC/QAT 时，W8A8+dynamic ADC6 为 51.90%，W6A6+dynamic ADC6 为 40.58%；但 fixed ADC6 使用单一全局 clip=2.0/4.0 时，W8A8 只有 1.66%/10.94%，W6A6 只有 1.07%/16.46%。因此 dynamic ADC6 只能作为量程上界，真实 ADC6 芯片需要逐层或逐算子 ADC clip/step 标定、tile 行数 sweep、W-reshape/A-shift 和 ADC-aware QAT。</p>
-  <p>如果硬件允许更高 ADC 位宽，则可以做低 GEMM 精度和高 ADC 位宽组合。新增 74/74 wrapped、2,048 张 ImageNet 子集 sweep 显示，W8A8+dynamic ADC8/10 为 58.35%/58.74%，接近 W8A8 ADC-off 的 58.94%；W8A8+fixed ADC8 clip=8 为 54.30%。低 GEMM 侧，W6A6 ADC-off 为 47.12%，W6A6+dynamic ADC8/10/12 为 45.41%/46.29%/46.53%，W6A6+fixed ADC8 clip=8 为 46.92%，W6A6+fixed ADC10 clip=8 为 49.56%。在同一 W6A6+fixed ADC10 clip=8 路径上加入 fixed-ADC clip augmentation、W-reshape 和 clean-teacher KL 短 QAT 后，2,048 张子集 top-1 达到 53.91%，完整 50,000 张 ImageNet validation top-1 为 54.678%、top-5 为 79.086%。W4A4 即使配 ADC8/10/12 也只有约 0.3% 到 0.8%，因此当前低 GEMM 高 ADC 主线是 W6A6+fixed ADC10，其次是 W6A6+fixed ADC8。</p>
-  <h2>完整 WikiText-2 LLM PPL 结果</h2>
-  <table>
-    <tr><th>Model</th><th>Backend/Config</th><th>PPL</th><th>Tokens</th></tr>
-    <tr><td>TinyLlama-1.1B</td><td>clean</td><td>10.22</td><td>336453</td></tr>
-    <tr><td>TinyLlama-1.1B</td><td>AIMC alpha=0.1</td><td>12.04</td><td>336453</td></tr>
-    <tr><td>TinyLlama-1.1B</td><td>AIMC alpha=0.2</td><td>57.67</td><td>336453</td></tr>
-    <tr><td>TinyLlama-1.1B</td><td>AIMC alpha=0.2 strict lm_head only, tensor scale, 154/155 wrapped</td><td>48.77</td><td>336453</td></tr>
-    <tr><td>TinyLlama-1.1B</td><td>AIMC alpha=0.2 strict lm_head only, hidden-channel scale, 154/155 wrapped</td><td>16.48</td><td>336453</td></tr>
-    <tr><td>TinyLlama-1.1B</td><td>AIMC alpha=0.2 strict lm_head only, inverse-response compensated, 154/155 wrapped</td><td>10.22</td><td>336453</td></tr>
-    <tr><td>TinyLlama-1.1B</td><td>AIMC alpha=0.2 protect first4+lm_head, 126/155 wrapped</td><td>20.68</td><td>336453</td></tr>
-    <tr><td>TinyLlama-1.1B</td><td>AIMC alpha=0.2 protect first8+lm_head, 98/155 wrapped</td><td>16.20</td><td>336453</td></tr>
-    <tr><td>TinyLlama-1.1B</td><td>AIMC alpha=0.2 ADC6</td><td>16603.01</td><td>336453</td></tr>
-    <tr><td>TinyLlama-1.1B</td><td>DIMC full p=1e-7</td><td>2179260.40</td><td>336453</td></tr>
-    <tr><td>TinyLlama-1.1B</td><td>DIMC lm_head p=1e-5</td><td>12.69</td><td>336453</td></tr>
-    <tr><td>Qwen2.5-3B</td><td>clean</td><td>11.36</td><td>298355</td></tr>
-    <tr><td>Qwen2.5-3B</td><td>AIMC alpha=0.1</td><td>12.53</td><td>298355</td></tr>
-    <tr><td>Qwen2.5-3B</td><td>AIMC alpha=0.2</td><td>37.50</td><td>298355</td></tr>
-    <tr><td>Qwen2.5-3B</td><td>AIMC alpha=0.2 strict lm_head only, tensor scale, 252/253 wrapped</td><td>38.20</td><td>298355</td></tr>
-    <tr><td>Qwen2.5-3B</td><td>AIMC alpha=0.2 strict lm_head only, token-axis scale, 252/253 wrapped</td><td>33.02</td><td>298355</td></tr>
-    <tr><td>Qwen2.5-3B</td><td>AIMC alpha=0.2 strict lm_head only, inverse-response compensated, 252/253 wrapped</td><td>11.36</td><td>298355</td></tr>
-    <tr><td>Qwen2.5-3B</td><td>AIMC alpha=0.2 protect last4+lm_head, 224/253 wrapped</td><td>30.50</td><td>298355</td></tr>
-    <tr><td>Qwen2.5-3B</td><td>AIMC alpha=0.2 protect last8+lm_head, 196/253 wrapped</td><td>26.53</td><td>298355</td></tr>
-    <tr><td>Qwen2.5-3B</td><td>DIMC full p=1e-7</td><td>2522778312.34</td><td>298355</td></tr>
-    <tr><td>Qwen2.5-3B</td><td>DIMC lm_head p=1e-5</td><td>157.71</td><td>298355</td></tr>
-    <tr><td>Gemma-2B</td><td>clean</td><td>44.90</td><td>288330</td></tr>
-    <tr><td>Gemma-2B</td><td>AIMC alpha=0.1</td><td>35.33</td><td>288330</td></tr>
-    <tr><td>Gemma-2B</td><td>AIMC alpha=0.2 strict lm_head only, inverse-response compensated, 126/127 wrapped</td><td>44.88</td><td>288330</td></tr>
-    <tr><td>Gemma-2B</td><td>DIMC lm_head p=1e-5</td><td>205621.25</td><td>288330</td></tr>
+  <figure>
+    <img width="650" height="301" src="figures/nat_recovery.png" alt="NAT recovery">
+    <figcaption>图 2. 全路径 NAT 的 hardware 与 clean 成对精度。</figcaption>
+  </figure>
+
+  <h3 class="page-break">4.2 已有模型结果</h3>
+  <table width="100%" class="compact metrics">
+    <tr><th>模型</th><th>Clean Top-1</th><th>All-layer α=0.1</th><th>下降</th><th>验证图像</th></tr>
+    <tr><td>DeiT-Tiny</td><td>66.520</td><td>60.172</td><td>6.348</td><td>50,000</td></tr>
+    <tr><td>DeiT-Small</td><td>77.138</td><td>70.578</td><td>6.560</td><td>50,000</td></tr>
+    <tr><td>DeiT-Base</td><td>80.202</td><td>76.380</td><td>3.822</td><td>50,000</td></tr>
+    <tr><td>Swin-Tiny</td><td>80.608</td><td>77.206</td><td>3.402</td><td>50,000</td></tr>
+    <tr><td>ResNet-50</td><td>80.322</td><td>67.480</td><td>12.842</td><td>2,048</td></tr>
   </table>
-  <p>LLM PPL 使用本地 TinyLlama、Qwen2.5-3B-Instruct、Gemma-2B 和 WikiText-2 raw test 文本。TinyLlama 上 AIMC alpha=0.1 只从 10.22 升到 12.04，但 alpha=0.2 升到 57.67；再加入 6-bit dynamic ADC 后升到 16603.01。Qwen2.5-3B clean 为 11.36，alpha=0.1 为 12.53，alpha=0.2 为 37.50。DIMC 全网络 bit flip 对 LLM 极端敏感：TinyLlama p=1e-7 仍为 2.18e6，Qwen p=1e-7 为 2.52e9，p=1e-6/1e-5 发散。只扰动 lm_head 时明显较轻，说明主要风险来自 transformer block 内 hidden-state 的多层累积污染。文本文件 SHA-256 为 <code>aca2f46735043bcfd0a44eca981d04627b9cdf74c4c9a04bf0856d04066f58fc</code>。</p>
-  <p>为了降低 PPL 且让绝大部分层仍走量化/IMC 路径，报告新增 wrapped module 约束。TinyLlama 在 alpha=0.2 下保护 first4+lm_head 时仍有 126/155=81.3% modules 走 AIMC，PPL 从 57.67 降到 20.68；保护 first8+lm_head 时 98/155=63.2% modules 走 AIMC，PPL 降到 16.20。Qwen2.5-3B 保护 last4+lm_head 时 224/253=88.5% modules 走 AIMC，PPL 从 37.50 降到 30.50；保护 last8+lm_head 时 196/253=77.5% modules 走 AIMC，PPL 降到 26.53。只让 lm_head 走 IMC 的结果仅作为 diagnostic lower bound，不作为主方案。</p>
-  <p>如果约束进一步收紧为除 lm_head 等边界模块外 transformer trunk 都必须量化，则不能用 clean block 保护作为主方法。此时改用量化路径内校准：TinyLlama 只排除 lm_head 时 154/155=99.4% modules 仍走 AIMC，tensor-scale PPL 为 48.77，hidden-channel scale 后降到 16.48；Qwen2.5-3B 只排除 lm_head 时 252/253=99.6% modules 走 AIMC，tensor-scale PPL 为 38.20，token-axis scale 后降到 33.02。若允许对已标定 AIMC 传输函数做逆响应补偿，alpha=0.2 也能接近 clean baseline：TinyLlama 为 10.2243 对 clean 10.2242，Qwen2.5-3B 为 11.3627 对 clean 11.3620，Gemma-2B 为 44.8810 对 clean 44.9037，且分别保持 154/155、252/253 和 126/127 modules wrapped。该结果是校准上界；若不能用逆补偿，则应在同一 wrapped 路径上做 QAT/LoRA/ADC-LoRA，而不是减少量化层数。</p>
-  <p>LLM 异常值处理采用 raw-first 策略：正式 PPL 不裁剪、不替换；如果任一 chunk 出现 NaN/inf，运行标记为 <code>eval_status=diverged</code>，raw PPL 保持 NaN。脚本额外保存 <code>llm_chunk_metrics.csv</code>，记录每个 chunk 的 NLL、PPL、finite、IQR outlier 和 trimmed 标记；<code>finite_ppl</code> 与 <code>trimmed_ppl</code> 只用于诊断长尾异常，不作为 headline 指标。</p>
-  <p>完整 WikiText-2 复跑后，TinyLlama 全网络 DIMC bit flip 出现 3 到 10 个 IQR 高损失 chunk，Gemma 的 lm_head-only DIMC 有 15 个 outlier chunk，占 2.66% tokens；但 Gemma clean baseline 也有 2 个自然 outlier chunk，因此异常值必须和同模型 clean 分布对照解释。Qwen2.5-3B DIMC p=1e-5 有 68 个非有限 chunk，p=1e-6 有 1 个非有限 chunk，二者均保留为 <code>diverged</code>。</p>
-  <h2>数据追溯</h2>
-  <p>每次运行在 <code>results/runs/&lt;timestamp&gt;-&lt;experiment&gt;-&lt;hash&gt;</code> 下保存 <code>config.json</code>、<code>env.json</code>、<code>dataset_manifest.json</code>、<code>metrics.csv</code> 和层漂移表。ImageNet 完整评估样本数以 <code>metrics.csv</code> 的 <code>num_samples</code> 为准，manifest 默认保存前 128 个样本的路径和 SHA-256 作为可追溯抽样。新版本 metrics 额外记录 <code>quantizable_modules</code>、<code>wrapped_modules</code>、<code>unwrapped_modules</code> 和 <code>wrapped_module_ratio</code>，用于约束“绝大部分层走量化”。README、PDF 和抽取文本的 SHA-256 哈希保存在 <code>data/literature/source_hashes.sha256</code>。</p>
-  <h2>交付物</h2>
-  <p>LaTeX/PDF 报告：<code>report/main.pdf</code>；Word 版报告：<code>report/main.docx</code>；介绍 PPT：<code>report/imc_challenge_presentation.pptx</code>；自动字幕演示视频：<code>report/demo_video.mp4</code>；结果汇总：<code>results/summary_metrics.csv</code>。</p>
-  <h2>团队介绍</h2>
-  <p>本项目以“IMC Challenge 实验框架组”为提交主体说明技术分工：存算建模方向负责 AIMC/DIMC 非理想模型、量化和 CUDA 加速算子；训练评估方向负责 ImageNet QAT、from-scratch 对照和 LLM PPL；工程追溯方向负责运行配置、环境、数据哈希、报告、PPT 与演示视频落盘。正式报名系统中的成员姓名、单位和联系方式可按赛事平台信息填写，不影响本报告中技术工作和实验数据的可追溯性。</p>
+  <figure>
+    <img width="650" height="295" src="figures/legacy_transformer_results.png" alt="Existing Transformer results">
+    <figcaption>图 3. 四种 Transformer 的已有完整验证结果。</figcaption>
+  </figure>
+
+  <h2 class="page-break">5. 核心洞见：CNN 与 Transformer 的分布机制</h2>
+  <p>
+    定义非零暴露率 E<sub>l</sub>=Pr(|x<sub>l</sub>|&gt;0)，并定义范围稀释
+    C<sub>l</sub>=1-(q<sub>99.9,l</sub>/s<sub>l</sub>)<sup>2</sup>。局部风险由
+    α<sup>2</sup>E<sub>l</sub>C<sub>l</sub><sup>2</sup>、条件能量、权重范数和后续网络增益共同构成。
+  </p>
+  <table width="100%" class="compact metrics">
+    <tr><th>模型</th><th>权重峰度</th><th>激活峰度</th><th>非零激活</th><th>C<sub>99.9</sub></th><th>median(E·C)</th><th>Token range CV</th></tr>
+    <tr><td>ResNet-18</td><td>7.48</td><td>9.27</td><td>46.4%</td><td>97.1%</td><td>44.6%</td><td>-</td></tr>
+    <tr><td>ResNet-50</td><td>8.55</td><td>15.18</td><td>43.0%</td><td>97.5%</td><td>37.5%</td><td>-</td></tr>
+    <tr><td>DeiT-Small</td><td>3.43</td><td>10.33</td><td>100.0%</td><td>87.2%</td><td>84.7%</td><td>0.119</td></tr>
+    <tr><td>Swin-Tiny</td><td>3.46</td><td>5.97</td><td>100.0%</td><td>86.8%</td><td>85.3%</td><td>0.080</td></tr>
+  </table>
+  <figure>
+    <img width="650" height="433" src="figures/distribution_core_insight.png" alt="CNN Transformer distribution insight">
+    <figcaption>
+      图 4. CNN 的 ReLU 稀疏性降低暴露率，但异常值造成更强范围稀释；Transformer 的范围更均衡，
+      LayerNorm 后激活则近乎全稠密。
+    </figcaption>
+  </figure>
+  <p>
+    ResNet-18 的分类头占直接 MSE 求和的 77.1%，block conv1 占 17.4%。
+    DeiT-Small 的 MLP fc1 占 45.3%，Q/K/V 占 43.3%。分布决定误差源的数量和单元素强度，
+    网络拓扑决定误差在分类头、卷积、Q/K/V 或 MLP 中的放大位置。
+  </p>
+  <figure>
+    <img width="650" height="486" src="figures/distribution_drift_hotspots.png" alt="Layer drift hotspots">
+    <figcaption>图 5. ResNet-18 与 DeiT-Small 的逐层直接输出 MSE 热点。</figcaption>
+  </figure>
+
+  <h2 class="page-break">6. Low-bit ADCs</h2>
+  <p class="equation">Q(Σ<sub>t</sub>p<sub>t</sub>) ≠ Σ<sub>t</sub>Q(p<sub>t</sub>).</p>
+  <p>
+    ADC 在每个 row-tile 或 bit-plane partial sum 后转换。固定码本显式记录 step、rounding、
+    整数 code、低端饱和、高端饱和与 SQNR。量程选择按“锁定执行图与 codebook、校准静态范围、
+    目标图 QAT、加入 gain/offset/INL/read noise”的顺序完成。generic tiled graph 使用
+    mapping-normalized range；BPBS unsigned-count graph 使用 active-row 与 row partition。
+  </p>
+  <table width="100%" class="compact metrics">
+    <tr><th>模型</th><th>方法</th><th>Top-1</th><th>饱和率</th><th>Layer SQNR</th></tr>
+    <tr><td>ResNet-18</td><td>Output-QAT</td><td>66.206</td><td>0.42387%</td><td>22.73 dB</td></tr>
+    <tr><td>ResNet-18</td><td>Graph-QAT</td><td>69.212</td><td>0.36712%</td><td>21.43 dB</td></tr>
+    <tr><td>ResNet-18</td><td>RAOQ-G</td><td>0.100</td><td>26.38647%</td><td>13.39 dB</td></tr>
+    <tr><td>ResNet-18</td><td>GEC-QAT</td><td>69.004</td><td>0.36610%</td><td>21.84 dB</td></tr>
+    <tr><td>DeiT-Small</td><td>Output-QAT</td><td>69.912</td><td>0.03301%</td><td>21.84 dB</td></tr>
+    <tr><td>DeiT-Small</td><td>Graph-QAT</td><td>73.632</td><td>0.02156%</td><td>21.62 dB</td></tr>
+    <tr><td>DeiT-Small</td><td>RAOQ-G</td><td>15.444</td><td>6.74159%</td><td>19.63 dB</td></tr>
+    <tr><td>DeiT-Small</td><td>GEC-QAT</td><td>74.122</td><td>0.02192%</td><td>21.58 dB</td></tr>
+  </table>
+  <figure>
+    <img width="650" height="241" src="figures/adc_telemetry.png" alt="Low-bit ADC telemetry">
+    <figcaption>图 6. 完整验证精度、ADC 饱和率与 layer SQNR。</figcaption>
+  </figure>
+
+  <h2 class="page-break">7. CUDA/Triton 算子开发与加速</h2>
+  <figure>
+    <img width="650" height="433" src="figures/cuda_triton_architecture.png" alt="CUDA Triton operator architecture">
+    <figcaption>
+      图 7. 参考执行图、Triton/CUDA 融合、detached STE custom autograd、正确性门禁和
+      operator-level profiling 的完整工程路径。
+    </figcaption>
+  </figure>
+  <p>
+    融合 fake-quant/cubic kernel 在一次 load/store 中完成 scale、round、clip、反量化与三次响应。
+    fixed-codebook ADC kernel 同时输出量化值、整数 code、低端 mask 与高端 mask。
+    generic partial-sum 使用 row-tile 批量化；BPBS 使用 bit-plane 向量化与 exact-count 快路径。
+    custom autograd 以 hardware-exact forward 和 identity/linear surrogate backward 连接 QAT。
+  </p>
+  <h3 class="page-break">7.1 算子微基准</h3>
+  <table width="100%" class="compact">
+    <tr><th>路径</th><th>Reference</th><th>Optimized</th><th>Speedup</th><th>最大输出误差</th></tr>
+    <tr><td>Generic partial-sum + Triton ADC</td><td>1.98349 ms</td><td>0.35820 ms</td><td>5.537×</td><td>0</td></tr>
+    <tr><td>BPBS vectorized CUDA</td><td>16.66107 ms</td><td>0.67204 ms</td><td>24.792×</td><td>0</td></tr>
+    <tr><td>BPBS exact-count CUDA</td><td>25.49210 ms</td><td>0.06680 ms</td><td>381.621×</td><td>0</td></tr>
+    <tr><td>Detached STE train step</td><td>1.48652 ms</td><td>1.34683 ms</td><td>1.104×</td><td>0</td></tr>
+  </table>
+  <figure>
+    <img width="650" height="246" src="figures/cuda_triton_benchmarks.png" alt="CUDA Triton benchmarks">
+    <figcaption>图 8. 参考与优化算子的延迟及加速比。</figcaption>
+  </figure>
+  <p>
+    正确性门禁逐项比较浮点输出、整数 ADC code、上下饱和 mask、随机状态、forward 和 backward
+    梯度。下一步优化依次处理 device-side reduction、host scalar sync、partial-sum/ADC/shift-add
+    融合、block counter 遥测与 Triton autotune，并在完整训练 iteration 中分解 data loading、
+    teacher forward、GEMM、量化准备和 ADC telemetry。
+  </p>
+
+  <h2 class="page-break">8. 实验设置汇总</h2>
+  <table width="100%" class="compact">
+    <tr><th>实验组</th><th>模型与数据</th><th>计算范围</th></tr>
+    <tr><td>三次非线性与 NAT</td><td>ResNet-18、DeiT-Small；完整训练/验证</td><td>21/21 与 74/74 全路径</td></tr>
+    <tr><td>分布 profiling</td><td>ResNet-18、ResNet-50、DeiT-Small、Swin-Tiny；完整训练集</td><td>逐层权重、激活、通道与 token</td></tr>
+    <tr><td>已有模型验证</td><td>四种 Transformer 各 50,000 张；ResNet-50 为 2,048 张</td><td>clean 与 α=0.1</td></tr>
+    <tr><td>low-bit ADC</td><td>ResNet-18、DeiT-Small；50,000 张</td><td>partial-sum code、饱和率、SQNR</td></tr>
+    <tr><td>CUDA/Triton</td><td>RTX 6000 Ada</td><td>forward、backward 与 parity</td></tr>
+  </table>
+  <p>训练与评估使用软件种子 0，脚本同步记录配置、覆盖率、数据清单、环境、源码状态和文件哈希。</p>
+
+  <h2>9. 总结</h2>
+  <p>
+    全路径教师锚定 NAT 使 ResNet-18 与 DeiT-Small 的目标硬件精度达到全精度 baseline。
+    CNN 的主要特征是较低暴露率和更强范围稀释，Transformer 的主要特征是稠密暴露和较均衡范围；
+    分类头、卷积、Q/K/V 与 MLP 进一步决定误差放大位置。low-bit ADC 使用真实 partial-sum/code
+    执行图，CUDA/Triton 则在保持输出、code、饱和与梯度语义的前提下减少 kernel 与 Python 开销。
+  </p>
+
   <h2>参考文献</h2>
-  <p>H. Jia et al., “Scalable and Programmable Neural Network Inference Accelerator Based on In-Memory Computing,” IEEE JSSC, 2022.</p>
-  <p>B. Zhang, <em>Hardware-aware Training for In-memory Computing Systems</em>, Princeton University, 2025.</p>
-  <p>B. Zhang, C.-Y. Chen, and N. Verma, “Reshape and Adapt for Output Quantization (RAOQ): Quantization-aware Training for In-memory Computing Systems,” ICML, 2024.</p>
+  <p class="small">[1] H. Jia et al., “Scalable and Programmable Neural Network Inference Accelerator Based on In-Memory Computing,” IEEE JSSC, 2022.</p>
+  <p class="small">[2] B. Zhang et al., “Reshape and Adapt for Output Quantization (RAOQ),” ICML, 2024.</p>
+  <p class="small">[3] J. Buechel et al., “Analog Foundation Models,” arXiv:2505.09663, 2025.</p>
+  <p class="small">[4] P. Tillet et al., “Triton: An Intermediate Language and Compiler for Tiled Neural Network Computations,” MAPL, 2019.</p>
+  <p class="small">[5] K. He et al., “Deep Residual Learning for Image Recognition,” CVPR, 2016.</p>
+  <p class="small">[6] H. Touvron et al., “Training Data-Efficient Image Transformers and Distillation through Attention,” ICML, 2021.</p>
+  <p class="small">[7] Z. Liu et al., “Swin Transformer,” ICCV, 2021.</p>
+  <p class="small">[8] B. Jacob et al., “Quantization and Training of Neural Networks for Efficient Integer-Arithmetic-Only Inference,” CVPR, 2018.</p>
+  <p class="small">[9] S. K. Esser et al., “Learned Step Size Quantization,” ICLR, 2020.</p>
 </body>
 </html>

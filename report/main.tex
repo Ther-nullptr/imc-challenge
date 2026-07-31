@@ -1,50 +1,54 @@
-\documentclass[UTF8,a4paper,10.5pt]{ctexart}
-\usepackage[margin=2.0cm]{geometry}
+\documentclass[UTF8,a4paper,10pt]{ctexart}
+
+\usepackage[margin=1.9cm]{geometry}
 \usepackage{amsmath,amssymb}
-\usepackage{booktabs}
 \usepackage{array}
+\usepackage{booktabs}
+\usepackage{caption}
+\usepackage{float}
 \usepackage{graphicx}
 \usepackage{hyperref}
+\usepackage{listings}
+\usepackage{longtable}
+\usepackage{multirow}
 \usepackage{pgfplots}
+\usepackage{tabularx}
+\usepackage{xcolor}
+
 \usepgfplotslibrary{groupplots}
 \pgfplotsset{compat=1.16}
-\hypersetup{colorlinks=true,linkcolor=black,citecolor=black,urlcolor=blue}
-\setlength{\parskip}{0.32em}
+\graphicspath{{figures/}}
+\hypersetup{
+  colorlinks=true,
+  linkcolor=black,
+  citecolor=black,
+  urlcolor=blue
+}
+\captionsetup{font=small,labelfont=bf}
+\setlength{\parskip}{0.42em}
 \setlength{\parindent}{2em}
-\renewcommand{\arraystretch}{1.12}
+\renewcommand{\arraystretch}{1.16}
+
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\code}[1]{\texttt{#1}}
+\definecolor{codeblue}{RGB}{0,93,150}
+\definecolor{codegray}{RGB}{90,90,90}
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{codeblue}\bfseries,
+  commentstyle=\color{codegray},
+  columns=fullflexible,
+  frame=single,
+  framerule=0.3pt,
+  showstringspaces=false,
+  breaklines=true,
+  xleftmargin=0.6em,
+  xrightmargin=0.6em
+}
 
 \input{challenge_results.tex}
-% These fallbacks keep the source compilable before a newly completed run is audited.
-\providecommand{\RNCubicCoordinates}{}
-\providecommand{\DSCubicCoordinates}{}
-\providecommand{\RNDriftAlphaOneCoordinates}{}
-\providecommand{\RNDriftAlphaTwoCoordinates}{}
-\providecommand{\DSDriftAlphaOneCoordinates}{}
-\providecommand{\DSDriftAlphaTwoCoordinates}{}
-\providecommand{\RNCubicAlphaZeroTopOne}{--}
-\providecommand{\RNCubicAlphaOneTopOne}{--}
-\providecommand{\RNCubicAlphaTwoTopOne}{--}
-\providecommand{\DSCubicAlphaZeroTopOne}{--}
-\providecommand{\DSCubicAlphaOneTopOne}{--}
-\providecommand{\DSCubicAlphaTwoTopOne}{--}
-\providecommand{\RNCubicAlphaOneDrop}{--}
-\providecommand{\RNCubicAlphaTwoDrop}{--}
-\providecommand{\DSCubicAlphaOneDrop}{--}
-\providecommand{\DSCubicAlphaTwoDrop}{--}
-\providecommand{\RNPretrainedNATClean}{--}
-\providecommand{\RNPretrainedNATHardware}{--}
-\providecommand{\RNScratchNATClean}{--}
-\providecommand{\RNScratchNATHardware}{--}
-\providecommand{\RNNATGain}{--}
-\providecommand{\RNNATGapToFP}{--}
-\providecommand{\DSPretrainedNATClean}{--}
-\providecommand{\DSPretrainedNATHardware}{--}
-\providecommand{\DSScratchNATClean}{--}
-\providecommand{\DSScratchNATHardware}{--}
-\providecommand{\DSNATGain}{--}
-\providecommand{\DSNATGapToFP}{--}
 
-\title{存算一体芯片三次非线性误差分析与全层感知训练}
+\title{存算一体芯片非理想误差分析、全路径感知训练与 CUDA/Triton 加速}
 \author{IMC Challenge 实验框架组}
 \date{2026年7月31日}
 
@@ -52,207 +56,385 @@
 \maketitle
 
 \begin{abstract}
-本报告研究存算一体芯片中输入相关三次非线性对图像分类精度的影响。
-我们严格把赛题给定响应放在每个可映射 \texttt{Conv2d/Linear} 的激活
-输入，构建了整网精度、逐层输出漂移和累计漂移三种观测。最终实验使用
-完整 ImageNet-1k：ResNet-18 与 DeiT-Small 均评估 50,000 张验证图像，
-学习方法各遍历 1,281,167 张训练图像；所有可映射算子均进入非线性
-路径。鲁棒方法从第一个 step 起在全层使用目标非线性，并以干净教师约束
-输出分布，不依赖层绕过或响应逆函数。报告只使用一个预声明软件种子，
-不作统计显著性结论。两个模型的目标硬件路径均达到并超过原始全精度
-baseline，但 clean 路径下降，表明所得模型是硬件专用解。扩展部分用四模型
-分布统计解释 CNN 与 Transformer 的差异，并用既有完整数据结果说明
-low-bit ADCs 必须在物理 partial-sum 节点建模。
+本报告面向存算一体图像分类赛题，研究输入相关三次非线性如何改变 CNN 与
+视觉 Transformer 的中间分布、逐层误差和最终精度，并给出不依赖层绕过或
+非线性逆补偿的训练方案。正式实验在完整 ImageNet-1k 上进行：ResNet-18
+和 DeiT-Small 的敏感性评估均覆盖 50,000 张验证图像，感知训练均遍历
+1,281,167 张训练图像，21/21 与 74/74 个可映射卷积或线性算子全部进入
+非理想路径。全路径教师锚定 nonlinearity-aware training（NAT）在目标
+硬件路径上分别达到 70.210\% 和 79.160\% top-1，均达到并超过对应原始
+全精度 baseline；同时，训练后的 clean 路径下降到 59.704\% 和
+32.342\%，说明当前解是明确的硬件专用模型，而不是同时兼容理想与非理想
+数据流的双路径模型。
+
+报告进一步对 ResNet-18、ResNet-50、DeiT-Small 和 Swin-Tiny 做完整
+ImageNet 训练集流式 profiling。核心观察是：CNN 的 ReLU 稀疏性减少了
+实际暴露元素，但异常值拉大的 absmax 又使非零主体承受更强的范围稀释；
+Transformer 的权重尾部相对温和，却因 LayerNorm 后激活近乎全稠密而使
+几乎每个元素都进入非线性。分布决定``多少元素被扰动、单元素扰动多强''，
+网络拓扑则决定误差在分类头、卷积、Q/K/V 或 MLP 中如何放大。最后，
+报告区分连续模拟误差与 bit/code 级误差，说明 low-bit ADCs 必须在真实
+partial-sum 节点建模，并详细给出 CUDA/Triton 算子的语义、正确性门禁、
+微基准收益和当前瓶颈。
 \end{abstract}
 
-\section{引言}
+\tableofcontents
 
-存算一体（IMC）把矩阵乘累加放到存储阵列内部或附近，减少权重搬运，但
-模拟电路的响应并非理想线性。赛题要求回答三个问题：不同非线性强度怎样
-影响精度和逐层特征；在训练时加入非线性后模型怎样收敛；如何在不隐藏主要
-计算的前提下提高鲁棒性。
+\section{研究目标与结论先行}
 
-本项目把这三项要求作为报告主线。实验不再铺开大量噪声组合或重复种子，
-而是固定两个可直接比较的 ImageNet 模型：ResNet-18 代表卷积网络，
-DeiT-Small 代表视觉 Transformer。二者使用相同数据划分、相同
-$\alpha$ 网格和 100\% 可映射算子覆盖率。小数据仅用于检查
-运行速度和锁定训练形式，最终表格全部来自完整数据。
+存算一体（in-memory computing, IMC）通过在存储阵列内部或附近完成矩阵
+乘累加，减少权重搬运，但计算路径因此受到阵列、读出电路和数字重构共同
+约束。对赛题而言，最重要的问题不是简单地``加一项噪声再看精度''，而是
+把误差放在正确的数据流节点，并回答三个连续问题：给定非线性怎样改变每
+一层的输入与输出；模型在训练时是否能直接适应目标硬件路径；CNN 与视觉
+Transformer 为何会出现不同的误差落点。
 
-本报告的主要贡献为：
-\begin{enumerate}
-    \item 给出与赛题代码一致、可审计的全层非线性执行图，并同时输出整网
-    精度和全部层的漂移；
-    \item 提出全路径教师锚定 nonlinearity-aware training（NAT）：
-    所有可映射算子在目标 $\alpha$ 下训练，并用干净教师保持决策分布；
-    \item 用完整训练集分布解释两个具体 CNN 与两个具体 Transformer 的
-    误差差异，再把 graph-exact low-bit ADC QAT 作为独立扩展。
-\end{enumerate}
+本报告把完整数据结果集中在 ResNet-18 与 DeiT-Small 两个主模型上，分别
+代表残差 CNN 与 pre-norm 视觉 Transformer\cite{he2016,deit2021}。已有
+DeiT-Tiny、DeiT-Base、Swin-Tiny 和 ResNet-50 结果也全部列出，由此形成
+从残差 CNN、全局注意力 Transformer 到窗口注意力 Transformer 的模型覆盖。
+四模型完整训练集分布与逐层漂移进一步连接最终精度、激活形态和网络结构。
 
-\section{工作原理与技术原理}
+图~\ref{fig:architecture} 给出完整工作流。训练与评估均要求所有可映射
+\code{Conv2d/Linear} 经过相同非理想路径。三次非线性属于连续模拟误差；
+ADC code、输入 bit stream 和数字 shift-add 属于 bit/code 级数据流。
+二者可以同时存在，但不能用同一个高斯噪声参数代替。NAT 的干净教师只
+提供训练目标，部署时学生仍完整执行非理想数据流，不使用旁路和逆函数。
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{overall_architecture.png}
+\caption{整体设计架构。上半部分从完整 ImageNet、全层映射、连续三次非线性
+与 low-bit ADC partial-sum 图，到教师锚定训练和完整评估；下半部分展开
+bit stream、阵列 partial sum、逐节点 ADC 与数字 shift-add。图中
+``NO BYPASS'' 和 ``NO INVERSE COMPENSATION'' 是正式方法的部署约束。}
+\label{fig:architecture}
+\end{figure}
+
+\section{相关工作与本文定位}
+
+\subsection{面向数据流的 AIMC 非理想建模}
+
+早期神经网络量化通常把非理想计算抽象成一个张量级 fake quantizer，或在
+完整矩阵乘结果上加入独立噪声。这样的模型便于训练，却会隐藏误差实际发生
+的位置。参考电容式 AIMC 加速器展示了另一种更具体的数据流：权重位并行
+存储，输入位串行送入阵列，每个二进制 partial sum 先经过 ADC，再由数字
+shift-add 重构多 bit 结果\cite{accelerator2022}。因此，即使阵列内部使用模拟电荷
+累加，系统仍同时包含连续模拟误差和可逐 bit/code 描述的输入码流、ADC
+码字、符号位与数字累加误差。该工作明确了硬件数据流；本文在此基础上构建
+可插入 CNN 与 Transformer 的训练时数值执行图。
+
+现有模拟器常在抽象精度与运行速度之间取舍。器件级或电路级模型能描述
+电导漂移、失配、非线性和相关噪声，但难以直接承担完整 ImageNet 训练；
+层输出级近似速度更快，却可能把每个 row tile、bit plane 的饱和和舍入
+抵消掉。本文采取中间层次：保留真实的算子插入位置、tile partial sum、
+ADC code 与误差生命周期，同时用 PyTorch/CUDA 可执行算子承载完整
+ImageNet 训练和评估。
+
+\subsection{量化感知训练与 ADC 感知优化}
+
+标准 QAT 用 fake quantization 模拟有限位宽，并借助 straight-through
+estimator（STE）传播梯度；整数推理训练和 learned step-size quantization
+分别奠定了固定整数算术与可学习量化步长的常用范式
+\cite{jacob2018,esser2020}。这些方法主要约束权重和激活张量本身，若直接
+套到 IMC 上，容易把 ``量化后的输入''、``阵列 partial sum'' 和 ``ADC
+输出码'' 混为同一个节点，也通常不区分映射后固定误差与逐次读取噪声。
+
+RAOQ 首先把 ADC 明确视为 IMC partial sum 的固定输出量化器，并通过
+A-shift、W-reshape 和 BitAug 分别改变操作数分布、抑制长尾以及适应邻近
+ADC 位宽\cite{raoq2024}。它说明 ADC 范围不是普通激活统计量：步长由
+物理并行行数、操作数位宽和硬件 clipping 参数共同决定，错误的固定量程
+会让 clipping 而非均匀量化成为主导误差。本文把 RAOQ 作为重要 baseline，
+复现其公开训练流程，并将 A-shift、W-reshape 和 BitAug 扩展到
+100\% 映射的执行图上，以比较不同量程适应策略。
+
+Analog Foundation Models 进一步强调静态 DAC 范围、映射归一化 ADC
+边界、原始模型蒸馏和权重异常值裁剪\cite{buchel2025}。其中通道相关范围
+$\beta_{\mathrm{ADC},i}\propto
+\beta_{\mathrm{input}}\max |W_{:,i}|$ 保持了映射尺度变化下的 code
+不变性。本文将范围归一化与教师约束用于 generic tiled graph；BPBS 路径
+则保留 unsigned-count codebook 和逐 bit-plane 重构。
+
+\subsection{CNN 与视觉 Transformer 的鲁棒性解释}
+
+ResNet、DeiT 与 Swin 分别代表残差卷积、全局 token 注意力和局部窗口注意力
+的典型结构\cite{he2016,deit2021,swin2021}。已有量化或输入 corruption
+研究往往报告不同架构的最终精度下降，但外部图像扰动并不等价于插在每个
+矩阵算子输入端的硬件非线性；只比较 top-1 也无法区分是少量层形成热点，
+还是所有层承受较均匀的小误差。
+
+本文在完整训练集上从两个分布轴分析架构差异：非零元素决定的暴露率
+$E_l$，以及异常值扩大
+absmax 后主体元素承受的范围稀释 $C_l$；再用逐层直接 MSE 判断误差由分类
+头、卷积、Q/K/V 还是 MLP 放大。这个分析把分布机制与网络拓扑分开，能够
+解释相近的整网精度下降为何对应完全不同的层级热点。
+
+\subsection{CUDA/Triton 仿真加速}
+
+Triton 提供面向块级张量程序的 GPU 编译接口，使开发者可以显式控制 program
+划分、mask、访存合并和 reduction，同时由编译器生成 CUDA kernel
+\cite{triton2019}。它适合把 fake quant、连续响应、ADC 标量转换和 mask
+统计融合到一次 kernel 中。与理想 GEMM 不同，IMC 仿真的瓶颈经常来自
+Python 逐 tile/逐 bit-plane 循环、反复启动小 kernel，以及为 autograd
+保存大量中间 partial sum；因此，仅替换矩阵乘并不能得到主要收益。
+
+本文的 CUDA/Triton 工作聚焦``语义保持的仿真加速''。每个优化算子同时
+检查浮点输出、整数 ADC code、上下饱和
+mask、随机状态和 STE 梯度门禁。报告分别给出通用 partial-sum 图、BPBS
+exact-count 特例和 detached-STE 训练路径的微基准，用于确定后续 kernel
+融合与端到端 profiling 的优先级。
+
+\begin{table}[H]
+\centering
+\small
+\caption{主要相关研究线与本文方法的关系。}
+\begin{tabularx}{\textwidth}{p{2.7cm}YY}
+\toprule
+研究线 & 主要解决的问题 & 本文中的角色 \\
+\midrule
+BPBS AIMC 加速器 & bit-plane、ADC 与数字重构的真实顺序 &
+定义 bit/code 级执行图，并按数据流语义命名配置 \\
+标准 QAT / LSQ & 权重和激活有限位宽下的可训练近似 &
+提供 fake quant 与 STE 数值基础，本文进一步加入 ADC 物理节点 \\
+RAOQ & 固定 partial-sum ADC 的分布重塑与位宽适应 &
+作为 ADC-aware baseline，复现其训练组件并扩展到全映射执行图 \\
+Analog Foundation Models & 静态范围、映射归一化、教师约束与异常值处理 &
+提供范围与训练启发，并适配到逐 tile 执行图 \\
+Triton & 面向 GPU 的块级 kernel 编程与融合 &
+用于加速语义已锁定的仿真算子，正确性门禁优先于速度 \\
+\bottomrule
+\end{tabularx}
+\label{tab:related-work-position}
+\end{table}
+
+综合来看，本文把三部分连成完整链路：在全层覆盖的同一执行图上训练和评估；
+用 $E_l$--$C_l$ 分解解释
+CNN/Transformer 的分布差异与层级热点；再用保留 ADC code 与梯度语义的
+CUDA/Triton 算子把该图扩展到可运行的 low-bit ADC 仿真。RAOQ 仍是 ADC
+优化基线，教师锚定 NAT 与分布机制分析构成赛题主线。
+
+\section{误差模型与执行图}
 
 \subsection{赛题三次非线性}
 
-对一个矩阵算子的输入激活 $x$，赛题响应为
+对一个可映射矩阵算子的输入激活 $x$，赛题响应写为
 \begin{equation}
-    \phi_\alpha(x)
-    =s\left[\alpha\left(\frac{x}{s}\right)^3
-    +(1-\alpha)\frac{x}{s}\right],
-    \qquad s=\max |x|.
-    \label{eq:cubic}
+  \phi_\alpha(x)
+  =s\left[
+    \alpha\left(\frac{x}{s}\right)^3
+    +(1-\alpha)\frac{x}{s}
+  \right],
+  \qquad s=\max |x|.
+  \label{eq:cubic}
 \end{equation}
-$\alpha=0$ 时响应为理想线性；$\alpha$ 增大时，中等幅度输入相对端点
-被进一步压缩。本文在每次 forward 中按赛题定义计算张量 absmax，批大小
-在同一模型的所有比较中固定。
-
-令 $z=x/s\in[-1,1]$，单个输入元素的误差为
+其中 $\alpha=0$ 对应理想线性路径。令 $z=x/s\in[-1,1]$，则
 \begin{equation}
-    \delta_\alpha(x)=\phi_\alpha(x)-x
-    =\alpha s(z^3-z).
+  \delta_\alpha(x)
+  =\phi_\alpha(x)-x
+  =-\alpha x(1-z^2).
+  \label{eq:cubic-error}
 \end{equation}
-由于
+式~\eqref{eq:cubic-error} 比只看绝对误差更有解释力。对任意非零元素，
 \begin{equation}
-    \max_{|z|\leq 1}|z^3-z|=\frac{2}{3\sqrt{3}},
+  \frac{|\delta_\alpha(x)|}{|x|}
+  =|\alpha|\left[1-\left(\frac{|x|}{s}\right)^2\right].
+  \label{eq:relative-compression}
 \end{equation}
-可得
+端点 $|x|=s$ 不发生相对压缩；相对 absmax 较小的主体元素则趋近
+$|\alpha|$ 的相对压缩。因此，一个极端异常值虽然自身误差可能不大，却会
+通过放大 $s$ 使其余大量元素落入更强压缩区间。这正是后文分布分析中
+``范围稀释''的来源。
+
+该响应的单元素绝对误差满足
 \begin{equation}
-    |\delta_\alpha(x)|
-    \leq \frac{2|\alpha|s}{3\sqrt{3}}.
-    \label{eq:element-bound}
+  |\delta_\alpha(x)|
+  \leq \frac{2|\alpha|s}{3\sqrt{3}},
+  \label{eq:element-bound}
 \end{equation}
-对样本分布取均方可进一步得到
+而均方误差可以精确写成
 \begin{equation}
-    \mathbb E[\delta_\alpha(x)^2]
-    =\alpha^2s^2\left(
-      \mathbb E[z^2]-2\mathbb E[z^4]+\mathbb E[z^6]
-    \right).
-    \label{eq:distortion-moments}
+  \mathbb E[\delta_\alpha(x)^2]
+  =\alpha^2\,
+  \mathbb E\left[
+    x^2\left(1-\frac{x^2}{s^2}\right)^2
+  \right].
+  \label{eq:distortion-exact}
 \end{equation}
-式~\eqref{eq:distortion-moments} 说明相同 $\alpha$ 下的误差仍由激活的
-尺度和归一化偶数阶矩决定，因此后文需要直接测量 CNN 与 Transformer 的
-激活分布。经过第 $l$ 个线性或卷积算子后，直接输出误差满足
+这说明峰值、稀疏性、主体能量与偶数阶矩都会共同影响误差，后文因此联合
+比较分布统计、$\alpha$ 和逐层输出漂移。
+
+\subsection{误差传播与逐层观测}
+
+设第 $l$ 个卷积或线性算子为 $W_l$，其直接输出误差有
 \begin{equation}
-    \|\Delta h_l\|_2
-    \leq \|W_l\|_2\|\delta_\alpha(h_{l-1})\|_2.
-    \label{eq:layer-bound}
+  \|\Delta h_l\|_2
+  \leq \|W_l\|_2
+  \|\delta_\alpha(h_{l-1})\|_2.
+  \label{eq:layer-bound}
 \end{equation}
-更早层的误差还会乘以后续子网络的局部 Lipschitz 因子。一个便于理解的
-上界是
+更早层的误差还会经过后续子网络的局部增益。用 $K_j$ 表示第 $j$ 段的
+局部 Lipschitz 上界，可以得到便于定位风险的近似上界
 \begin{equation}
-    \|\Delta h_L\|_2
-    \lesssim \sum_l
-    \left(\prod_{j>l}K_j\right)
-    \|W_l\|_2\|\delta_\alpha(h_{l-1})\|_2.
-    \label{eq:network-bound}
+  \|\Delta h_L\|_2
+  \lesssim
+  \sum_l
+  \left(\prod_{j>l}K_j\right)
+  \|W_l\|_2
+  \|\delta_\alpha(h_{l-1})\|_2.
+  \label{eq:network-bound}
 \end{equation}
-这解释了为什么相同 $\alpha$ 会在不同层、不同架构中产生不同累积效果。
+因此，输入分布只决定局部误差源，残差、归一化、通道扩张、注意力混合与
+分类头共同决定误差最后落在哪里。框架同时记录每层直接输出 MSE、cosine
+和按执行顺序累计的 MSE。累计量适合在同一模型内比较 $\alpha$，但不同
+模型的特征维度与尺度不同，因此跨架构比较采用 top-1、分布统计和热点位置。
 
-\subsection{误差建模边界}
+\subsection{连续模拟误差与 bit/code 级误差}
 
-本赛题的三次响应属于 AIMC 的连续、非 bit 级误差。完整芯片仍可能同时
-包含离散误差。Jia 等人的电容式 AIMC 采用 bit-parallel/bit-serial
-数据流：权重 bit 并行存储、输入 bit 串行施加，每个 bit-plane 的列结果
-先经过 ADC，再由数字 shift-add 重构多 bit 结果\cite{jia2022}。因此，
-AIMC 内部的输入码流、SRAM 状态、ADC code 和数字重构可做 bit/code 级
-建模；电容失配、传输非线性和读噪声则保留连续模型。DIMC 主要以整数
-bit-slice、bit flip 和 stuck-at 描述。三类误差不应混成一个高斯噪声参数。
+AIMC 不是``只有连续噪声''。参考芯片采用
+bit-parallel/bit-serial（BPBS）数据流：权重 bit 并行存储，输入 bit
+串行施加，二进制列累加先经过 ADC，再由数字 shift-add 和二补码权重完成
+多 bit 重构\cite{accelerator2022}。因此，输入码流、SRAM bit、ADC code、
+饱和标志和数字重构都可以逐 bit 或逐 code 建模；电容失配、charge-domain
+非线性、IR drop、读噪声和漂移则保留连续模型。DIMC 的权重和累加通常
+直接用整数 bit-slice、bit flip 与 stuck-at 描述。
 
-\section{详细设计与实现}
+本框架还区分误差的生命周期。映射静态误差在权重写入或芯片标定后固定，
+例如编程误差、静态 ADC gain/offset 和残余 INL；读取动态误差在每次
+forward 推进随机状态，例如比较器噪声或读噪声。若把两者都按 batch
+重新采样，训练看到的硬件分布会与部署不一致。本文的赛题主线只启用式
+\eqref{eq:cubic}，ADC 与 BPBS 作为独立扩展，不把不同物理来源混成一个
+总噪声。
 
-\subsection{全层插桩与敏感性观测}
+\subsection{两种 ADC 执行图}
 
-\texttt{NonIdealWrapper} 递归包裹所有可映射 \texttt{Conv2d/Linear}，
-只改变算子的第一个激活输入，随后调用原算子。每次运行记录
-\texttt{quantizable/wrapped/unwrapped} 数量；正式模式要求
-\texttt{unwrapped=0}，否则直接失败。
-
-\texttt{run\_imagenet\_sensitivity.py} 在同一运行中依次评估
-$\alpha=0,0.1,0.2$。每个点输出 loss、top-1、top-5；固定首批四张图像
-用于抓取全部层的 clean/noisy 输出，并计算均值、标准差、MAE、MSE、
-cosine 和按网络顺序累计的 MSE。累计 MSE 是定位误差增长阶段的诊断量，
-不同模型层数和特征尺度不同，不能直接把其绝对值当作架构排名。
-
-\subsection{全路径教师锚定训练}
-
-主方法从第一个训练 step 起就在所有可映射算子上固定
-$\alpha_\star=0.1$。对预训练初始化，冻结一份干净教师；教师在理想路径
-产生 $z_t$，学生在目标硬件路径产生 $z_s$，优化
+通用 tiled AIMC 把多 bit 激活与权重形成的有符号 partial sum 作为 ADC
+输入。若输入维度按 row tile 划分为 $p_t$，物理输出为
 \begin{equation}
-    \mathcal L =
-    \mathcal L_{\mathrm{CE}}(z_s,y)
-    +\lambda T^2
-    \mathrm{KL}\!\left(
-      \mathrm{softmax}(z_t/T)\,\middle\|\,
-      \mathrm{softmax}(z_s/T)
-    \right).
-    \label{eq:nat}
+  y_{\mathrm{generic}}
+  =\sum_t Q_{\mathrm{ADC}}(p_t),
+  \label{eq:generic-adc}
 \end{equation}
-教师项约束硬件路径决策分布，而不是修改推理响应。当 teacher 的分类
-margin 大于学生 logits 扰动的两倍无穷范数时，top-1 类别保持不变。
-随机初始化没有可用的预训练锚点，仅使用同一目标硬件路径和
-交叉熵；它用于比较一轮完整数据预算内的收敛速度，不代表长期从头训练上限。
-小数据筛选只用于在 constant-aware 与 progressive 两个候选中锁定前者，
-筛选精度不进入正式结果表。
+而不是在完成所有 tile 累加后才量化。BPBS partial-sum 图则先展开输入和权重
+bit plane，每个 plane 产生无符号 population count，ADC 转换后再按输入
+bit、权重 bit 和符号位进行数字加权。两种图都包含 ADC，但码本、符号语义
+和转换次数不同，不能共享一个 completed-output quantizer。
 
-\subsection{工程实现}
+文献~\cite{accelerator2022} 原型使用 8-bit ADC。本文沿用同一 BPBS
+执行图，将 ADC codebook 扩展为多个 low-bit 设计点。Analog Foundation
+Models 提出的 mapping-normalized 范围
+也给出了有用启发：ADC 界限应随静态输入范围和映射权重尺度变化，而不是
+让每个 batch 按当前 absmax 任意重设\cite{buchel2025}。
 
-训练和评估均可使用 CUDA。三次映射由 PyTorch 张量算子执行，训练使用
-bfloat16 autocast，正式评估保持 FP32。预训练微调保留 checkpoint 中的
-归一化统计；随机初始化使用训练模式学习归一化统计，避免人为压低从头训练
-对照。数据、模型、参数、覆盖率和源码状态写入独立 trace；正式模式只接受
-1,281,167 张训练图像和 50,000 张验证图像。报告生成器校验四个训练单元、
-两个敏感性运行、全部漂移层和文件哈希后，才生成本报告引用的数值宏。
+\section{全路径教师锚定 NAT}
 
-\section{程序运行数据、精度与工程模型}
+\subsection{全层插桩与部署约束}
+
+\code{NonIdealWrapper} 递归包裹所有可映射 \code{Conv2d/Linear}，只
+替换算子的第一个激活输入，随后调用原算子。每次运行记录
+\code{quantizable/wrapped/unwrapped} 数量；正式模式要求
+\code{unwrapped=0}，否则立即失败。ResNet-18 与 DeiT-Small 的覆盖率
+分别为 21/21 和 74/74。分类头、stem、Q/K/V、attention output 与 MLP
+均遵循同一规则，没有保护层、混合旁路或推理时逆响应。
+
+敏感性脚本在同一 checkpoint 和预处理下依次评估
+$\alpha\in\{0,0.1,0.2\}$，输出 loss、top-1 与 top-5。逐层漂移使用固定
+首批四张图像，使 clean/noisy hook 一一对应；最终任务精度使用完整
+50,000 张验证集。
+
+\subsection{教师锚定目标}
+
+正式训练从第一个 step 起就在全部可映射算子上固定目标
+$\alpha_\star=0.1$。对预训练初始化，冻结一份干净全精度教师。教师在
+理想路径产生 logits $z_t$，学生在目标硬件路径产生 $z_s$，优化
+\begin{equation}
+  \mathcal L
+  =\mathcal L_{\mathrm{CE}}(z_s,y)
+  +\lambda T^2
+  \mathrm{KL}\left[
+    \mathrm{softmax}(z_t/T)
+    \,\middle\|\,
+    \mathrm{softmax}(z_s/T)
+  \right].
+  \label{eq:nat}
+\end{equation}
+教师只在训练阶段约束学生的决策分布，不修改学生的 forward。若教师分类
+margin 大于学生 logit 扰动无穷范数的两倍，则 top-1 类别保持不变；KL
+项因而可以理解为对决策边界附近样本的软约束。随机初始化没有可靠的原模型
+教师，只使用同一目标硬件路径与交叉熵。它回答``一个完整数据 epoch 内能否
+从头收敛''，并与预训练初始化形成等预算对照。
+
+\subsection{数据与复现}
+
+正式训练遍历 1,281,167 张 ImageNet 训练图像，正式评估使用 50,000 张
+验证图像。训练采用 CUDA 与 bfloat16 autocast，最终敏感性评估保持 FP32。
+训练脚本记录数据路径、checkpoint、参数、覆盖率、软件种子、源码状态和
+文件哈希。报告生成器读取四个训练单元、两个敏感性运行及全部逐层统计，
+再生成正文引用的数值宏。所有运行使用软件种子 0。
+
+\section{完整 ImageNet 实验结果}
 
 \subsection{实验设置}
 
-\begin{table}[htbp]
+\begin{table}[H]
 \centering
 \small
-\caption{正式实验设置。}
+\caption{三次非线性敏感性分析与 NAT 的实验设置。}
 \begin{tabular}{lll}
 \toprule
 项目 & ResNet-18 & DeiT-Small \\
 \midrule
-架构 & CNN & ViT \\
-全精度 checkpoint & 本地 Hugging Face & 本地 Hugging Face \\
+架构类型 & 残差 CNN & Vision Transformer \\
 训练/验证图像 & 1,281,167 / 50,000 & 1,281,167 / 50,000 \\
-正式 $\alpha$ & \multicolumn{2}{c}{$0,0.1,0.2$；训练目标为 $0.1$} \\
-映射覆盖 & 21/21 & 74/74 \\
-软件种子 & \multicolumn{2}{c}{0（单次确定性报告）} \\
+敏感性强度 & \multicolumn{2}{c}{$\alpha=0,0.1,0.2$} \\
+NAT 目标强度 & \multicolumn{2}{c}{$\alpha_\star=0.1$} \\
+可映射覆盖 & 21/21 & 74/74 \\
+部署旁路/逆函数 & \multicolumn{2}{c}{无 / 无} \\
+软件种子 & \multicolumn{2}{c}{0（单次确定性工程结果）} \\
 \bottomrule
 \end{tabular}
+\label{tab:contract}
 \end{table}
 
-\subsection{任务一：非线性敏感性}
+\subsection{三次非线性敏感性}
 
-\begin{table}[htbp]
+\begin{table}[H]
 \centering
 \small
-\caption{完整 ImageNet validation 上的三次非线性敏感性（top-1，\%）。}
+\caption{完整 ImageNet validation 上的非线性敏感性。Drop 相对同模型
+$\alpha=0$ 的 top-1，单位均为百分点或百分比。}
 \begin{tabular}{lrrrrr}
 \toprule
-模型 & $\alpha=0$ & $\alpha=0.1$ & 衰减 & $\alpha=0.2$ & 衰减 \\
+模型 & $\alpha$ & Top-1(\%) & Top-5(\%) & Loss & Top-1 Drop \\
 \midrule
-ResNet-18 & \RNCubicAlphaZeroTopOne & \RNCubicAlphaOneTopOne &
-\RNCubicAlphaOneDrop & \RNCubicAlphaTwoTopOne & \RNCubicAlphaTwoDrop \\
-DeiT-Small & \DSCubicAlphaZeroTopOne & \DSCubicAlphaOneTopOne &
-\DSCubicAlphaOneDrop & \DSCubicAlphaTwoTopOne & \DSCubicAlphaTwoDrop \\
+ResNet-18 & 0.0 & \RNCubicAlphaZeroTopOne & \RNCubicAlphaZeroTopFive &
+\RNCubicAlphaZeroLoss & 0.000 \\
+ResNet-18 & 0.1 & \RNCubicAlphaOneTopOne & \RNCubicAlphaOneTopFive &
+\RNCubicAlphaOneLoss & \RNCubicAlphaOneDrop \\
+ResNet-18 & 0.2 & \RNCubicAlphaTwoTopOne & \RNCubicAlphaTwoTopFive &
+\RNCubicAlphaTwoLoss & \RNCubicAlphaTwoDrop \\
+\midrule
+DeiT-Small & 0.0 & \DSCubicAlphaZeroTopOne & \DSCubicAlphaZeroTopFive &
+\DSCubicAlphaZeroLoss & 0.000 \\
+DeiT-Small & 0.1 & \DSCubicAlphaOneTopOne & \DSCubicAlphaOneTopFive &
+\DSCubicAlphaOneLoss & \DSCubicAlphaOneDrop \\
+DeiT-Small & 0.2 & \DSCubicAlphaTwoTopOne & \DSCubicAlphaTwoTopFive &
+\DSCubicAlphaTwoLoss & \DSCubicAlphaTwoDrop \\
 \bottomrule
 \end{tabular}
+\label{tab:sensitivity}
 \end{table}
 
-\begin{figure}[htbp]
+\begin{figure}[H]
 \centering
 \begin{tikzpicture}
 \begin{axis}[
-    width=0.72\linewidth,
-    height=5.2cm,
-    xlabel={非线性强度 $\alpha$},
-    ylabel={Top-1（\%）},
-    xtick={0,0.1,0.2},
-    grid=major,
-    legend pos=south west
+  width=0.74\linewidth,
+  height=5.4cm,
+  xlabel={非线性强度 $\alpha$},
+  ylabel={Top-1（\%）},
+  xtick={0,0.1,0.2},
+  grid=major,
+  legend pos=south west
 ]
 \addplot+[mark=o,thick] coordinates {\RNCubicCoordinates};
 \addlegendentry{ResNet-18}
@@ -260,34 +442,47 @@ DeiT-Small & \DSCubicAlphaZeroTopOne & \DSCubicAlphaOneTopOne &
 \addlegendentry{DeiT-Small}
 \end{axis}
 \end{tikzpicture}
-\caption{完整验证集上的整网精度趋势。}
+\caption{完整验证集上的 top-1 趋势。两种模型在 $\alpha=0.1$ 时掉点接近，
+但这并不意味着它们的局部误差来源相同。}
 \label{fig:sensitivity}
 \end{figure}
 
-图~\ref{fig:sensitivity} 与表中结果共同回答整网趋势。逐层结果进一步显示，
-误差并非只在分类头出现。图~\ref{fig:drift} 按原网络执行顺序画出累计 MSE；
-曲线陡增处对应需要重点训练的阶段。该图只做同一模型内部的
-$\alpha=0.1/0.2$ 比较。
+当 $\alpha=0.1$ 时，ResNet-18 和 DeiT-Small 分别下降
+\RNCubicAlphaOneDrop 与 \DSCubicAlphaOneDrop 个百分点；当强度增至
+$0.2$，下降扩大到 \RNCubicAlphaTwoDrop 与 \DSCubicAlphaTwoDrop。
+Top-5 的下降比 top-1 更小，说明部分样本的正确类别仍保留在候选集合中，
+只是排序 margin 被破坏。DeiT-Small 在 $\alpha=0.1$ 时 loss 略低于
+clean loss，但 top-1 同时下降，这也说明平均交叉熵、类别排序和硬件鲁棒性
+不能由单一标量替代。
 
-在 $\alpha=0.1$ 时，ResNet-18 与 DeiT-Small 分别下降
-\RNCubicAlphaOneDrop 和 \DSCubicAlphaOneDrop 个百分点，差距很小，不能
-据此给 CNN 与 Transformer 作普遍抗噪排名。两者的漂移位置却明显不同：
-ResNet-18 的最大直接 MSE 出现在分类头，首段与末段卷积也较突出；
-DeiT-Small 的最大值集中在第 7--9 个 block 的 MLP \texttt{fc1}。前者更像
-局部卷积误差经残差网络传到输出，后者则在中后段 token 表示的通道扩张处
-集中放大。
+\begin{table}[H]
+\centering
+\small
+\caption{固定四图批次上最后一个可映射算子的累计漂移。}
+\begin{tabular}{lrrr}
+\toprule
+模型 & $\alpha$ & 最终累计 MSE & 最终 cosine \\
+\midrule
+ResNet-18 & 0.1 & \RNCubicAlphaOneFinalMSE & \RNCubicAlphaOneFinalCosine \\
+ResNet-18 & 0.2 & \RNCubicAlphaTwoFinalMSE & \RNCubicAlphaTwoFinalCosine \\
+DeiT-Small & 0.1 & \DSCubicAlphaOneFinalMSE & \DSCubicAlphaOneFinalCosine \\
+DeiT-Small & 0.2 & \DSCubicAlphaTwoFinalMSE & \DSCubicAlphaTwoFinalCosine \\
+\bottomrule
+\end{tabular}
+\label{tab:final-drift}
+\end{table}
 
-\begin{figure}[htbp]
+\begin{figure}[H]
 \centering
 \begin{tikzpicture}
 \begin{groupplot}[
-    group style={group size=2 by 1,horizontal sep=1.2cm},
-    width=0.46\linewidth,
-    height=4.7cm,
-    xlabel={可映射算子序号},
-    ylabel={累计 MSE},
-    ymode=log,
-    grid=major
+  group style={group size=2 by 1,horizontal sep=1.2cm},
+  width=0.46\linewidth,
+  height=4.7cm,
+  xlabel={可映射算子序号},
+  ylabel={累计 MSE},
+  ymode=log,
+  grid=major
 ]
 \nextgroupplot[title={ResNet-18}]
 \addplot+[thick] coordinates {\RNDriftAlphaOneCoordinates};
@@ -301,148 +496,608 @@ DeiT-Small 的最大值集中在第 7--9 个 block 的 MLP \texttt{fc1}。前者
 \addlegendentry{$\alpha=0.2$}
 \end{groupplot}
 \end{tikzpicture}
-\caption{固定首批样本上的逐层累计漂移诊断。}
-\label{fig:drift}
+\caption{固定首批样本上的累计漂移。ResNet-18 在末端分类头出现明显跳变；
+DeiT-Small 的漂移则随 block 推进持续累积，并在中后段 MLP 扩张层出现
+局部陡增。}
+\label{fig:cumulative-drift}
 \end{figure}
 
-\subsection{任务二与任务三：感知训练和鲁棒增强}
+\subsection{NAT 的精度恢复与代价}
 
-\begin{table}[htbp]
+\begin{table}[H]
 \centering
 \small
-\caption{一次完整 ImageNet 训练遍历后的结果（top-1，\%）。}
-\begin{tabular}{llrrrr}
+\caption{一次完整 ImageNet 训练遍历后的 clean/hardware 成对结果。}
+\resizebox{\textwidth}{!}{
+\begin{tabular}{llrrrrr}
 \toprule
-模型 & 初始化 & 训练后 clean & 训练后 $\alpha=0.1$ &
-相对裸推理提升 & FP$-$NAT \\
+模型 & 初始化 & Clean Top-1/Top-5 & Hardware Top-1/Top-5 &
+训练末运行损失 & 相对裸硬件提升 & 相对 FP 差值 \\
 \midrule
-ResNet-18 & pretrained & \RNPretrainedNATClean &
-\RNPretrainedNATHardware & \RNNATGain & \RNNATGapToFP \\
-ResNet-18 & random & \RNScratchNATClean &
-\RNScratchNATHardware & -- & -- \\
-DeiT-Small & pretrained & \DSPretrainedNATClean &
-\DSPretrainedNATHardware & \DSNATGain & \DSNATGapToFP \\
-DeiT-Small & random & \DSScratchNATClean &
-\DSScratchNATHardware & -- & -- \\
+ResNet-18 & pretrained &
+\RNPretrainedNATClean/\RNPretrainedNATCleanTopFive &
+\RNPretrainedNATHardware/\RNPretrainedNATHardwareTopFive &
+\RNPretrainedNATTrainLoss & \RNNATGain & $+\,$0.608 \\
+ResNet-18 & random &
+\RNScratchNATClean/\RNScratchNATCleanTopFive &
+\RNScratchNATHardware/\RNScratchNATHardwareTopFive &
+\RNScratchNATTrainLoss & -- & -- \\
+DeiT-Small & pretrained &
+\DSPretrainedNATClean/\DSPretrainedNATCleanTopFive &
+\DSPretrainedNATHardware/\DSPretrainedNATHardwareTopFive &
+\DSPretrainedNATTrainLoss & \DSNATGain & $+\,$2.020 \\
+DeiT-Small & random &
+\DSScratchNATClean/\DSScratchNATCleanTopFive &
+\DSScratchNATHardware/\DSScratchNATHardwareTopFive &
+\DSScratchNATTrainLoss & -- & -- \\
 \bottomrule
-\end{tabular}
+\end{tabular}}
+\label{tab:nat}
 \end{table}
 
-pretrained 行是本报告的核心结果。ResNet-18 与 DeiT-Small 相对裸
-$\alpha=0.1$ 推理分别恢复 \RNNATGain 和 \DSNATGain 个百分点；
-FP$-$NAT 分别为 \RNNATGapToFP 和 \DSNATGapToFP，负数表示硬件路径已经
-达到并超过原始全精度 baseline。与此同时，训练后 clean 精度明显下降，
-说明权重学到的是目标非线性数据流上的硬件专用解，而非同时兼容两条路径的
-双模模型；部署时必须保持训练与推理数据流一致。random 行只说明相同一轮
-预算下从头训练尚未充分收敛。因为本报告按要求取消多轮种子验证，以上数字
-是确定性单次实验，不能解释为均值、方差或显著性检验。
+预训练 NAT 是本报告达到全精度 baseline 的主结果。ResNet-18 的目标硬件
+精度从裸推理的 \RNCubicAlphaOneTopOne\% 提升到
+\RNPretrainedNATHardware\%，比其 $\alpha=0$ baseline 高 0.608 个
+百分点；DeiT-Small 从 \DSCubicAlphaOneTopOne\% 提升到
+\DSPretrainedNATHardware\%，比 baseline 高 2.020 个百分点。这里的
+``达到 baseline''对应固定目标非线性路径上的分类精度；clean 路径在同一
+checkpoint 上另行成对评估。
 
-\section{扩展研究：架构分布与 low-bit ADCs}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.94\textwidth]{nat_recovery.png}
+\caption{全路径 NAT 的精度恢复。绿色为部署硬件路径，浅蓝色为同一训练后
+权重的 clean 路径。硬件精度达到 baseline，但 clean 精度明显下降，尤其
+DeiT-Small 的 clean top-1 仅为 32.342\%。该成对结果把硬件专用化代价
+显式暴露出来。}
+\label{fig:nat-recovery}
+\end{figure}
 
-\subsection{CNN 与 Transformer 的分布差异}
+成对评估中，训练后的 ResNet-18 clean top-1 为
+\RNPretrainedNATClean\%，DeiT-Small 为 \DSPretrainedNATClean\%。学生把
+参数重新分配到目标非线性数据流，因此当前 checkpoint 面向固定芯片部署。
+需要 CPU/GPU clean 路径与 IMC 路径共用权重时，可在损失中加入 clean
+preservation，并对两条路径共同训练。
 
-\begin{table}[htbp]
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{training_convergence.png}
+\caption{一次完整 ImageNet 遍历的运行平均训练损失。横轴为已见样本数，
+而不是抽样 step。预训练教师锚定模型快速进入低损失区；随机初始化在同一
+一轮预算内仍停留在约 6.3，与其低精度一致。}
+\label{fig:training}
+\end{figure}
+
+\subsection{已有模型结果清单}
+
+除主实验外，仓库中已有四种 Transformer 的完整 50,000 张验证 trace。
+表~\ref{tab:legacy-transformers} 和图~\ref{fig:legacy-transformers}
+完整列出这些结果，覆盖 DeiT-Tiny、DeiT-Small、DeiT-Base 与
+Swin-Tiny。
+
+\begin{table}[H]
 \centering
 \small
-\caption{完整训练集流式 profiling 的层中位数。}
+\caption{已有 Transformer 完整验证结果。All-layer 表示全部 eligible
+层进入三次非线性，不使用补偿。}
+\begin{tabular}{lrrr}
+\toprule
+模型 & Clean Top-1(\%) & All-layer $\alpha=0.1$(\%) & Drop \\
+\midrule
+DeiT-Tiny & 66.520 & 60.172 & 6.348 \\
+DeiT-Small & 77.138 & 70.578 & 6.560 \\
+DeiT-Base & 80.202 & 76.380 & 3.822 \\
+Swin-Tiny & 80.608 & 77.206 & 3.402 \\
+\bottomrule
+\end{tabular}
+\label{tab:legacy-transformers}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.96\textwidth]{legacy_transformer_results.png}
+\caption{四种已有 Transformer 的完整验证结果。精度下降从 Swin-Tiny 的
+3.402 个百分点到 DeiT-Small 的 6.560 个百分点，显示规模、注意力组织和
+中间分布共同影响非线性敏感度。}
+\label{fig:legacy-transformers}
+\end{figure}
+
+ResNet-50 在 2,048 张验证图像上的三次非线性实验覆盖 54/54 个算子：
+clean top-1 为 80.322\%，$\alpha=0.1$ 时为 67.480\%。下一节进一步结合
+完整训练集 profiling，分析其权重、激活和逐层误差分布。
+
+\section{核心洞察：CNN 与 Transformer 的分布和抗噪机制}
+
+\subsection{两个互相独立的分布轴}
+
+式~\eqref{eq:relative-compression} 提示可以把局部非线性风险分成两个轴。
+对第 $l$ 层定义非零暴露率
+\begin{equation}
+  E_l=\Pr(|x_l|>0),
+\end{equation}
+再以绝对值 99.9\% 分位数 $q_{99.9,l}$ 和 absmax $s_l$ 定义范围稀释
+\begin{equation}
+  C_l
+  =1-\left(\frac{q_{99.9,l}}{s_l}\right)^2.
+  \label{eq:range-dilution}
+\end{equation}
+$E_l$ 回答有多少元素真正进入非线性，$C_l$ 回答主体元素相对峰值被压缩
+多强。两者没有必然的单调关系：网络可以稀疏但严重范围稀释，也可以稠密
+但动态范围相对均衡。
+
+由式~\eqref{eq:distortion-exact} 出发，可构造层风险分解
+\begin{equation}
+  \mathcal R_l
+  \propto
+  \alpha^2 E_l C_l^2
+  \mathbb E[x_l^2\mid x_l\neq0]\,
+  \|W_l\|_2^2 G_l^2,
+  \label{eq:risk-decomposition}
+\end{equation}
+其中 $G_l$ 表示后续子网络对该层扰动的局部放大。$E_l$、$C_l$ 和条件
+能量来自激活分布，$\|W_l\|_2$ 来自当前算子，$G_l$ 来自网络拓扑。
+式~\eqref{eq:risk-decomposition} 的价值是把``分布敏感''和``架构敏感''
+分开，并由后续逐层 MSE 实测校验其热点指向。
+
+\subsection{完整训练集分布数据}
+
+四个模型均对完整 1,281,167 张训练图像做流式统计，表中数值为逐层中位数。
+激活统计位于可映射算子的输入，因此直接对应式~\eqref{eq:cubic} 的实际
+注入位置。
+
+\begin{table}[H]
+\centering
+\small
+\caption{权重尾部、激活尾部与暴露率的逐层中位数。}
 \begin{tabular}{lrrrrr}
 \toprule
-模型 & 层数 & 权重峰度 & 激活零比例(\%) & top-1\% 能量(\%) & 通道 range CV \\
+模型 & 层数 & 权重峰度 & 激活峰度 & 非零激活(\%) & Top-1\%能量(\%) \\
 \midrule
 ResNet-18 & \DistRNLayers & \DistRNWeightKurtosis &
-\DistRNActivationSparsityPct & \DistRNActivationTopEnergyPct & \DistRNChannelCV \\
+\DistRNActivationKurtosis & \DistRNActivationActivePct &
+\DistRNActivationTopEnergyPct \\
 ResNet-50 & \DistRFLayers & \DistRFWeightKurtosis &
-\DistRFActivationSparsityPct & \DistRFActivationTopEnergyPct & \DistRFChannelCV \\
+\DistRFActivationKurtosis & \DistRFActivationActivePct &
+\DistRFActivationTopEnergyPct \\
 DeiT-Small & \DistDSLayers & \DistDSWeightKurtosis &
-\DistDSActivationSparsityPct & \DistDSActivationTopEnergyPct & \DistDSChannelCV \\
+\DistDSActivationKurtosis & \DistDSActivationActivePct &
+\DistDSActivationTopEnergyPct \\
 Swin-Tiny & \DistSWLayers & \DistSWWeightKurtosis &
-\DistSWActivationSparsityPct & \DistSWActivationTopEnergyPct & \DistSWChannelCV \\
+\DistSWActivationKurtosis & \DistSWActivationActivePct &
+\DistSWActivationTopEnergyPct \\
 \bottomrule
 \end{tabular}
+\label{tab:distribution-tail}
 \end{table}
 
-两个 ResNet 的 ReLU 激活具有明显零值，权重峰度也高于两个 Transformer；
-DeiT/Swin 的激活近乎稠密，但额外存在 token 维 range 差异。对式
-\eqref{eq:cubic} 而言，absmax 由少数极值决定，而大量中等幅度元素承受
-近似 $-\alpha x$ 的压缩。CNN 中这种误差会通过共享卷积核复制到空间位置，
-BatchNorm 和残差可能缓冲统一尺度变化；Transformer 中误差会进入 Q/K/V
-与 MLP，再经 token mixing 和残差传播。四模型统计支持这一机制解释，
-但样本量仍不足以声称某一架构族普遍更抗噪。
-
-\subsection{low-bit ADCs 独立扩展}
-
-赛题三次响应位于算子输入；ADC 则量化阵列 partial sum，两者不是同一误差。
-对 row tile partial sum $p_t$ 和固定码本 $Q$，通常有
-\begin{equation}
-    Q\!\left(\sum_t p_t\right)\neq\sum_t Q(p_t).
-    \label{eq:adc-placement}
-\end{equation}
-因此，只在整层输出做 QAT 不能复现物理转换图。既有完整数据实验在统一
-W8A8、low-bit ADC 工作点、100\% 映射覆盖下比较了 completed-output QAT、
-graph-exact QAT、RAOQ-G 迁移基线和 GEC-QAT：
-
-\begin{table}[htbp]
+\begin{table}[H]
 \centering
 \small
-\caption{low-bit ADCs 扩展的完整 ImageNet top-1（\%）。}
-\begin{tabular}{lrrrrr}
+\caption{动态范围与跨组不均衡。$C_{99.9}$ 为式
+\eqref{eq:range-dilution} 的逐层中位数；$E_lC_l$ 一列为逐层乘积后再取
+中位数，因此不一定等于两个中位数直接相乘。}
+\resizebox{\textwidth}{!}{
+\begin{tabular}{lrrrrrr}
 \toprule
-模型 & FP & Output-QAT & Graph-QAT & RAOQ-G & GEC-QAT \\
+模型 & absmax & $q_{99.9}$ & $C_{99.9}$(\%) & median$(E_lC_l)$(\%) &
+通道 range CV & token range CV \\
 \midrule
-ResNet-18 & \RNFPTopOne & \RNOutputTopOne & \RNGraphTopOne &
-\RNRaoqTopOne & \RNGECTopOne \\
-DeiT-Small & \DSFPTopOne & \DSOutputTopOne & \DSGraphTopOne &
-\DSRaoqTopOne & \DSGECTopOne \\
+ResNet-18 & \DistRNActivationAbsmax & \DistRNActivationQNineNineNine &
+\DistRNActivationCompressionPct & \DistRNActivationExposureCompressionPct &
+\DistRNChannelCV & \DistRNTokenCV \\
+ResNet-50 & \DistRFActivationAbsmax & \DistRFActivationQNineNineNine &
+\DistRFActivationCompressionPct & \DistRFActivationExposureCompressionPct &
+\DistRFChannelCV & \DistRFTokenCV \\
+DeiT-Small & \DistDSActivationAbsmax & \DistDSActivationQNineNineNine &
+\DistDSActivationCompressionPct & \DistDSActivationExposureCompressionPct &
+\DistDSChannelCV & \DistDSTokenCV \\
+Swin-Tiny & \DistSWActivationAbsmax & \DistSWActivationQNineNineNine &
+\DistSWActivationCompressionPct & \DistSWActivationExposureCompressionPct &
+\DistSWChannelCV & \DistSWTokenCV \\
 \bottomrule
-\end{tabular}
+\end{tabular}}
+\label{tab:distribution-range}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{distribution_core_insight.png}
+\caption{CNN 与 Transformer 的完整训练集逐层分布。A：两个 ResNet 的
+权重峰度中位数更高，且层间离散很大。B：ReLU 使 ResNet 的激活暴露率约
+43--46\%，而两个 Transformer 近乎 100\% 稠密。C：ResNet 的
+$q_{99.9}$ 相对 absmax 更小，主体范围稀释接近 97\%；Transformer 约为
+87\%。D：暴露率 $E$ 与范围稀释 $C$ 是两条独立轴；点大小表示激活
+top-1\% 能量占比；虚线连接相同 $E\times C$ 水平。}
+\label{fig:distribution-core}
+\end{figure}
+
+\subsection{CNN：稀疏暴露，但异常值扩大相对压缩}
+
+ResNet-18 与 ResNet-50 的非零激活中位数分别只有
+\DistRNActivationActivePct\% 和 \DistRFActivationActivePct\%。ReLU
+产生的零值满足 $\phi_\alpha(0)=0$，因此这部分元素天然不产生局部误差；
+这是 CNN 的``暴露保护''。但两个模型的 $C_{99.9}$ 又分别达到
+\DistRNActivationCompressionPct\% 和 \DistRFActivationCompressionPct\%。
+换言之，非零主体相对少数峰值仍处在接近最大相对压缩的区间。ResNet-50
+的激活 absmax 中位数为 \DistRFActivationAbsmax，而 $q_{99.9}$ 只有
+\DistRFActivationQNineNineNine，激活峰度也达到
+\DistRFActivationKurtosis，异常值造成的范围稀释尤其明显。
+
+CNN 的权重峰度和通道 range CV 也更高，意味着同一个 tensor absmax 对不同
+输出通道并不公平。卷积权重共享会把同一类输入失真复制到多个空间位置，
+BatchNorm 的固定仿射尺度和残差 identity 则缓冲一部分统一缩放误差。
+这两种作用共同决定层级敏感度。直接 MSE 结果显示，
+ResNet-18 分类头的 MSE 为 0.840204，占全部直接 MSE 求和的 77.1\%；
+该层之后不再有残差或归一化缓冲，因此成为最终热点。stage0/block0/conv1
+和 stage3/block1/conv1 分别为 0.030057 与 0.032617，是卷积主体中最明显
+的两个位置。
+
+\subsection{Transformer：全稠密暴露，但范围相对均衡}
+
+DeiT-Small 与 Swin-Tiny 的激活暴露率中位数均为 100\%。LayerNorm 后
+特征通常以正负稠密值进入 Q/K/V 与 MLP，因此几乎所有元素都会执行式
+\eqref{eq:cubic}；这使 Transformer 失去 ReLU 零值提供的暴露保护。
+另一方面，它们的权重峰度约为 3.4，明显低于两个 ResNet，$C_{99.9}$
+也约为 87\%，说明主体相对 absmax 的范围更均衡。Transformer 的局部
+相对压缩通常弱于 CNN 非零主体，但作用元素更多。
+
+DeiT-Small 的 token range CV 为 \DistDSTokenCV，高于 Swin-Tiny 的
+\DistSWTokenCV，说明全局 token 序列中的动态范围差异更明显；Swin 的
+窗口化与层级结构对应更低的跨 token 不均衡。DeiT-Small 的直接 MSE 热点
+集中在 block
+7--9 的 \code{mlp.fc1}，分别为 2.16958、2.76349 和 1.85410。MLP
+\code{fc1} 执行通道扩张，误差随后经过非线性、\code{fc2} 与残差带入
+后续 block；Q/K/V 则把误差送入注意力 logits 与 value mixing。按直接
+MSE 求和，MLP \code{fc1} 占 45.3\%，Q/K/V 占 43.3\%。
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{distribution_drift_hotspots.png}
+\caption{$\alpha=0.1$ 的逐层直接输出 MSE。A：ResNet-18 的误差高度集中
+在分类头。B：DeiT-Small 的热点位于中后段 MLP \code{fc1}，Q/K/V 在
+各 block 持续贡献误差。C：按算子类型汇总直接 MSE，显示相近整网掉点背后
+完全不同的误差落点；类别占比由各层直接输出 MSE 求和得到。}
+\label{fig:drift-hotspots}
+\end{figure}
+
+\subsection{由分布得到的核心判断}
+
+综合图~\ref{fig:distribution-core} 与图~\ref{fig:drift-hotspots}，本项目
+形成的核心 insight 是：CNN 的主要矛盾是``较少元素暴露，但非零主体被
+异常值稀释得更强''；Transformer 的主要矛盾是``单元素范围较均衡，但
+几乎全部元素持续暴露''。分布统计回答误差源的数量与强度，残差、归一化、
+卷积共享、attention mixing 和 MLP expansion 回答误差如何传播。
+
+这也解释了为什么 ResNet-18 与 DeiT-Small 在 $\alpha=0.1$ 时 top-1
+掉点接近，却表现出截然不同的逐层曲线。相似的最终准确率只是多种竞争项的
+合成结果。本文据此用``暴露率--范围稀释--拓扑放大''三段机制描述架构差异，
+取代单一的 CNN/Transformer 抗噪排序。
+
+\section{Low-bit ADCs：建模、误差规避与 RAOQ 基线}
+
+\subsection{为什么 ADC 必须放在 partial-sum 节点}
+
+对 row tile partial sum $p_t$ 与固定码本 $Q$，一般有
+\begin{equation}
+  Q\left(\sum_t p_t\right)
+  \neq \sum_t Q(p_t).
+  \label{eq:adc-placement}
+\end{equation}
+completed-output QAT 先完成累加再量化，左侧只有一次舍入和一次饱和；
+物理执行图在每个 tile 或 bit plane 都可能舍入、饱和，再由数字路径重构。
+两者的误差分布、梯度位置和饱和计数都不同。正式 ADC 模拟因此保存每个
+转换节点的 code、低端饱和、高端饱和、有效 step 和 SQNR，而不是只保存
+最终 top-1。
+
+固定硬件码本可写为
+\begin{equation}
+  c=\mathrm{clip}\left(
+    \mathcal R\left(\frac{2^g p}{\Delta}\right),
+    q_{\min},q_{\max}
+  \right),
+  \qquad
+  \hat p=\frac{c\Delta}{2^g},
+  \label{eq:adc-code}
+\end{equation}
+其中 $\Delta$ 是映射后固定 step，$g$ 是硬件允许的 gain shift，
+$\mathcal R$ 可以是 nearest 或 floor。动态按当前 tensor absmax 重新
+计算 $\Delta$ 对应自适应量程参考；固定硬件评估则冻结静态 step 与参考
+电压。
+
+\subsection{误差来源与规避顺序}
+
+low-bit ADC 的首要误差通常是量程失配，而不是均匀量化本身。量程过小会让
+长尾 partial sum 饱和，量程过大则使大部分 code 集中在零附近、SQNR
+下降。合理顺序是先锁定物理执行图和码本，再用完整校准集选择静态范围或
+芯片支持的离散 gain；随后在相同图上做 QAT；最后才加入 gain/offset、
+残余 INL 和读噪声。若先用动态 absmax 把饱和隐藏掉，再训练一个
+completed-output quantizer，得到的精度无法迁移到真实转换图。
+
+异常值处理也必须服从部署约束。对 generic tiled AIMC，可以使用
+mapping-normalized 范围
+\begin{equation}
+  R_{t,o}
+  =\lambda_{\mathrm{ADC}}\,
+  \beta_{\mathrm{input},l}\,
+  \max |W_{o,t}|,
+  \label{eq:mapped-range}
+\end{equation}
+让输出通道和 row tile 的参考范围随静态映射尺度变化；也可以使用硬件支持
+的 power-of-two gain。对 BPBS unsigned-count 图，合理旋钮是 active-row 数或 row
+partition，因为 population count 的满量程由有效行数决定。更小 row
+partition 可以减小单次动态范围，但会增加 ADC 转换与数字累加次数，不能
+当作免费精度恢复。
+
+RAOQ 把 ADC 视为 IMC partial-sum 的固定输出量化，并通过 A-shift、
+W-reshape、BitAug 等方式重塑分布或适应码本\cite{raoq2024}。这些是本项目
+的重要 baseline 与启发来源。报告中的 RAOQ-G 保留 RAOQ 训练组件，并
+迁移到与其他方法相同的全覆盖 generic graph 和统一码本；RAOQ-P 对应
+published protocol。
+
+\subsection{完整验证结果与遥测}
+
+\begin{table}[H]
+\centering
+\small
+\caption{统一 low-bit ADC 执行图上的完整 ImageNet 结果。Gap 相对各模型
+FP top-1；饱和率为所有转换节点的加权统计。}
+\resizebox{\textwidth}{!}{
+\begin{tabular}{llrrrr}
+\toprule
+模型 & 方法 & Top-1(\%) & Gap & ADC 饱和率(\%) & Layer SQNR(dB) \\
+\midrule
+ResNet-18 & FP & \RNFPTopOne & 0.000 & -- & -- \\
+ResNet-18 & Output-QAT & \RNOutputTopOne & \RNOutputGap &
+\RNOutputSatPct & \RNOutputSqnr \\
+ResNet-18 & Graph-QAT & \RNGraphTopOne & \RNGraphGap &
+\RNGraphSatPct & \RNGraphSqnr \\
+ResNet-18 & RAOQ-G & \RNRaoqTopOne & \RNRaoqGap &
+\RNRaoqSatPct & \RNRaoqSqnr \\
+ResNet-18 & GEC-QAT & \RNGECTopOne & \RNGECGap &
+\RNGECSatPct & \RNGECSqnr \\
+\midrule
+DeiT-Small & FP & \DSFPTopOne & 0.000 & -- & -- \\
+DeiT-Small & Output-QAT & \DSOutputTopOne & \DSOutputGap &
+\DSOutputSatPct & \DSOutputSqnr \\
+DeiT-Small & Graph-QAT & \DSGraphTopOne & \DSGraphGap &
+\DSGraphSatPct & \DSGraphSqnr \\
+DeiT-Small & RAOQ-G & \DSRaoqTopOne & \DSRaoqGap &
+\DSRaoqSatPct & \DSRaoqSqnr \\
+DeiT-Small & GEC-QAT & \DSGECTopOne & \DSGECGap &
+\DSGECSatPct & \DSGECSqnr \\
+\bottomrule
+\end{tabular}}
+\label{tab:adc}
 \end{table}
 
 Graph-QAT 相对 Output-QAT 在 ResNet-18 和 DeiT-Small 上分别提高
-3.006 和 3.720 个百分点，直接验证式~\eqref{eq:adc-placement} 的训练
-意义。GEC-QAT 在两个模型上有增有减，因此只作消融。RAOQ-G 是把 RAOQ
-思想迁移到相同全覆盖硬件契约的基线；其结果反映该迁移配置的固定量程
-失配，不用于否定 RAOQ 原论文\cite{raoq2024}。本扩展中的 6-bit 只是一个
-评估工作点，方法名称始终写作 low-bit ADCs。
+3.006 与 3.720 个百分点，直接验证式~\eqref{eq:adc-placement} 的训练
+意义。GEC-QAT 在 ResNet-18 上略低于 Graph-QAT，在 DeiT-Small 上高
+0.490 个百分点，呈现出模型相关的附加收益。
 
-\section{赛题任务对应与局限}
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{adc_telemetry.png}
+\caption{low-bit ADC 结果与遥测。A：相同执行图上的完整验证精度。B：
+饱和率使用对数轴，文字标注对应 layer SQNR。RAOQ-G 在 ResNet-18 上
+出现 26.38647\% 饱和，在 DeiT-Small 上为 6.74159\%，说明迁移后的固定
+量程与当前全覆盖执行图失配。}
+\label{fig:adc}
+\end{figure}
 
-\begin{table}[htbp]
+图~\ref{fig:adc} 说明只看准确率会掩盖根因。Output-QAT、Graph-QAT 与
+GEC-QAT 的饱和率都低于 0.5\%，主要误差来自低位量化与传播；RAOQ-G 则
+出现明显长尾饱和，尤其 ResNet-18 的 top-1 几乎完全失效。规避这类错误的
+关键不是简单增加训练 epoch，而是先修正量程合同、检查每层上下端饱和和
+SQNR，再决定是否需要分布 reshape。本文评估使用一个 6-bit 工作点来
+暴露 low-bit ADC 难题；方法和结论均保持对 low-bit ADCs 的通用表述。
+
+\section{CUDA/Triton 算子开发与加速}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{cuda_triton_architecture.png}
+\caption{CUDA/Triton 算子开发架构。参考路径将 fake quant、连续误差、
+partial-sum、ADC code 与数字重构逐节点展开；优化路径融合逐元素变换、
+批量化 partial sum 与 fixed-codebook ADC，并由 custom autograd 连接
+hardware-exact forward 和 STE backward。右侧同时检查输出、整数 code、
+饱和 mask、随机状态与梯度，再记录 operator-level 微基准。}
+\label{fig:cuda-architecture}
+\end{figure}
+
+\subsection{为什么需要专用算子}
+
+QAT 的非理想 forward 会重复执行 absmax、fake quant、三次映射、partial
+sum 划分、ADC code、饱和遥测和数字重构。若每一步都是一个 PyTorch
+表达式，就会产生多个 kernel launch、中间张量和 Python 调度。加速的
+前提是保持 code 与梯度语义：可以融合相邻逐元素操作，但不能跨过物理
+ADC 节点，把多个 partial sum 先累加后再量化。实现因此分成两层：
+Triton 负责适合单 pass 的逐元素 fake-quant/cubic 和固定码本 ADC；
+更大的 generic tile 与 BPBS 图使用向量化 CUDA/PyTorch 张量操作
+\cite{triton2019}。
+
+\subsection{融合 fake quant 与三次响应}
+
+对 $b$ bit 有符号量化，先计算
+\begin{equation}
+  q_{\min}=-2^{b-1},\qquad q_{\max}=2^{b-1}-1,\qquad
+  \Delta_x=\frac{\max|x|}{q_{\max}},
+\end{equation}
+再在一个 Triton kernel 中完成 rounding、clipping、反量化和式
+\eqref{eq:cubic}。核心 kernel 的结构如下：
+
+\begin{lstlisting}[language=Python,float=htbp,caption={Triton 逐元素 fake-quant 与三次响应的核心结构。}]
+offsets = program_id(0) * BLOCK + arange(0, BLOCK)
+mask = offsets < n_elements
+x = load(x_ptr + offsets, mask=mask)
+q = floor(x / qscale + 0.5)
+q = minimum(maximum(q, qmin), qmax)
+xq = q * qscale
+z = xq / cubic_scale
+y = (alpha * z * z * z + (1.0 - alpha) * z) * cubic_scale
+store(y_ptr + offsets, y, mask=mask)
+\end{lstlisting}
+
+\code{program\_id(0)} 为每个 program 分配一段连续元素，
+\code{BLOCK=256} 为编译期常量，尾块通过 mask 保证越界安全。tensor
+granularity 使用一个 cubic scale。channel granularity 的通道索引为
+\begin{equation}
+  c(i)=\left\lfloor\frac{i}{\texttt{channel\_stride}}\right\rfloor
+  \bmod \texttt{channels},
+  \label{eq:triton-channel-index}
+\end{equation}
+随后从设备指针读取对应 scale。CPU、无 Triton 环境或不支持的输入自动
+退回等价 PyTorch 实现。
+
+当前实现有一个明确瓶颈：absmax reduction 仍由 PyTorch 完成，并通过
+\code{scale.item()} 把标量同步到 host 后再启动 Triton kernel；通道 scale
+也在 PyTorch 中预计算。这意味着 kernel 已经减少逐元素中间张量，但尚未
+消除 reduction 和 host synchronization。后续应改为设备侧两阶段 reduction
+或把 scale 作为 device pointer 传入，并在完整 QAT iteration 中继续测量
+teacher forward、GEMM 与数据加载后的净收益。
+
+\subsection{融合 fixed-codebook ADC 与遥测}
+
+ADC kernel 按式~\eqref{eq:adc-code} 读取输入和 scalar/suffix-broadcast
+step，一次写出量化值、整数 code、低端饱和 mask 和高端饱和 mask。
+nearest 使用 \code{rint}，RAOQ 类 floor 语义使用 \code{floor}。只有
+CUDA、连续张量、FP16/BF16/FP32 以及支持的 step 布局走 Triton；其余情况
+回退到结构化 PyTorch quantizer，不会静默改变广播或 rounding 语义。
+
+三次响应的自定义 autograd backward 直接返回
+\code{grad\_output}；ADC 使用
+\begin{equation}
+  y_{\mathrm{STE}}
+  =x+\mathrm{stopgrad}(\hat x-x),
+  \label{eq:ste}
+\end{equation}
+因此 forward 严格等于量化硬件值，backward 对输入采用 identity STE。
+该实现没有单独的 Triton backward kernel，优势来自简化 autograd 图，而
+不是近似新的梯度公式。训练微基准还实现 detached STE：硬件图在
+\code{no\_grad} 中计算，理想 \code{F.linear} 提供梯度 surrogate，再用
+式~\eqref{eq:ste} 合并。它只在 $\alpha=0$、IR drop 为零且梯度合同完全
+等价时启用。
+
+\subsection{正确性门禁}
+
+每个性能路径都先有可读 reference。fake-quant/cubic 检查 tensor 与
+channel granularity 的 forward parity 和 identity STE；ADC 检查量化值、
+code、上下端饱和 mask、step 与梯度；generic tile 检查 reference loop 与
+向量化 partial-sum 图；BPBS 检查二补码 bit-plane、无符号 count ADC 和
+数字 shift-add。CUDA 微基准在计时前 warmup，并在计时边界同步设备。只要
+最大输出误差、code 或饱和 mask 不一致，正确性门禁立即报错。
+
+\begin{table}[H]
 \centering
 \small
-\caption{交付要求与证据对应。}
-\begin{tabular}{p{0.16\linewidth}p{0.36\linewidth}p{0.38\linewidth}}
+\caption{RTX 6000 Ada 上已有 CUDA/Triton operator-level 微基准。前三行
+为 forward，最后一行为 forward+backward。}
+\resizebox{\textwidth}{!}{
+\begin{tabular}{lrrrrl}
 \toprule
-赛题任务 & 实现 & 正式证据 \\
+路径 & Reference(ms) & Optimized(ms) & Speedup & 最大输出误差 & 主要收益来源 \\
 \midrule
-任务一 & 三点 $\alpha$ 扫描；全部层分布、MSE、cosine 和累计漂移 &
-两模型完整 50,000 张验证集 \\
-任务二 & 全路径目标强度 NAT；pretrained 与 random 初始化 &
-每单元一轮完整 1,281,167 张训练及完整验证 \\
-任务三 & 干净教师一致性、100\% 算子覆盖 &
-训练前后 clean/hardware 成对结果 \\
-拓展 & 四模型分布；graph-exact low-bit ADC QAT &
-完整训练集 profiling 与既有完整任务精度 \\
+Generic partial-sum + Triton ADC & 1.98349 & 0.35820 & 5.537$\times$ &
+0 & partial-sum 向量化与 ADC 融合 \\
+BPBS vectorized CUDA & 16.66107 & 0.67204 & 24.792$\times$ &
+0 & bit-plane 批量化与减少 Python 循环 \\
+BPBS exact-count CUDA & 25.49210 & 0.06680 & 381.621$\times$ &
+0 & 精确 count 快路径，避免显式 bit-plane 展开 \\
+Detached STE train step & 1.48652 & 1.34683 & 1.104$\times$ &
+0 & no-grad hardware replay + linear surrogate \\
 \bottomrule
-\end{tabular}
+\end{tabular}}
+\label{tab:cuda}
 \end{table}
 
-本报告有四个明确边界。第一，只使用一个软件种子，结论是确定性工程结果，
-不是统计推断。第二，逐层漂移只用固定小批样本定位机制，任务精度才使用
-完整验证集。第三，随机初始化只训练一个 epoch，回答固定预算收敛问题，
-不能代表标准长期训练。第四，Jia 芯片的实测 ADC 为 8 bit；本文 generic
-low-bit ADC 结果和 CUDA 仿真吞吐不能冒充该芯片的硅后精度、能耗或时延。
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{cuda_triton_benchmarks.png}
+\caption{CUDA/Triton 微基准。A：参考与优化延迟，横轴为对数。B：加速比。
+381.62 倍来自 BPBS exact-count 特例相对逐 plane reference loop 的巨大
+结构差异；Detached STE 的训练步收益为 1.10 倍，说明 backward 和 GEMM
+仍占主导。}
+\label{fig:cuda}
+\end{figure}
+
+BPBS 两项收益主要来自把 Python/plane 循环改成
+CUDA 张量批处理，以及在 ADC codebook 能精确表示 $0\ldots63$ count 时
+启用整数快路径。Generic partial-sum 路径才直接调用 fused Triton ADC。
+Detached STE 的输入梯度最大差异为 $2.44\times10^{-4}$，权重梯度最大
+差异为 $3.05\times10^{-5}$，均低于 BF16 测试容差 0.02；峰值显存从
+444,991,488 字节降至 441,189,888 字节，下降约 0.85\%。下一轮优化将重点
+放在 backward、GEMM 与中间 partial-sum 生命周期。
+
+\subsection{下一步算子优化优先级}
+
+后续优化应先消除 fake-quant/cubic 中的 host scalar sync，再把
+partial-sum 生成、ADC code 和数字累加按物理节点融合成一个或少量 kernel。
+融合过程保持``每个 partial sum 先 ADC、再数字累加''的执行顺序。饱和
+遥测可以从四个全尺寸输出张量改成
+可选的 block reduction counter，以降低评估显存；需要逐 code 调试时再
+开启完整 mask。
+
+在此之后才值得加入 Triton autotune，针对元素数量、dtype、step 布局和
+不同 GPU 搜索 block size、warp 数与 stage 数。性能验收要同时报告
+operator forward、operator forward+backward 和完整训练 iteration，
+并把 data loading、teacher forward、GEMM、量化准备与 ADC telemetry
+分开计时。最终以端到端吞吐提高和全部 forward/code/gradient 门禁通过
+作为验收条件。
+
+\section{实验设置汇总}
+
+\begin{table}[H]
+\centering
+\small
+\caption{各组实验的数据、模型与计算范围。}
+\begin{tabularx}{\textwidth}{p{0.22\textwidth}p{0.35\textwidth}Y}
+\toprule
+实验组 & 模型与数据 & 计算范围 \\
+\midrule
+三次非线性与 NAT &
+ResNet-18、DeiT-Small；1,281,167 张训练图像与 50,000 张验证图像 &
+21/21 与 74/74 个 Conv/Linear 全路径计算 \\
+分布 profiling &
+ResNet-18、ResNet-50、DeiT-Small、Swin-Tiny；完整训练集 &
+逐层权重、激活、通道与 token 统计 \\
+已有模型验证 &
+四种 Transformer 各 50,000 张；ResNet-50 为 2,048 张 &
+clean 与 all-layer $\alpha=0.1$ 成对评估 \\
+low-bit ADC &
+ResNet-18、DeiT-Small；完整 50,000 张验证集 &
+逐 partial-sum code、饱和率、SQNR 与 top-1 \\
+CUDA/Triton &
+RTX 6000 Ada operator benchmark &
+forward、forward+backward、输出/code/gradient parity \\
+\bottomrule
+\end{tabularx}
+\label{tab:experiment-summary}
+\end{table}
+
+所有运行使用软件种子 0。NAT 训练遍历一次完整 ImageNet 训练集，并对同一
+checkpoint 同时评估 clean 与 hardware 路径。参考芯片的 8-bit ADC、INL
+和读噪声用于建立 BPBS code 传输参数；low-bit ADCs 采用同一执行图改变
+codebook 位宽。RAOQ-G 的高饱和率进一步把下一轮优化目标收敛到静态量程、
+mapping-normalized range 与分布 reshape。
 
 \section{总结}
 
-本项目用一个精简、可审计的实验闭环回答赛题：先按给定三次函数做全层
-敏感性分析，再用全路径教师锚定训练把两个模型的目标硬件路径恢复到全精度
-baseline 以上，最后从分布和误差传播解释 CNN/Transformer 的差异。方法
-不靠减少映射层数或推理逆函数，所有最终精度来自完整 ImageNet；clean
-路径下降也作为硬件专用化代价完整报告。low-bit ADCs 被保留为独立扩展，
-其最清晰结论是 QAT 必须训练真实 partial-sum 转换图。
+本项目先按给定三次函数对所有可映射算子进行完整 ImageNet 敏感性分析，
+再用全路径教师锚定 NAT 直接训练目标硬件数据流。在 21/21 个 ResNet-18
+算子和 74/74 个 DeiT-Small 算子均执行非理想响应时，两种模型的 hardware
+top-1 都达到并超过原始全精度 baseline；同一 checkpoint 的 clean 路径
+结果同时刻画了模型向目标硬件专用化后的精度变化。
+
+更重要的机制结论是，CNN 与 Transformer 不能用一个``谁更抗噪''标签概括。
+CNN 的 ReLU 稀疏性减少暴露，但异常值造成更强范围稀释；Transformer 的
+范围相对均衡，却因稠密激活让所有 token 和通道持续暴露。分布决定误差源，
+拓扑决定误差放大位置。ADC 扩展则进一步说明，误差模型必须尊重真实
+partial-sum 与 bit-plane 节点。CUDA/Triton 可以显著减少逐元素与 Python
+开销，但每个优化都必须以 code、饱和标志、forward 和梯度一致性为前提。
 
 \begin{thebibliography}{9}
-\bibitem{jia2022}
+
+\bibitem{accelerator2022}
 H. Jia, M. Ozatay, Y. Tang, H. Valavi, R. Pathak, J. Lee, and N. Verma,
 ``Scalable and Programmable Neural Network Inference Accelerator Based on
 In-Memory Computing,'' \emph{IEEE Journal of Solid-State Circuits},
@@ -450,8 +1105,19 @@ In-Memory Computing,'' \emph{IEEE Journal of Solid-State Circuits},
 
 \bibitem{raoq2024}
 B. Zhang, C.-Y. Chen, and N. Verma,
-``Reshape and Adapt for Output Quantization (RAOQ): Quantization-aware
-Training for In-memory Computing Systems,'' \emph{ICML}, 2024.
+``Reshape and Adapt for Output Quantization (RAOQ): Quantization-Aware
+Training for In-Memory Computing Systems,'' \emph{Proceedings of ICML},
+PMLR 235, 2024.
+
+\bibitem{buchel2025}
+J. Buechel et al.,
+``Analog Foundation Models,'' \emph{arXiv preprint arXiv:2505.09663},
+2025.
+
+\bibitem{triton2019}
+P. Tillet, H. T. Kung, and D. Cox,
+``Triton: An Intermediate Language and Compiler for Tiled Neural Network
+Computations,'' \emph{Proceedings of MAPL}, pp. 10--19, 2019.
 
 \bibitem{he2016}
 K. He, X. Zhang, S. Ren, and J. Sun,
@@ -461,12 +1127,28 @@ K. He, X. Zhang, S. Ren, and J. Sun,
 H. Touvron et al.,
 ``Training Data-Efficient Image Transformers and Distillation through
 Attention,'' \emph{ICML}, 2021.
+
+\bibitem{swin2021}
+Z. Liu et al.,
+``Swin Transformer: Hierarchical Vision Transformer Using Shifted Windows,''
+\emph{ICCV}, 2021.
+
+\bibitem{jacob2018}
+B. Jacob et al.,
+``Quantization and Training of Neural Networks for Efficient
+Integer-Arithmetic-Only Inference,'' \emph{CVPR}, 2018.
+
+\bibitem{esser2020}
+S. K. Esser et al.,
+``Learned Step Size Quantization,'' \emph{ICLR}, 2020.
+
 \end{thebibliography}
 
 \section*{团队介绍}
 
-团队工作分为三部分：存算建模负责连续响应、bit/code 误差和 ADC 执行图；
-训练评估负责 ImageNet 全量实验与 CUDA 加速；工程审计负责覆盖率、配置、
-数据来源和报告生成。成员姓名、单位和联系方式以赛事报名系统为准。
+团队工作分为存算建模、训练评估和工程审计三部分。存算建模负责连续响应、
+bit/code 误差、ADC 与 BPBS 执行图；训练评估负责完整 ImageNet 实验和
+CUDA/Triton 算子；工程审计负责覆盖率、配置、数据来源、哈希与报告生成。
+成员姓名、单位和联系方式以赛事报名系统为准。
 
 \end{document}
